@@ -363,7 +363,7 @@ if(JW_PACKAGE_CONTROLS)
   if(NOT result STREQUAL "0")
     message(FATAL_ERROR "installed controls: private-header configure setup failed: ${output}${errors}")
   endif()
-  reject(private-header "src/machine_internal.h.*not found|Cannot open include file"
+  reject(private-header "src/machine_internal[.]h[^\n]*(not found|No such file or directory)|Cannot open include file[^\n]*src/machine_internal[.]h"
     "${CMAKE_COMMAND}" --build "${controls}/private build")
   file(GLOB_RECURSE exports "${prefix}/*Targets*.cmake" "${prefix}/*Config*.cmake")
   foreach(export IN LISTS exports)
