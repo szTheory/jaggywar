@@ -1,0 +1,333 @@
+# Bounded input and raw-output diagnostic
+
+This document separates implemented behavior, public-source facts and software
+policy. The selected input, OP, serial and combined fixture/host capture paths are
+implemented and checked locally. It does not qualify physical controllers, a retail board, raster,
+DAC, host playback or full Jaguar device coverage. No distribution license is
+selected and no firmware, SDK, game or imported asset is needed.
+
+## Standard digital matrix
+
+Guest word writes to JOYSTICK ($F14000) select low-eight row outputs; bit15 enables
+them. Word reads of JOYSTICK and JOYBUTS ($F14002) return active-low selected data.
+These register, strobe, pull-up and output-enable facts are described by the
+[Atari TRM revision8, pp.95–96](https://hillsoftware.com/files/atari/jaguar/jag_v8.pdf).
+The exact standard-pad matrix below is corroborated by the
+[pinned MAME driver source](https://github.com/mamedev/mame/blob/2f6acb4e2fb7f6b8187a5d818a3d38d63775c397/src/mame/atari/jaguar.cpp).
+It is not a physical-controller finding from the cited Rev.8 passage.
+
+| Row | Port1 selector | Port2 selector | JOYSTICK bits8..11 / bits12..15 | JOYBUTS bit1 / bit3 | JOYBUTS bit0 / bit2 |
+|---|---|---|---|---|---|
+| 0 | E | 7 | Up,Down,Left,Right | A | Pause |
+| 1 | D | B | star,7,4,1 | B | released identity |
+| 2 | B | D | 0,8,5,2 | C | released identity |
+| 3 | 7 | E | hash,9,6,3 | Option | released identity |
+
+A zero selector bit activates that row; multiple rows combine by wired-AND.
+Disabled outputs or all-one selectors return released key data. For both row0
+ports, write $807E. Logical API set bits mean pressed and clear the selected read
+bit. Standard identity lines C1/C2/C3 stay high. JOYBUTS bit4 is high as the profile's
+NTSC-oriented software policy (MAME config-bit corroboration); this does not
+establish a physical video standard. Unused bits are high. JOYSTICK low bits1..7
+reflect enabled row outputs; bit0 is a fixed pull-up, with EEPROM unimplemented.
+No persistence or accessory behavior is inferred from that placeholder line.
+
+JOYSTICK accepts only word writes with bit15, bit8 and low-eight selectors.
+Other bits/widths, JOYBUTS writes and unsupported reads fault before mutation.
+Bit8 is retained as an unqualified external mute latch; it will not mute raw
+serial samples before the external receiver. This does not qualify analog mute.
+
+The current call's two logical masks enter the CPU candidate before a guest bus
+read. Only a completed instruction/IRQ/idle step commits them. Zero/refused calls
+and failed instructions leave old pads/rows unchanged. A later autonomous device
+fault can preserve earlier committed input/work, as documented when that route
+exists. There is no physical debounce, host mapping or scan-delay model.
+
+`jw_input_matrix` executes actual guest row writes, word reads and stores. A
+separate literal oracle covers every21 control on each port, all four selected
+rows, other-port release, simultaneous rows/keys, opposite directions and output
+gating. Additional cases cover same-step input, invalid/zero/unloaded requests,
+failed reads/writes, IRQ/idle sampling, reset/replacement and interleaved machines.
+These assertions establish the declared deterministic software scan behavior.
+
+## Implemented OP video subset
+
+Guest long writes program word-swapped OLP ($F00020) while video is disabled.
+For logical pointer $1100, store $11000000. VMODE ($F00028) accepts word0/7;
+7 selects the implemented RGB16 display path. The palette has256 word entries,
+mirrored through $F00400–$F007FE. OLP readback, half writes, active-video OLP
+changes, unsupported timing/MEMCON modes/widths/bits fault before mutation.
+
+OLP ordering and conditional stop interrupts follow the register-specific
+[amended Software Reference V10, pp.14/24](https://www.mirari.fr/f3rV?_template=ti-fr),
+which corrects omissions in the general Rev.8 description. The profile accepts
+complete operations and does not model the real 68000 half-write/OP interruption
+hazard; it does not qualify physical atomicity or recommend this sequence for a
+running physical console. BIGEND/HILO are fixed diagnostic configuration.
+
+One unscaled type0 8bpp bitmap at a16-byte boundary is followed immediately by
+exact stop4 (silent) or12 (bit3 interrupt request). Only YPOS0, HEIGHT0..2,
+XPOS0..8, depth3, pitch/dwidth/iwidth1 and zero other attributes are supported.
+Fields are decoded explicitly from big-endian phrases. Up to two8-byte source
+rows select the CLUT; RGB16 red/blue5-bit and green6-bit components expand by
+bit replication to native XRGB8888 (`0x00RRGGBB`). Flags/scaling/other object types
+and arbitrary lists are unimplemented and fault; traversal is fixed and bounded.
+
+The original literal header/attribute pair at $1100 is
+`0011200222008000 000000001004B002`; stop at$1110 is`000000000000000C`.
+Source rows at$1120 are`01 02 03 04 05 06 07 08` and the reverse. Palette indices
+1..8 are red,green,blue,white,yellow,magenta,cyan,black. First field places these
+at row0/x2..9 and reverse at row1/x2..9, with black elsewhere. Complete writeback
+is`0011300222000000`: DATA advances to$1130 and HEIGHT becomes0. HEIGHT0 is
+consumed/blank with no source fetch; height1 fetches one row, height2 two.
+
+The fixed16×2 noninterlaced crop is software policy. Each committed CPU/IRQ/idle
+step is followed by PIT then video work. VMODE writes reset video phase; an
+instruction enabling it contributes the first enabled tick. Every64 enabled
+ticks completes one field at virtual VC0/2. This is not a physical NTSC raster,
+clock conversion, bus schedule, line-buffer retention or analog DAC model.
+Raw stride is16 native pixels; field_index starts0. A call spanning several
+fields exposes the latest complete field. Flagged stop latches Object pending
+(INT1 bit2) even if source disabled; selective source-enable and clear(bit10)
+remain independent of timer bits3/11. Eligible enabled Object/timer sources use
+the existing modeled level2/vector$40 route.
+
+All field reads and destinations are checked before pixels/header writeback
+commit together. A malformed autonomous event reports DEVICE fault after that
+step's CPU/IRQ/idle work and tick counters committed. The failed event publishes
+nothing and changes no object header/pixels; earlier complete output in that call
+may remain visible with fault status. Field phase remains at the last completed
+tick on failed event. A guest instruction failure still commits no instruction
+writes. Persistent faults clear on reset/accepted replacement.
+
+Video valid means a NEW complete field in that call. No-new/zero/refused results
+are empty and never relabel old pixels as new output. Stored palettes/pixels are
+owned per instance and reset clears them. Borrowed pixels last until that
+instance's next committed step (including partial-fault work), reset, accepted
+replacement or destruction. Other-instance operations do not invalidate them;
+copy before requesting more work. No physical/presentation qualification follows.
+
+`jw_video_fields` checks every pixel, consumed header, sequential same-machine
+palette1 red→blue at exactly two positions, then source swap/XPOS move while blue
+persists. A separate fresh-palette vector expects red instead. `jw_video_boundaries`
+checks malformed attributes/pointers/second-row accesses without partial event,
+exact boundary timing, last source phrase, consumed blank, crop edges, mirrored
+palette/intermediate RGB expansion, silent/flagged stop, selective IRQ source,
+max counter headroom, whole/partitioned work, reset/refusal and two-instance
+borrowed storage. These vectors are authored from documented fields and arithmetic;
+matching hashes or emulator output are not the oracle.
+
+
+## Implemented serial raw audio
+
+The selected pre-external-receiver I2S path accepts guest long writes to
+LTXD=$F1A148 (left), RTXD=$F1A14C (right), SCLK=$F1A150 (N0..255),
+SMODE=$F1A154 (0 disabled or5 internal/WS-enabled16-bit mode). Transmit values
+must fit16 bits; unimplemented widths, reads, modes and serial IRQ bits fault
+before changing state. SSTAT readback and DSP/PWM execution are unimplemented.
+The [TRM Rev8 pp90–92](https://hillsoftware.com/files/atari/jaguar/jag_v8.pdf)
+defines this guest-programmable serial path. The
+[amended Software Reference V10 p79](https://www.mirari.fr/f3rV?_template=ti-fr)
+explains its I2S labels differ intentionally from external DAC channel labels;
+this profile does not qualify analog receiver routing or JOYSTICK mute.
+
+The holding words, shifters, unconsumed flags and phase are instance-owned.
+Before enable, writes are setup. While active, overwriting an unconsumed channel
+faults rather than guessing an unspecified queue. The right word transfers at
+the first rising half-edge,32*(N+1) virtual ticks; the left at the falling edge,
+64*(N+1), which emits [left,right]. The held word repeats without a replacement.
+Mode/divider writes reset phase, discard an incomplete pair, retain holding
+values and rearm both channels as unconsumed; their instruction-end tick skips
+serial decrement. Disable emits nothing; enable restarts a full period. Active
+serial keeps STOP idle runnable. Device order is PIT, video, serial after each
+committed work step; an earlier event fault stops later events in that tick.
+
+Signed S16 conversion is an API receiver policy preserving all16 source bits:
+4000/C000 ->[16384,-16384],2000/A000 ->[8192,-24576],8000/FFFF ->[-32768,-1].
+The nominal software transport reference is3,072,000 virtual ticks/sec, unrelated
+to a physical Jaguar clock. Pair period=64*(N+1), exact rate=48000/(N+1).
+Uniform output supplies numerator48000, denominatorN+1 and exact period;
+legacy sample_rate is the exact integer rate only when divisible, otherwise0
+(e.g.48000/7). Every emitted pair also has a uint32 frame_periods entry. Mixed
+cadence sets cadence_varies=1 and clears scalar rate/period fields. Per-pair
+periods describe active serial cadence, not elapsed time or disable/restart gaps.
+Ordinary guest reconfiguration remains independent of host call partitioning.
+
+The fixed buffer holds at most15626 stereo pairs plus15626 cadence entries
+(125008 total sample/period bytes). Request-sized cumulative headroom is checked
+before mutation; no dynamic allocation or host clock occurs per step. Result
+frames counts only complete NEW pairs in that call; zero pairs leaves every
+audio descriptor field empty. Earlier complete pairs can remain inspectable on
+a later partial fault with fault status. Borrowed sample/period pointers share
+the committed-step/reset/replacement/destruction lifetime of video; zero/refused
+calls and other-instance mutation preserve their storage.
+
+`jw_audio_transport` checks half/full boundaries, signed extrema, channel handoff,
+early overwrite, N0/1/6/255 exact/rational periods, mixed cadence and restart gaps,
+concatenated chunked output, full max-work counts with spare-slot/RAM sentinels,
+counter saturation, reset/replacement and complete private-buffer refusal/
+isolation. Different loaded instances use different words/dividers/input/palette.
+Combined seeded event tests check both outputs at one boundary and preserve
+prior complete audio on a later malformed OP event. These are diagnostic software
+semantics; no physical serial/DAC, playback or timing qualification follows.
+
+## Original combined guest and bounded capture
+
+```sh
+cmake -P cmake/Verify.cmake
+build/verify-debug/jaggywar-av-diagnostic build/verify-debug/manual-av.jgd
+build/verify-debug/jaggywar-headless capture --profile 1 --content build/verify-debug/manual-av.jgd --steps 120 --pad0 0 --pad1 0
+build/verify-debug/jaggywar-headless capture --profile 1 --content build/verify-debug/manual-av.jgd --steps 120 --pad0 16 --pad1 0
+```
+
+`fixtures/av.c` is a standalone original encoder, with no core/device linkage.
+It emits a826-byte JGD1 image: load$1000, entry$1200, object/source$1100–$112F,
+code$1200–$1319. The data/code regions do not overlap. Guest instructions write
+real palette/object/source/OLP/controller/serial registers. Reading JOYBUTS
+compares the controlled released($FFFF) and A-only($FFFD) vectors. Both paths
+retire30 instructions, then STOP while devices advance. These examples keep
+port2 released; this small guest does not implement a general masked pad driver.
+
+Hand trace: SCLK is written at instruction27, VMODE7 at28, SMODE5 at29, STOP at30.
+First complete field is at total step91, first stereo pair at93. At work120,
+there is one new field(index0), one stereo pair,90 idle ticks, PC$131A,
+SP$200000 and SR$2700. Devices remain runnable, so native stop is BUDGET.
+Capture reports completed=false and bounded_capture=true; a successful capture
+is not terminal guest completion or independent correctness by itself. Existing
+run still exits8 at BUDGET. Native guest/device faults still exit7 even when
+previously completed A/V is returned. Usage/I/O/native-refusal/harness distinctions
+and bounded regular-file admission remain the same as run.
+
+Released output uses the initial full32-pixel array above and [16384,-16384].
+A-only output changes palette index1 to blue at row0/x2 and row1/x9 and emits
+[8192,-24576]. Other colors remain nontrivial. Encoder variant1 changes palette
+index2 green→cyan (row0/x3,row1/x8), and left sample to12288 released or4096 A-only;
+right remains-16384 or-24576. These expected values are independent literal
+instruction/scan/palette/serial arithmetic, never generated by the emulator.
+
+The `fault` encoder variant polls actual Object pending after the first field,
+then writes unsupported XPOS9. The later field faults with earlier valid pixels
+and audio still inspectable. The real capture process must fail; output presence
+cannot override the native fault. This is an original negative guest, not a
+production test-control switch.
+
+Capture serializes actual public raw descriptors as bounded integer arrays.
+`pixels` packs active rows; video_stride reports the native source pitch. Audio
+includes signed samples and per-pair nominal periods. No output is represented
+by empty arrays/invalid descriptors. Numeric array/format/count/rate/geometry,
+work and completion fields are checked together by one generated checker used
+for real positive receipts and isolated negative receipts.
+
+`jw_av_fixture_rebuild` produces two identical fresh images plus changed/fault
+guests, checks independent header/OLP/stop encodings and actual native outcomes,
+and requires a wrong expected array to fail. `jw_av_capture` checks all four
+input/guest variants through a real process. `jw_av_evidence_controls` rejects
+wrong/constant/absent pixels/samples, swapped channels, cadence/count/format/type
+mistakes, missing/malformed receipts, false completion/status, invalid input/work,
+incomplete capture, native partial-output fault, crash, one-second timeout and
+actual harness failure. Failure outputs/process receipts/checker logs remain in
+each ignored build's av-evidence directory; nothing missing/skipped is a pass.
+
+## Combined-fixture provenance and rights
+
+| Class | Origin and exact evidence | Local use / redistribution |
+|---|---|---|
+| Encoder and guest program | Original fixtures/av.c; actual source SHA256 and Git revision | Requested local implementation/testing; project distribution license pending |
+| Embedded bitmap and palette | Original literal index rows and RGB values authored in that source | Separate original embedded-asset row; no third-party image/palette imported |
+| Generated default/changed/fault images | Actual per-image SHA256,826-byte default size and profile in per-build av-manifest.txt | Derived from original source/assets; redistribution decision remains open |
+| Compiler/build tools | Existing compiler ID/version and CMake version recorded in manifest | No toolchain downloaded or bundled; their own terms are separate |
+| Notices/imported material | None | No firmware/game/SDK/vector-suite/manual content bundled |
+| Expected results | Hand trace and literal arrays/signed values above; revised manuals identify architectural facts | Authored expected-result provenance independent of implementation output |
+
+The manifest identifies actual byte artifacts, tools and source independently;
+digests establish rebuild identity, not accuracy. Source citations are links to
+public documentation, not bundled copies. Physical controller/raster/serial/DAC,
+full CPU/devices, retail gameplay and external CI remain unqualified. The
+[installed consumer and evidence route](reproducible-evidence.md) now checks the
+same public behavior from a relocated install and extracted local artifact.
+
+## Development profile2: authored guests and useful bitmap
+
+Experimental API2 profile2 is a separate bounded direct-load software profile;
+the profile1 diagnostic shapes and behavior above remain unchanged. Its selected
+OP mode accepts one type0 unscaled8bpp160x120 bitmap followed by a silent STOP4:
+X/Y0, HEIGHT120, PITCH1, IWIDTH/DWIDTH20, DEPTH3, RELEASE1 and all other flags0.
+The full list and19200-byte source are checked before output or header writeback.
+Indexed palette values are Jaguar RGB16 R[15:11], B[10:6], G[5:0], not RGB565:
+F800 red,003F green,07C0 blue,F83F yellow,07FF cyan,FFFF white. Public pixels
+are native XRGB8888 integers. The native contract reports160x120 maxima for
+profile2 and16x2 for profile1.
+
+Profile2 yields after the first complete field or stereo pair, following the
+entire committed PIT→video→serial tick and fault precedence. Coincident output
+is video then audio. Actual steps accumulate to an exact software event tick;
+successful output stop does not mean guest completion. Borrowed buffers must be
+copied before the instance's next committed work, reset or accepted load.
+
+Three original assembly guests use that same generic machine/build/capture path:
+
+| Guest | Purpose | Bootstrap field /PIT start | Worst handler through RTE |
+|-------|---------|---------------------------|---------------------------|
+| timed |Timer, row0 input, marker and32 finite stereo pairs|38492 /38495|65648 ticks|
+| catch |Guest-owned paddle, catches/misses, score, game over and restart|39858 /39861|66926 ticks|
+| colorcard |Separately authored chart, input marker and one pair per A edge|12240 /12256|2266 ticks|
+
+One selected software tick is one committed instruction, IRQ entry or idle
+step, not a physical68000 cycle. PIT0=255/PIT1=511 gives131072 ticks per
+update; nominal3072000/131072=23.4375 updates/s is transport policy. Each
+handler masks level2 against nesting, selectively clears timer pending,
+restores priority and completes RTE before the next deadline. Video is disabled
+while guest RAM changes. The guest restores the consumed OP header, enables
+exactly64 ticks for one field, then disables on the following instruction.
+
+The bootstrap field precedes sample0. Install the next logical mask after the
+preceding field and keep it constant through the next named input read window;
+an audio-only yield does not authorize an earlier mask change. Timed/catch read
+JOYSTICK/JOYBUTS at IRQ+3/+4. The chart selects port1 row0 and reads JOYBUTS at
+IRQ+8. Chunk1/17/257/maximum requests stay inside these mask intervals. Host
+controller mapping and clocks remain outside deterministic machine behavior.
+
+Catch uses original geometric art and3x5 glyph masks, a160x120 field, paddle
+movement8 with clamp8..136, an8x8 descending square and strict horizontal
+half-open overlap. A rising edge starts/restarts; both direction buttons leave
+the paddle still. Three misses end play. Fixed lanes and speed limit the actual
+maximum reachable score to8: independent bounded reachability and an11-round
+real-input witness establish this. The conditional99 cap is defensive source
+policy; its unreachable execution is not claimed tested or unlimited play.
+Original catch32 and miss16 stereo tables use N31/P2048, legal rearm before the
+next half edge and immediate final-pair disable. There is no title/start/move
+cue and no host/core game or sound dispatch.
+
+The independent chart has unrelated word state and four32x32 red/green/blue/
+white rectangles, plus a16x16 green released/blue pressed marker. JOYBUTS is
+FFFF released and FFFD for A. Each new A edge emits exactly one(4096,-4096)
+pair; held A and release remain silent. Its single pair is field+2059 and
+disables at+2060. Both guests' independent oracles check all19200 pixels,
+semantic RAM, literal samples, descriptors and exact source-counted ticks.
+
+The replay route compares complete ordered tick/kind/payload streams, every
+public state field and every RAM byte at common checkpoints across fresh/reset,
+all four partitions and interleaved instances. Populated borrowed video/audio
+survive another instance's work/reset/load and their own zero/refused work;
+an unsupported instruction committing zero ticks changes only documented fault
+metadata. Capture limits and no-progress outcomes are explicit failures.
+Real negative controls alter expected state, pixels, samples, ticks, counts,
+descriptors and coincident order immediately before the same comparisons. The
+actual headless profile2 output stop includes a complete chart first field,
+checked with the chart's own per-coordinate oracle.
+
+The [development image recipe](development-guest.md) separates source, assets,
+generated image and pinned tool identities/rights. Catch art/glyphs/cues and
+chart geometry/sample words are original project material; no firmware, SDK,
+retail game, external font or other protected asset is imported. The existing
+GNU Binutils tools are external build inputs, not bundled runtime code. Each
+readable hex record matches two clean source builds when provisioned; ordinary
+OFF mode verifies recorded bytes without looking up those tools or fetching.
+Current canonical receipts bind timed/catch/chart run/mode, source/layout/hex/
+spec/recipe/wrapper/raw/envelope/tool identities, checker hashes and actual
+positive/negative result logs. Missing/stale/wrong-mode evidence cannot qualify.
+
+These checks establish this selected deterministic software route. They do not
+qualify physical timing, retail/general Jaguar compatibility, hosted CI, a
+stable ABI or public redistribution. Phase7 retains native presentation and
+Phase8 retains final installed gameplay/extracted-game archive acceptance.

@@ -1,0 +1,92 @@
+#!/bin/sh
+set -eu
+
+die() {
+    printf '%s\n' "$*" >&2
+    exit 1
+}
+
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
+cd "$root"
+planning="$root/.planning"
+
+# Clear the outer Git context if this command is called from one of its hooks.
+unset $(git rev-parse --local-env-vars)
+
+private_url() {
+    case "$1" in
+        */*/*|/*|*/|*[!a-zA-Z0-9._/-]*) die 'Use a GitHub OWNER/REPO.' ;;
+        */*) ;;
+        *) die 'Use a GitHub OWNER/REPO.' ;;
+    esac
+    url=$(gh api --hostname github.com "repos/$1" \
+        --jq 'select(.visibility == "private" and .fork == false) | .clone_url') ||
+        die 'Could not verify access to the private GitHub repository.'
+    [ -n "$url" ] || die 'Planning requires a private, standalone GitHub repository.'
+    printf '%s\n' "$url"
+}
+
+authenticated_git() {
+    git -c credential.helper= -c 'credential.helper=!gh auth git-credential' "$@"
+}
+
+require_checkout() {
+    [ -d "$planning/.git" ] && [ ! -L "$planning" ] && [ ! -L "$planning/.git" ] ||
+        die 'Mount the private checkout with sh tools/planning mount OWNER/REPO.'
+}
+
+check_origin() {
+    origin=$(git -C "$planning" config --local --get-all remote.origin.url)
+    case "$origin" in
+        https://github.com/*/*.git) ;;
+        *) die 'Planning origin must be a GitHub HTTPS URL.' ;;
+    esac
+    slug=${origin#https://github.com/}
+    url=$(private_url "${slug%.git}")
+    [ "$origin" = "$url" ] &&
+        [ "$(git -C "$planning" remote get-url --all origin)" = "$url" ] &&
+        [ "$(git -C "$planning" remote get-url --push --all origin)" = "$url" ] ||
+        die 'Planning origin does not resolve exclusively to the verified private repository.'
+}
+
+case "${1:-}" in
+    mount)
+        [ "$#" -eq 2 ] || die 'Usage: sh tools/planning mount OWNER/REPO'
+        sh tools/check-public-tree
+        [ ! -e "$planning" ] && [ ! -L "$planning" ] ||
+            die '.planning already exists. Use status to inspect it.'
+        url=$(private_url "$2")
+        [ "$(git ls-remote --get-url "$url")" = "$url" ] ||
+            die 'Git rewrites the private repository URL.'
+        authenticated_git clone -- "$url" "$planning"
+        ;;
+    status)
+        [ "$#" -eq 1 ] || die 'Usage: sh tools/planning status'
+        require_checkout
+        git -C "$planning" status --short --branch
+        ;;
+    sync)
+        [ "$#" -le 2 ] || die 'Usage: sh tools/planning sync [message]'
+        sh tools/check-public-tree
+        require_checkout
+        check_origin
+        branch=$(git -C "$planning" symbolic-ref --quiet --short HEAD) ||
+            die 'Check out a private branch before syncing.'
+        git -C "$planning" add -A
+        if ! git -C "$planning" diff --cached --quiet; then
+            git -C "$planning" commit -m "${2:-docs: update planning}"
+        fi
+        authenticated_git -C "$planning" push --set-upstream origin "HEAD:refs/heads/$branch"
+        ;;
+    pull)
+        [ "$#" -eq 1 ] || die 'Usage: sh tools/planning pull'
+        require_checkout
+        check_origin
+        branch=$(git -C "$planning" symbolic-ref --quiet --short HEAD) ||
+            die 'Check out a private branch before pulling.'
+        authenticated_git -C "$planning" pull --ff-only origin "refs/heads/$branch"
+        ;;
+    *)
+        die 'Usage: sh tools/planning {mount OWNER/REPO|status|sync [message]|pull}'
+        ;;
+esac

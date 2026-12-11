@@ -1,0 +1,260 @@
+# Assembled development guest
+
+This guide records the source-to-image path for experimental API version 2 and
+profile 2, `jaggywar-development-direct-load`, beginning with two original
+68000 instructions linked for the software direct-load envelope. It does not
+boot retail firmware, use a Jaguar SDK, or contain a game or asset. The
+[native contract](native-contract.md) describes the common API; the
+[JGD1 format](direct-load.md) specifies admission and refusal order.
+
+## Source, layout and independent expectation
+
+[`fixtures/development/minimal.s`](../fixtures/development/minimal.s) contains:
+
+```asm
+        moveq   #42,%d0
+        stop    #0x2700
+```
+
+[`fixtures/development/layout.ld`](../fixtures/development/layout.ld) places
+`_start` at `0x1000`. GNU objdump checks the linked instruction addresses and
+decoding. GNU objcopy produces an eight-byte raw payload:
+
+```text
+address   bytes                 meaning
+0x1000    70 2a                 MOVEQ #42,D0 (2 instruction bytes)
+0x1002    4e 72 27 00           STOP #$2700 (4 instruction bytes)
+0x1006    00 00                 linker alignment fill
+```
+
+The instruction span is six bytes; the payload extent is eight. The fill is
+part of the admitted payload but not executable code, so the final PC is
+`0x1006`, not `0x1008`. The envelope loads and enters at `0x1000`, with initial
+supervisor stack `0x200000`.
+
+The independent semantic expectation follows the
+[NXP/Motorola M68000 Family Programmer's Reference Manual](https://www.nxp.com/docs/en/reference-manual/M68000PRM.pdf):
+MOVEQ sign-extends its 8-bit immediate into D0, so D0 becomes `0x0000002a`;
+STOP loads SR=`0x2700`, advances over its four-byte instruction and stops
+fetching. With `jw_machine_advance` asked for three project-defined work steps,
+the public result is `JW_OK` with `JW_STOP_WAITING`, two actual/retired steps,
+two virtual ticks, no idle ticks and no interrupt entries. Inspection reports
+D0=`0x2a`, PC=`0x1006`, SP=`0x200000`, SR=`0x2700`, and `stopped=1`. D1–D7 and
+A0–A6 stay zero; A7 has only the existing `sp` representation. The guest does
+not produce video or audio output. These are software execution assertions,
+not physical Jaguar timing evidence.
+
+## Rebuild routes
+
+The ordinary local build uses the readable bytes in
+[`minimal_bytes.h`](../fixtures/development/minimal_bytes.h), which were
+generated from the actual assembler output. It builds a native wrapper and
+validates the recorded source/layout/recipe identities; it does not run an
+assembler or establish a fresh cross-tool rebuild.
+
+```sh
+cmake -S . -B build/guest-recorded -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON
+cmake --build build/guest-recorded
+ctest --test-dir build/guest-recorded --output-on-failure --no-tests=error \
+  -R '^jw_development_guest(_rebuild)?$'
+```
+
+The actual acceptance route uses the already-provisioned tools in
+`build/guest-toolchain/obj`. It never downloads or rebuilds Binutils. It
+assembles, links, inspects, extracts and wraps the source twice into fresh
+directories, compares both results with each other and the readable recorded
+image, then executes the generated envelope through the public API:
+
+```sh
+cmake -S . -B build/guest-actual -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON \
+  -DJW_REBUILD_DEVELOPMENT_GUEST=ON \
+  -DJW_GUEST_TOOLS_DIR=build/guest-toolchain/obj
+cmake --build build/guest-actual
+ctest --test-dir build/guest-actual --output-on-failure --no-tests=error \
+  -R '^jw_development_guest(_rebuild)?$'
+```
+
+The recipe resolves a relative tool directory from the checkout. Its checked
+programs are `gas/as-new -m68000`, `ld/ld-new` using the committed linker
+script, `binutils/objcopy -O binary`, and `binutils/objdump` for layout
+inspection. Every child has a finite timeout and retained stdout/stderr. A
+successful `development-guest-manifest.txt` says
+`mode=actual-two-clean-build` and names the two fresh `guest-a` and `guest-b`
+directories. With the default recorded route it instead says
+`mode=recorded-fixture-validation` and `actual_rebuild=false`.
+
+For each run, the manifest and logs live below the selected build directory:
+
+```text
+development-guest-manifest.txt
+development-builds/run-<run-id>/tool-identity/
+development-builds/run-<run-id>/guest-a/logs/
+development-builds/run-<run-id>/guest-b/logs/
+development-builds/run-<run-id>/semantic-control/
+```
+
+The semantic-control directory retains the deliberate wrong-D0 expectation
+failure. Tool, assembler, linker, extraction, wrapper and semantic failures
+remain in their named logs, and each invocation uses a new run directory.
+Generated object, ELF, raw and `.jgd` files are local build outputs, not source
+artifacts to commit.
+
+## Recorded identities and rights
+
+The source and tool identities below describe the recorded successful
+provisioned build. The recipe verifies these file hashes and target reports
+before using the tools. The SHA256 values identify exact inputs and outputs;
+they do not establish software correctness or distribution permission.
+
+| Input or output | Identity |
+|---|---|
+| Assembly source | `minimal.s`, SHA256 `027545b3e1cf289a87b44954d33e243bdf2810eab915e093fdab0e77a16f3f59` |
+| Linker layout | `layout.ld`, SHA256 `31d2d8128ed0623ed26f858d4c2d3f29bfafaf733456993c3b93a6265849a582` |
+| Build recipe | `BuildDevelopmentGuest.cmake`; current SHA256 is authoritative in [`provenance.cmake`](../fixtures/development/provenance.cmake) and emitted as `recipe_sha256` in each manifest |
+| Wrapper source | `wrap_guest.c`; current SHA256 is authoritative in [`provenance.cmake`](../fixtures/development/provenance.cmake) and emitted as `wrapper_sha256` in each manifest |
+| Readable assembled-byte header | `minimal_bytes.h`, SHA256 `1214aed73166302845632ba34d1a2df58411e99897839e9275bacb81e0cab74a` |
+| GNU Binutils source archive | [binutils-2.47.tar.xz](https://ftp.gnu.org/gnu/binutils/binutils-2.47.tar.xz), SHA256 `154ab23b60070e8f27013c22977f1129425d67d1e8acd6e13010e617811e4cff` |
+| Assembler executable | GNU `as-new`, reports `2.47.20260726`, SHA256 `b71b5646ca1e0c36d1ed37d9b5e4164ca46ed2b57f2fbc5067c3bc94839f73f5` |
+| Linker executable | GNU `ld-new`, reports `2.47.20260726`, `m68kelf`, SHA256 `935ba88418c7264b00e6d75df86be69d0fee612f0f4cda57e6ceb27a28e63c4d` |
+| Object copy executable | GNU `objcopy`, reports `2.47.20260726`, `elf32-m68k`, SHA256 `64efb96596d8e0b8cc1c6d518e4948fd05fc4def01547747dc72877184275e07` |
+| Object dump executable | GNU `objdump`, reports `2.47.20260726`, `m68k`, SHA256 `fb3f4f464f33f2e16fe45914257f3bf77b73f22379599acefec01c9c81766b4a` |
+| Raw payload | 8 bytes, SHA256 `8492d2cfe7c1d03298021d4f6d525545694aa62b4705985b4fab507d3b3e3895`; code span 6 bytes |
+| Wrapped envelope | 40 bytes, SHA256 `6c27b7df92955cb313888bc60ce549cc50f4c69d367e8a2cc6d4b5ac15f76a7f` |
+
+The MOVEQ/STOP source is original project-authored material for local
+development and testing. No firmware, game, SDK runtime, external asset or
+third-party guest program is included. The generated image consists of these
+instructions, two linker alignment bytes and the JGD1 header. The source and
+generated-image distribution license remains an owner decision; public
+availability does not grant rights. GNU Binutils is an external build input
+with its own GPL/LGPL and bundled-notice obligations. The tools are not linked
+into Jaggywar or bundled with the image. No project distribution license is
+inferred from the tool license. The architectural oracle is the linked NXP /
+Motorola manual; GNU disassembly verifies the selected layout, while the
+software step count is Jaggywar policy.
+
+## Host and qualification boundary
+
+The selected later host dependency is SDL 3.4.10 as a system SDK/runtime for
+local macOS arm64. It is optional to the core build and mandatory actual-window
+evidence for the selected later playability claim. This guest/API phase does
+not install SDL or implement a host feature. No other host is qualified.
+
+This checkpoint does not establish retail boot, a complete 68000, complete
+TOM/GPU/Object Processor/blitter or JERRY/DSP behavior, physical bus or device
+timing, gameplay, broad compatibility or publication rights. Those claims
+require their later scoped evidence; this profile proves only bounded admission
+and the authored two-instruction public-API path. The timed extension below is
+separate evidence for the selected useful output and scheduler behavior.
+
+## Useful timed source guest
+
+[`timed.s`](../fixtures/development/timed.s) is an original assembly probe. It
+clears its own19200-byte bitmap, draws an eight-pixel yellow title marker, then
+publishes160×120 raw XRGB fields through the selected type0 unscaled8bpp object
+and silent STOP4. On each PIT update it samples standard-pad row0 once, changes
+the marker to cyan while A is held, publishes one field, emits32 alternating
+stereo pairs and returns from the interrupt. The expected pixels, samples and
+ticks are independently asserted in `tests/test_timed_guest.c`.
+
+The [explicit spec](../fixtures/development/timed.cmake) binds source, existing
+layout, readable hexadecimal payload, raw image and JGD1 identities, separate
+rights and source-derived schedule/extents. The existing pinned Binutils tools
+build twice in fresh directories when `JW_REBUILD_DEVELOPMENT_GUEST=ON`. OFF
+validates recorded hex without looking up tools or accessing the network. This
+route adds no toolchain or package. Source, data and generated image are original
+development material; publication/distribution licensing remains a separate
+owner decision. External tool notices and obligations remain separate.
+
+`BuildDevelopmentGuest.cmake` accepts repository-owned `JW_GUEST_SPEC` and a
+built `JW_GUEST_CHECKER` executable. The checker receives `IMAGE --check` and
+`IMAGE --expect-wrong`; the latter must execute and reject a deliberately wrong
+expectation with a semantic marker. Metadata IDs are `timed`, `catch` or
+`colorcard`; source/hex names match the ID and use the existing `layout.ld`.
+Required keys cover source/layout/hex SHA256, raw/envelope lengths and SHA256,
+source/asset/image rights and independent oracle provenance. The recipe emits
+`ID.jgd` and `ID-guest-manifest.txt`, with fresh named build/log evidence, actual
+tool identities, section/symbol disassembly and link maps. The minimal route
+retains its defaults and existing manifest keys. Spec files are trusted
+repository metadata, not admitted content. The wrapper accepts exact two-digit
+hex tokens and bounds payload and whitespace work before writing output.
+
+The software PIT period is `(255+1)*(511+1)=131072` ticks. At the nominal
+3072000 transport ticks/s this is23.4375 updates/s; this is not physical Jaguar
+clock, raster, bus or latency qualification. A field takes64 enabled software
+ticks, including its enable instruction; the next instruction disables video.
+Serial N31 gives a2048-tick period: right words are consumed at1024, full pairs
+at2048. Subsequent left/right writes at pair+2/+4 precede the next half edge.
+After pair32 the very next instruction disables serial, preventing held tails.
+
+The timed source starts PIT at tick38495 after its bootstrap field at38492.
+First IRQ entry is169568; JOYSTICK/JOYBUTS read at IRQ+3/+4, field atIRQ+99,
+serial enable atIRQ+109 and RTE atIRQ+65648. Both input branches take equal work.
+The next pending deadline is131071 ticks after IRQ entry, leaving65423 ticks
+after RTE. No nesting or coalesced update occurs in the asserted workloads.
+
+## Public output and safe capture windows
+
+Profile2 returns `JW_STOP_OUTPUT` after one complete field or pair, following
+the complete committed PIT→video→serial tick and authoritative faults. An output
+stop succeeds without consuming the unused requested budget. Accumulate
+`actual_steps` for exact event ticks; copy borrowed pixels/samples before any
+further work. Coincident events order video before audio. Profile1 keeps its
+16×2/latest-field and accumulated-audio policy.
+
+Apply sample0 input after the bootstrap field, then input k+1 after field k.
+Hold it through the next two-read sample window and drain intervening audio
+without changing it. The timed source has only the two named input reads in its
+code extent. Public replay checks chunk1,17,257 and the maximum request against
+the same complete ordered tick/kind/payload stream and literal expected fields,
+samples and state. Chunk size never defines a guest input boundary.
+
+`tests/guest_capture.h` is reusable public-API test transport. It admits supplied
+bytes into a new profile2 machine, bounds total work to a caller limit no greater
+than64000000, copies fields/pairs, reports capacity/API/shape/no-progress errors
+and accounts for remaining work across output yields. Fixed storage limits are
+4096 events/pairs and64 fields of at most19200 pixels. The helper owns no guest
+rules, addresses, masks, renderer, expected output or oracle. Close a live capture
+before loading it again; overflow errors stop capture and never silently drop
+events. Physical presentation remains outside this software evidence.
+
+## Original catch game and packaged evidence
+
+The later original catch guest extends the same profile without embedding game
+rules in the host/core. The guest samples the standard-pad matrix once per PIT
+update, moves a 16-pixel paddle by eight pixels, advances an 8-pixel falling
+object through fixed lanes and implements strict half-open overlap. A starts
+from the title and restarts after three misses; each catch scores one.
+The standard replay catches at updates 9 and 17, reaches the third miss
+at 41 and freshly restarts at 42. Changing only sample 9 from Left to Right
+diverges at update 10, misses at 17 and ends on its third miss at 33, with the
+same later restart input. These are separately asserted outcomes.
+
+Original geometric borders, paddle/ball art, glyphs and palettes live in
+`catch.s`. Catch cues are eight repetitions of four stereo pairs (32 total);
+miss cues are eight repetitions of two pairs (16 total). Nominal cadence is
+1,500 Hz, 48,000/32, one pair every 2,048 software ticks, with real zero samples
+and finite disable/return intervals. Bootstrap publishes at tick 39,858, the
+first interrupt enters at 170,934, and PIT period is 131,072 software ticks.
+Instruction-path arithmetic and independent full pixels/state/audio/order
+checks establish software semantics, not silicon timing. The defensive score
+99 branch is unreachable in the selected motion/lane/three-miss rules; no score
+99 execution or host state patching is claimed.
+
+<!-- gameplay-support-reference: prefix/share/doc/jaggywar/reproducible-evidence.md#gameplay-support-v1 -->
+The [versioned packaged support section](reproducible-evidence.md#gameplay-support-v1)
+lists the exact `guest/catch.jgd`, original assembly/hex/spec/layout/provenance,
+recipe/wrapper/header and public consumer paths. Recipe-relative paths are
+preserved beneath `source/`. The public consumer builds against the extracted
+prefix and checks the supplied image with no checkout/private oracle fallback.
+Source-to-image rebuilding is a separate pinned-tool route: the recorded
+actual-two-clean-build evidence remains separately attributed; default fixture
+validation and packaging do not rerun or fetch the tools. The bundled recipe
+retains its documented semantic-checker contract; the installed replay client
+is not asserted to be a drop-in source-build checker.
+
+Original source/art/cues, generated image, compiler, external Binutils,
+generated Core/host binaries and external SDL runtime have distinct provenance
+and rights records. Tools/runtime/system files and protected content are not
+bundled. Local owner delivery is authorized; project license, redistribution
+review, publication, visibility and release-channel decisions remain open.

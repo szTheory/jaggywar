@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+
+# Check the index, including force-added files and accidental gitlinks.
+paths=$(git ls-files --cached -- ':(top,icase,literal).planning' \
+    ':(top,icase,literal).local' ':(top,icase,literal).gsd' \
+    ':(top,icase,literal)build')
+if [ -n "$paths" ]; then
+    echo 'Public tree contains private planning, local data, runtime state or build output.' >&2
+    exit 1
+fi

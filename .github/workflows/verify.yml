@@ -1,0 +1,48 @@
+# Prepared portable core/guest/installed-gameplay only; no hosted/native execution qualified.
+# https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
+# https://docs.github.com/en/actions/reference/workflows-and-actions/expressions
+name: Required portable core guest and gameplay verification
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        # Official v6.0.0: https://github.com/actions/checkout/tree/1af3b93b6815bc44a9784bd300feb67ff0d1eeb3
+        uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3
+        with:
+          persist-credentials: false
+      - name: Check public tree
+        run: sh tools/check-public-tree
+      - name: Required portable local verification
+        timeout-minutes: 12
+        run: cmake -P cmake/Verify.cmake
+      - name: Retain portable verification evidence
+        if: ${{ !cancelled() }}
+        # Official v4.6.2: https://github.com/actions/upload-artifact/tree/ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: portable-verification-evidence
+          if-no-files-found: error
+          include-hidden-files: false
+          retention-days: 7
+          path: |
+            build/verification-runs/current.json
+            build/verification-runs/*/receipt.json
+            build/verification-runs/*/*.log
+            build/verification-runs/*/debug/*-manifest.txt
+            build/verification-runs/*/release/*-manifest.txt
+            build/verification-runs/*/debug/report.json
+            build/verification-runs/*/release/report.json
+            build/verification-runs/*/debug/baseline*.json
+            build/verification-runs/*/release/baseline*.json
+            build/verification-runs/*/debug/ArtifactCurrent.json
+            build/verification-runs/*/release/ArtifactCurrent.json
+            build/verification-runs/*/release/gameplay-installed.json
+            build/verify-release/gameplay-installed/*/*/controls-*/changed.json
+            build/verify-release/gameplay-installed/*/*/controls-*/wrong-outcome.json
+            build/verify-release/gameplay-installed/*/*/controls-*/result.json
+            build/verify-*/Testing/Temporary/LastTest.log

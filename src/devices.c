@@ -1,0 +1,196 @@
+#include "machine_internal.h"
+#include <string.h>
+
+/* Logical standard-pad map. Data is active low. No physical debounce, host
+ * controller mapping, EEPROM or accessory behavior is implied. */
+static uint32_t selected_keys(uint32_t pads,uint32_t row,int buttons)
+{
+    static const uint32_t data[4][4]={
+        {JW_PAD_UP,JW_PAD_DOWN,JW_PAD_LEFT,JW_PAD_RIGHT},
+        {JW_PAD_STAR,JW_PAD_7,JW_PAD_4,JW_PAD_1},
+        {JW_PAD_0,JW_PAD_8,JW_PAD_5,JW_PAD_2},
+        {JW_PAD_HASH,JW_PAD_9,JW_PAD_6,JW_PAD_3}};
+    static const uint32_t action[4]={JW_PAD_A,JW_PAD_B,JW_PAD_C,JW_PAD_OPTION};
+    uint32_t value=buttons ? 3u : 15u,i;
+    if(buttons) {
+        if(pads&action[row]) value&=~2u;
+        if(row==0 && (pads&JW_PAD_PAUSE)) value&=~1u;
+    } else for(i=0;i<4;++i) if(pads&data[row][i]) value&=~(1u<<i);
+    return value;
+}
+void jw_devices_reset(jw_machine *machine)
+{ memset(&machine->devices,0,sizeof(machine->devices)); }
+int jw_devices_read(const jw_machine *machine,const jw_state *candidate,uint32_t address,uint32_t width,uint32_t *value)
+{
+    uint32_t control=machine->devices.joystick,port,row,result=0xffff;
+    if(width==2 && address>=0xf00400 && address<=0xf007fe && !(address&1)) {
+        *value=machine->devices.palette[((address-0xf00400)&0x1ff)/2];return 1;
+    }
+    if(width!=2 || (address!=0xf14000 && address!=0xf14002)) return 0;
+    if(address==0xf14000 && (control&0x8000)) result=(result&0xff00)|(control&0xfe)|1u;
+    if(control&0x8000) for(port=0;port<2;++port) for(row=0;row<4;++row) {
+        uint32_t bit=port ? 7-row : row;
+        if(!(control&(1u<<bit))) {
+            uint32_t shift=address==0xf14000 ? 8+port*4 : port*2;
+            uint32_t mask=(address==0xf14000 ? 15u : 3u)<<shift;
+            result&=~mask | (selected_keys(candidate->pads[port],row,address==0xf14002)<<shift);
+        }
+    }
+    /* Unqualified unused bits are high; JOYBUTS bit4=1 is diagnostic NTSC
+     * policy. EEPROM line is a fixed pull-up, with no persistence interface. */
+    *value=result;return 1;
+}
+int jw_devices_writable(const jw_machine *machine,uint32_t address,uint32_t width,uint32_t value)
+{
+    if(width==4 && (address==0xf1a148 || address==0xf1a14c)) {
+        uint32_t channel=address==0xf1a148 ? 0u : 1u;
+        return value<=65535 && (!machine->state.audio_mode || !machine->devices.unconsumed[channel]);
+    }
+    if(width==4 && address==0xf1a150)return value<=255;
+    if(width==4 && address==0xf1a154)return value==0 || value==5;
+    if(width==4 && address==0xf00020) {
+        uint32_t pointer=(value<<16)|(value>>16);
+        return !machine->state.video_mode && !(pointer&15) && pointer<=JW_ARENA_BYTES-24;
+    }
+    if(width!=2) return 0;
+    if(address==0xf00028) return value==0 || value==7;
+    if(address>=0xf00400 && address<=0xf007fe && !(address&1)) return 1;
+    return address==0xf14000 && !(value&~UINT32_C(0x81ff));
+}
+void jw_devices_write(jw_machine *machine,jw_state *candidate,uint32_t address,uint32_t width,uint32_t value)
+{
+    (void)width;
+    if(address==0xf14000) machine->devices.joystick=value;
+    else if(address==0xf00020) candidate->video_olp=(value<<16)|(value>>16);
+    else if(address==0xf00028) {candidate->video_mode=value;candidate->video_phase=0;}
+    else if(address>=0xf00400 && address<=0xf007fe)
+        machine->devices.palette[((address-0xf00400)&0x1ff)/2]=(uint16_t)value;
+    else if(address==0xf1a148 || address==0xf1a14c) {
+        uint32_t channel=address==0xf1a148 ? 0u : 1u;
+        machine->devices.tx[channel]=value;machine->devices.unconsumed[channel]=1;
+    } else if(address==0xf1a150 || address==0xf1a154) {
+        if(address==0xf1a150)candidate->audio_divider=value;else candidate->audio_mode=value;
+        candidate->audio_phase=0;machine->devices.audio_restart=1;
+        machine->devices.shifter[0]=machine->devices.shifter[1]=0;
+        machine->devices.unconsumed[0]=machine->devices.unconsumed[1]=1;
+    }
+}
+
+static uint64_t phrase(const uint8_t *p)
+{
+    uint64_t n=0;unsigned i;
+    for(i=0;i<8;++i)n=(n<<8)|p[i];
+    return n;
+}
+static void put_phrase(uint8_t *p,uint64_t n)
+{
+    unsigned i;for(i=0;i<8;++i)p[i]=(uint8_t)(n>>(56-8*i));
+}
+static int extent(uint32_t address,uint32_t size)
+{ return address<=JW_ARENA_BYTES && size<=JW_ARENA_BYTES-address; }
+static uint32_t rgb(uint16_t color)
+{
+    uint32_t r=(color>>11)&31,b=(color>>6)&31,g=color&63;
+    return (((r<<3)|(r>>2))<<16)|(((g<<2)|(g>>4))<<8)|((b<<3)|(b>>2));
+}
+static int render_field(jw_machine *machine,jw_advance_result *out)
+{
+    jw_state *s=&machine->state;
+    uint32_t address=s->video_olp,data,height,x,y,i,staged[32]={0};
+    uint64_t header,attrs,stop,new_header;
+    if((address&15) || !extent(address,24))goto fail;
+    header=phrase(machine->ram+address);attrs=phrase(machine->ram+address+8);stop=phrase(machine->ram+address+16);
+    height=(uint32_t)((header>>14)&1023);data=(uint32_t)(header>>43)<<3;x=(uint32_t)(attrs&4095);
+    if(machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD) {
+        if((header&UINT64_C(0x7ffffffffff))!=(((uint64_t)(address+16)/8)<<24|UINT64_C(120)<<14))goto fail;
+        address+=8;
+        if(attrs!=UINT64_C(0x000100014050b000))goto fail;
+        address+=8;
+        if(stop!=4)goto fail;
+        address=data;
+        if(!extent(data,19200))goto fail;
+        /* Exact list and full source are now preflighted. Conversion cannot
+         * fail and uses per-instance storage, not a large stack staging array.
+         * Keep source intact until all pixels have been read (it may overlap
+         * the descriptor), then commit the single consumed-header writeback. */
+        for(i=0;i<19200;++i)machine->devices.pixels[i]=rgb(machine->devices.palette[machine->ram[data+i]]);
+        new_header=(header&~((UINT64_C(0x1fffff)<<43)|(UINT64_C(0x3ff)<<14)))|((uint64_t)((data+19200)>>3)<<43);
+        put_phrase(machine->ram+s->video_olp,new_header);
+        ++s->video_fields;s->video_phase=0;
+        out->video.pixels=machine->devices.pixels;out->video.width=160;out->video.height=120;
+        out->video.stride_pixels=160;out->video.valid=1;out->video.format=JW_PIXELS_XRGB8888;
+        out->video.field_index=s->video_fields-1;
+        return 1;
+    }
+    if((header&0x3fff) || height>2 || ((header>>24)&0x7ffff)*8!=address+16)goto fail;
+    address+=8;
+    if((attrs&~UINT64_C(0xfff))!=UINT64_C(0x1004b000) || x>8)goto fail;
+    address+=8;
+    if(stop!=4 && stop!=12)goto fail;
+    for(y=0;y<height;++y) {
+        address=data+y*8;
+        if(!extent(address,8))goto fail;
+        for(i=0;i<8;++i)staged[y*16+x+i]=rgb(machine->devices.palette[machine->ram[address+i]]);
+    }
+    /* All field reads and destinations have been validated. Only this bounded
+     * event commits pixels and the single header writeback together. */
+    new_header=header&~((UINT64_C(0x1fffff)<<43)|(UINT64_C(0x3ff)<<14));
+    new_header|=(uint64_t)((data+height*8)>>3)<<43;
+    put_phrase(machine->ram+s->video_olp,new_header);
+    memcpy(machine->devices.pixels,staged,sizeof(staged));
+    if(stop&8)s->tom.object_pending=1;
+    ++s->video_fields;s->video_phase=0;
+    out->video.pixels=machine->devices.pixels;out->video.width=16;out->video.height=2;
+    out->video.stride_pixels=16;out->video.valid=1;out->video.format=JW_PIXELS_XRGB8888;
+    out->video.field_index=s->video_fields-1;
+    return 1;
+fail:
+    s->fault=JW_FAULT_DEVICE;s->fault_pc=s->pc;s->fault_address=address;
+    s->fault_opcode=s->fault_opcode_valid=0;
+    return 0;
+}
+int jw_devices_active(const jw_machine *machine)
+{ return machine->state.video_mode!=0 || machine->state.audio_mode!=0; }
+static int16_t signed_word(uint32_t word)
+{
+    int32_t value=word<32768 ? (int32_t)word : (int32_t)word-65536;
+    return (int16_t)value;
+}
+static int audio_tick(jw_machine *machine,jw_advance_result *out)
+{
+    jw_state *s=&machine->state;jw_devices *d=&machine->devices;
+    uint32_t period=64*(s->audio_divider+1),phase=s->audio_phase+1;
+    if(d->audio_restart) {d->audio_restart=0;return 1;}
+    if(!s->audio_mode)return 1;
+    if(phase==period/2) {d->shifter[1]=d->tx[1];d->unconsumed[1]=0;}
+    if(phase==period) {
+        size_t frame=out->audio.frames;
+        if(frame>=JW_MAX_AUDIO_FRAMES) {
+            s->fault=JW_FAULT_DEVICE;s->fault_pc=s->pc;s->fault_address=0xf1a154;
+            s->fault_opcode=s->fault_opcode_valid=0;return 0;
+        }
+        d->samples[2*frame]=signed_word(d->tx[0]);d->samples[2*frame+1]=signed_word(d->shifter[1]);
+        d->periods[frame]=period;d->shifter[0]=d->tx[0];d->unconsumed[0]=0;
+        if(!frame) {
+            out->audio.samples=d->samples;out->audio.frame_periods=d->periods;
+            out->audio.valid=1;out->audio.channels=2;out->audio.format=JW_AUDIO_S16_INTERLEAVED;
+            out->audio.rate_numerator=48000;out->audio.rate_denominator=s->audio_divider+1;
+            out->audio.ticks_per_frame=period;
+            out->audio.sample_rate=48000%(s->audio_divider+1) ? 0 : 48000/(s->audio_divider+1);
+        } else if(out->audio.cadence_varies || out->audio.ticks_per_frame!=period) {
+            out->audio.cadence_varies=1;out->audio.rate_numerator=out->audio.rate_denominator=0;
+            out->audio.ticks_per_frame=out->audio.sample_rate=0;
+        }
+        ++out->audio.frames;++s->audio_pairs;s->audio_phase=0;
+    } else s->audio_phase=phase;
+    return 1;
+}
+int jw_devices_tick(jw_machine *machine,jw_advance_result *out)
+{
+    if(machine->state.video_mode) {
+        if(machine->state.video_phase==63) {
+            if(!render_field(machine,out))return 0;
+        } else ++machine->state.video_phase;
+    }
+    return audio_tick(machine,out);
+}

@@ -1,0 +1,616 @@
+#include "jaggywar/jaggywar.h"
+#include "machine_internal.h"
+#include "machine_compare.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); return 1; } } while (0)
+
+static int fail_next_allocation;
+void *jw_test_allocate(size_t size)
+{
+    if (fail_next_allocation) { fail_next_allocation = 0; return NULL; }
+    return calloc(1, size);
+}
+
+static void put16(uint8_t *p, uint32_t n)
+{ p[0] = (uint8_t)(n >> 8); p[1] = (uint8_t)n; }
+static void put32(uint8_t *p, uint32_t n)
+{ p[0] = (uint8_t)(n >> 24); p[1] = (uint8_t)(n >> 16); p[2] = (uint8_t)(n >> 8); p[3] = (uint8_t)n; }
+static void fixture(uint8_t *bytes)
+{
+    memset(bytes, 0, 34);
+    memcpy(bytes, "JGD1", 4);
+    put16(bytes + 4, 1); put16(bytes + 6, 32);
+    put32(bytes + 8, 1); put32(bytes + 12, 0x1000);
+    put32(bytes + 16, 0x1000); put32(bytes + 20, 0x200000);
+    put32(bytes + 24, 2);
+    bytes[32] = 0x4e; bytes[33] = 0x71;
+}
+static void audio_fixture(uint8_t *bytes)
+{
+    static const uint32_t values[] = {0x4000, 0xc000, 0, 5};
+    static const uint32_t addresses[] = {0xf1a148, 0xf1a14c, 0xf1a150, 0xf1a154};
+    size_t i;
+    memset(bytes, 0, 76);
+    memcpy(bytes, "JGD1", 4);
+    put16(bytes + 4, 1); put16(bytes + 6, 32);
+    put32(bytes + 8, 1); put32(bytes + 12, 0x1000);
+    put32(bytes + 16, 0x1000); put32(bytes + 20, 0x200000);
+    put32(bytes + 24, 44);
+    for (i = 0; i < 4; ++i) {
+        put16(bytes + 32 + 10 * i, 0x23fc);
+        put32(bytes + 34 + 10 * i, values[i]);
+        put32(bytes + 38 + 10 * i, addresses[i]);
+    }
+    put16(bytes + 72, 0x4e72); put16(bytes + 74, 0x2700);
+}
+static int test_development_loader_boundaries(void)
+{
+    uint8_t *image = calloc(1, (size_t)JW_MAX_CONTENT_BYTES + 1);
+    jw_machine *machine = NULL, *before = malloc(sizeof(*before));
+    jw_advance_result result;
+    jw_input input = {{0, 0}};
+    const int16_t *borrowed_samples;
+    const uint32_t *borrowed_periods;
+    int16_t saved_samples[2];
+    uint32_t saved_period;
+    uint32_t profile;
+    CHECK(image && before);
+
+    for (profile = JW_PROFILE_DIAGNOSTIC_NTSC; profile <= JW_PROFILE_DEVELOPMENT_DIRECT_LOAD; ++profile) {
+        jw_config config = {JW_API_VERSION, profile};
+        size_t length;
+        unsigned i;
+        struct bad_field { unsigned offset; uint32_t value; unsigned width; size_t size; jw_status expected; };
+        const struct bad_field bad[] = {
+            {0, 0, 4, 76, JW_UNSUPPORTED_FORMAT},
+            {4, 2, 2, 76, JW_UNSUPPORTED_FORMAT},
+            {4, 0x0100, 2, 76, JW_UNSUPPORTED_FORMAT},
+            {6, 31, 2, 76, JW_MALFORMED_CONTENT},
+            {6, 8192, 2, 76, JW_MALFORMED_CONTENT},
+            {8, UINT32_MAX, 4, 76, JW_UNSUPPORTED_PROFILE},
+            {8, profile == JW_PROFILE_DIAGNOSTIC_NTSC ? JW_PROFILE_DEVELOPMENT_DIRECT_LOAD : JW_PROFILE_DIAGNOSTIC_NTSC, 4, 76, JW_UNSUPPORTED_PROFILE},
+            {8, profile << 24, 4, 76, JW_UNSUPPORTED_PROFILE},
+            {28, 1, 4, 76, JW_MALFORMED_CONTENT},
+            {24, 0, 4, 76, JW_LIMIT_EXCEEDED},
+            {24, 1, 4, 76, JW_LIMIT_EXCEEDED},
+            {24, 2, 4, 76, JW_MALFORMED_CONTENT},
+            {24, 44, 4, 75, JW_MALFORMED_CONTENT},
+            {24, 44, 4, 77, JW_MALFORMED_CONTENT},
+            {24, 44, 4, 76, JW_OK},
+            {24, 65536, 4, 76, JW_MALFORMED_CONTENT},
+            {24, 65537, 4, 76, JW_LIMIT_EXCEEDED},
+            {24, UINT32_MAX, 4, 76, JW_LIMIT_EXCEEDED},
+            {24, 44u << 24, 4, 76, JW_LIMIT_EXCEEDED},
+            {12, 0x1001, 4, 76, JW_MALFORMED_CONTENT},
+            {12, 0x0ffe, 4, 76, JW_MALFORMED_CONTENT},
+            {12, JW_ARENA_BYTES, 4, 76, JW_MALFORMED_CONTENT},
+            {12, UINT32_C(0xfffffffe), 4, 76, JW_MALFORMED_CONTENT},
+            {12, UINT32_C(0x00100000), 4, 76, JW_MALFORMED_CONTENT},
+            {16, 0x1001, 4, 76, JW_MALFORMED_CONTENT},
+            {16, 0x0ffe, 4, 76, JW_MALFORMED_CONTENT},
+            {16, 0x102c, 4, 76, JW_MALFORMED_CONTENT},
+            {20, 0x1002, 4, 76, JW_MALFORMED_CONTENT},
+            {20, 0x1005, 4, 76, JW_MALFORMED_CONTENT},
+            {20, JW_ARENA_BYTES + 2u, 4, 76, JW_MALFORMED_CONTENT}
+        };
+
+        audio_fixture(image);
+        put32(image + 8, profile);
+        CHECK(jw_machine_create(&config, &machine) == JW_OK);
+        CHECK(jw_machine_load(machine, image, 76) == JW_OK);
+        CHECK(jw_machine_advance(machine, 68, &input, &result) == JW_OK);
+        CHECK(result.audio.valid && result.audio.frames == 1 && result.audio.frame_periods[0] == 64);
+        borrowed_samples = result.audio.samples;
+        borrowed_periods = result.audio.frame_periods;
+        memcpy(saved_samples, borrowed_samples, sizeof(saved_samples));
+        saved_period = borrowed_periods[0];
+        memcpy(before, machine, sizeof(*before));
+
+#define REFUSED(bytes_, size_, status_) do { \
+            CHECK(jw_machine_load(machine, (bytes_), (size_)) == (status_)); \
+            CHECK(same_machine(machine, before)); \
+            CHECK(result.audio.samples == borrowed_samples && result.audio.frame_periods == borrowed_periods); \
+            CHECK(!memcmp(borrowed_samples, saved_samples, sizeof(saved_samples)) && borrowed_periods[0] == saved_period); \
+        } while (0)
+        for (length = 0; length < 32; ++length)
+            REFUSED(image, length, JW_MALFORMED_CONTENT);
+        REFUSED(NULL, 0, JW_INVALID_ARGUMENT);
+        REFUSED(image, SIZE_MAX, JW_LIMIT_EXCEEDED);
+        REFUSED(image, (size_t)JW_MAX_CONTENT_BYTES + 1, JW_LIMIT_EXCEEDED);
+        CHECK(jw_machine_load(NULL, image, 76) == JW_INVALID_ARGUMENT);
+        CHECK(same_machine(machine, before));
+        for (i = 0; i < sizeof(bad)/sizeof(bad[0]); ++i) {
+            audio_fixture(image);
+            put32(image + 8, profile);
+            if (bad[i].width == 2) put16(image + bad[i].offset, bad[i].value);
+            else put32(image + bad[i].offset, bad[i].value);
+            if (bad[i].expected == JW_OK) {
+                CHECK(jw_machine_load(machine, image, bad[i].size) == JW_OK);
+                audio_fixture(image);
+                put32(image + 8, profile);
+                CHECK(jw_machine_load(machine, image, 76) == JW_OK);
+                CHECK(jw_machine_advance(machine, 68, &input, &result) == JW_OK);
+                borrowed_samples = result.audio.samples;
+                borrowed_periods = result.audio.frame_periods;
+                memcpy(saved_samples, borrowed_samples, sizeof(saved_samples));
+                saved_period = borrowed_periods[0];
+                memcpy(before, machine, sizeof(*before));
+            } else REFUSED(image, bad[i].size, bad[i].expected);
+        }
+
+        /* Odd payload extent leaves an even entry whose instruction word is incomplete. */
+        fixture(image); put32(image + 8, profile); put32(image + 24, 3); put32(image + 16, 0x1002);
+        REFUSED(image, 35, JW_MALFORMED_CONTENT);
+        fixture(image); put32(image + 8, profile); put32(image + 24, 2); put32(image + 12, JW_ARENA_BYTES);
+        REFUSED(image, 34, JW_MALFORMED_CONTENT);
+
+        /* Exact documented extrema are accepted, including the arena-end span and minimum stack. */
+        fixture(image); put32(image + 8, profile); put32(image + 12, JW_ARENA_BYTES - JW_MAX_PAYLOAD_BYTES);
+        put32(image + 16, JW_ARENA_BYTES - JW_MAX_PAYLOAD_BYTES); put32(image + 20, 0x1004);
+        put32(image + 24, JW_MAX_PAYLOAD_BYTES); memset(image + 32, 0xa5, JW_MAX_PAYLOAD_BYTES);
+        CHECK(jw_machine_load(machine, image, JW_MAX_CONTENT_BYTES) == JW_OK);
+        CHECK(machine->state.initial_stack == 0x1004 && machine->ram[JW_ARENA_BYTES - 1] == 0xa5);
+        fixture(image); put32(image + 8, profile); put32(image + 12, JW_ARENA_BYTES - 2);
+        put32(image + 16, JW_ARENA_BYTES - 2); put32(image + 20, JW_ARENA_BYTES);
+        CHECK(jw_machine_load(machine, image, 34) == JW_OK);
+        CHECK(machine->state.pc == JW_ARENA_BYTES - 2 && machine->state.sp == JW_ARENA_BYTES);
+
+#undef REFUSED
+        jw_machine_destroy(machine);
+        machine = NULL;
+    }
+    free(before);
+    free(image);
+    return 0;
+}
+static int test_loader_audio_refusal(void)
+{
+    uint8_t valid[76], rejected[76];
+    jw_config config = {JW_API_VERSION, 1};
+    jw_input input = {{0, 0}};
+    jw_advance_result result;
+    jw_machine *machine = NULL;
+    jw_machine *before = malloc(sizeof(*before));
+    const int16_t *samples;
+    const uint32_t *periods;
+    int16_t saved_samples[2];
+    uint32_t saved_period;
+    CHECK(before != NULL);
+    audio_fixture(valid);
+    CHECK(jw_machine_create(&config, &machine) == JW_OK);
+    CHECK(jw_machine_load(machine, valid, sizeof(valid)) == JW_OK);
+    CHECK(jw_machine_advance(machine, 68, &input, &result) == JW_OK);
+    CHECK(result.audio.valid && result.audio.frames == 1 && result.audio.frame_periods[0] == 64);
+    CHECK(result.audio.samples[0] == 16384 && result.audio.samples[1] == -16384);
+    samples = result.audio.samples;
+    periods = result.audio.frame_periods;
+    memcpy(saved_samples, samples, sizeof(saved_samples));
+    saved_period = periods[0];
+    memcpy(before, machine, sizeof(*before));
+
+    CHECK(jw_machine_load(machine, NULL, 0) == JW_INVALID_ARGUMENT);
+    CHECK(same_machine(machine, before) && !memcmp(samples, saved_samples, sizeof(saved_samples)) && periods[0] == saved_period);
+
+    audio_fixture(rejected);
+    CHECK(jw_machine_load(machine, rejected, 33) == JW_MALFORMED_CONTENT);
+    CHECK(same_machine(machine, before) && !memcmp(samples, saved_samples, sizeof(saved_samples)) && periods[0] == saved_period);
+
+    audio_fixture(rejected); rejected[0] = 'X';
+    CHECK(jw_machine_load(machine, rejected, sizeof(rejected)) == JW_UNSUPPORTED_FORMAT);
+    CHECK(same_machine(machine, before) && !memcmp(samples, saved_samples, sizeof(saved_samples)) && periods[0] == saved_period);
+
+    audio_fixture(rejected); put32(rejected + 8, 2);
+    CHECK(jw_machine_load(machine, rejected, sizeof(rejected)) == JW_UNSUPPORTED_PROFILE);
+    CHECK(same_machine(machine, before) && !memcmp(samples, saved_samples, sizeof(saved_samples)) && periods[0] == saved_period);
+
+    audio_fixture(rejected); put32(rejected + 24, 3);
+    CHECK(jw_machine_load(machine, rejected, sizeof(rejected)) == JW_MALFORMED_CONTENT);
+    CHECK(same_machine(machine, before) && !memcmp(samples, saved_samples, sizeof(saved_samples)) && periods[0] == saved_period);
+
+    audio_fixture(rejected); put32(rejected + 24, 0);
+    CHECK(jw_machine_load(machine, rejected, sizeof(rejected)) == JW_LIMIT_EXCEEDED);
+    CHECK(same_machine(machine, before) && !memcmp(samples, saved_samples, sizeof(saved_samples)) && periods[0] == saved_period);
+
+    free(before);
+    jw_machine_destroy(machine);
+    return test_development_loader_boundaries();
+}
+static int test_loader(void)
+{
+    uint8_t bytes[34];
+    jw_config config = {JW_API_VERSION, 1};
+    jw_machine *machine = NULL;
+    jw_state state;
+    fixture(bytes);
+    CHECK(jw_machine_create(&config, &machine) == JW_OK);
+    CHECK(jw_machine_load(machine, bytes, sizeof(bytes)) == JW_OK);
+    CHECK(jw_machine_inspect(machine, &state) == JW_OK);
+    CHECK(state.content == JW_LOADED && state.pc == 0x1000 && state.sp == 0x200000);
+    CHECK(state.payload_bytes == 2 && state.total_steps == 0);
+    CHECK(machine->ram[0x1000] == 0x4e && machine->ram[0x1001] == 0x71);
+    bytes[32] = 0;
+    CHECK(machine->ram[0x1000] == 0x4e && machine->payload[0] == 0x4e);
+    machine->ram[0x1000] = 0; machine->ram[0] = 0x5a;
+    machine->state.pc = 0x1200; machine->state.total_steps = 99;
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    CHECK(machine->ram[0] == 0 && machine->ram[0x1000] == 0x4e);
+    CHECK(machine->state.pc == 0x1000 && machine->state.total_steps == 0);
+    {
+        uint8_t *image = calloc(1, (size_t)JW_MAX_CONTENT_BYTES + 1);
+        jw_machine *before = malloc(sizeof(*before));
+        unsigned mode;
+        CHECK(image && before);
+        for (mode = 0; mode < 2; ++mode) {
+            size_t length, c;
+            struct bad_field { unsigned offset; uint32_t value; unsigned width; jw_status expected; };
+            static const struct bad_field cases[] = {
+                {0, 0, 4, JW_UNSUPPORTED_FORMAT}, {4, 2, 2, JW_UNSUPPORTED_FORMAT},
+                {4, 256, 2, JW_UNSUPPORTED_FORMAT}, {6, 31, 2, JW_MALFORMED_CONTENT},
+                {6, 8192, 2, JW_MALFORMED_CONTENT}, {8, 0, 4, JW_UNSUPPORTED_PROFILE},
+                {8, UINT32_MAX, 4, JW_UNSUPPORTED_PROFILE}, {28, 1, 4, JW_MALFORMED_CONTENT},
+                {24, 0, 4, JW_LIMIT_EXCEEDED}, {24, 1, 4, JW_LIMIT_EXCEEDED},
+                {24, 65537, 4, JW_LIMIT_EXCEEDED}, {24, UINT32_MAX, 4, JW_LIMIT_EXCEEDED},
+                {24, 3, 4, JW_MALFORMED_CONTENT}, {12, 0, 4, JW_MALFORMED_CONTENT},
+                {12, 0xffe, 4, JW_MALFORMED_CONTENT}, {12, 0x1001, 4, JW_MALFORMED_CONTENT},
+                {12, 0x200000, 4, JW_MALFORMED_CONTENT}, {12, UINT32_MAX-1, 4, JW_MALFORMED_CONTENT},
+                {16, 0xffe, 4, JW_MALFORMED_CONTENT}, {16, 0x1001, 4, JW_MALFORMED_CONTENT},
+                {16, 0x1002, 4, JW_MALFORMED_CONTENT}, {16, UINT32_MAX-1, 4, JW_MALFORMED_CONTENT},
+                {20, 0x1002, 4, JW_MALFORMED_CONTENT}, {20, 0x1005, 4, JW_MALFORMED_CONTENT},
+                {20, 0x200002, 4, JW_MALFORMED_CONTENT}, {20, UINT32_MAX, 4, JW_MALFORMED_CONTENT}
+            };
+            if (mode == 0) {
+                jw_machine_destroy(machine);
+                CHECK(jw_machine_create(&config, &machine) == JW_OK);
+            } else {
+                fixture(image);
+                CHECK(jw_machine_load(machine, image, 34) == JW_OK);
+                machine->ram[0] = 0x77; machine->ram[JW_ARENA_BYTES-1] = 0x88;
+                machine->payload[JW_MAX_PAYLOAD_BYTES-1] = 0x99;
+                machine->state.pc = 0x1350; machine->state.total_steps = 123;
+            }
+            memcpy(before, machine, sizeof(*before));
+            fixture(image);
+            for (length = 0; length < 32; ++length) {
+                CHECK(jw_machine_load(machine, image, length) == JW_MALFORMED_CONTENT);
+                CHECK(same_machine(machine, before));
+            }
+            CHECK(jw_machine_load(machine, NULL, 0) == JW_INVALID_ARGUMENT);
+            CHECK(jw_machine_load(NULL, image, 34) == JW_INVALID_ARGUMENT);
+            CHECK(jw_machine_load(machine, image, SIZE_MAX) == JW_LIMIT_EXCEEDED);
+            CHECK(same_machine(machine, before));
+            for (c = 0; c < sizeof(cases)/sizeof(cases[0]); ++c) {
+                fixture(image);
+                if (cases[c].width == 2) put16(image+cases[c].offset, cases[c].value);
+                else put32(image+cases[c].offset, cases[c].value);
+                CHECK(jw_machine_load(machine, image, 34) == cases[c].expected);
+                CHECK(same_machine(machine, before));
+            }
+            fixture(image);
+            CHECK(jw_machine_load(machine, image, 33) == JW_MALFORMED_CONTENT);
+            CHECK(jw_machine_load(machine, image, 35) == JW_MALFORMED_CONTENT);
+            image[0] = 0; put32(image+24, UINT32_MAX);
+            CHECK(jw_machine_load(machine, image, 34) == JW_UNSUPPORTED_FORMAT);
+            CHECK(jw_machine_load(machine, image, (size_t)JW_MAX_CONTENT_BYTES+1) == JW_LIMIT_EXCEEDED);
+            CHECK(same_machine(machine, before));
+        }
+        fixture(image);
+        memset(image+32, 0xa5, JW_MAX_PAYLOAD_BYTES);
+        put32(image+12, JW_ARENA_BYTES-JW_MAX_PAYLOAD_BYTES);
+        put32(image+16, JW_ARENA_BYTES-2);
+        put32(image+20, 0x1004);
+        put32(image+24, JW_MAX_PAYLOAD_BYTES);
+        CHECK(jw_machine_load(machine, image, JW_MAX_CONTENT_BYTES) == JW_OK);
+        CHECK(machine->ram[JW_ARENA_BYTES-1] == 0xa5 && machine->state.pc == JW_ARENA_BYTES-2);
+        put32(image+12, JW_ARENA_BYTES-JW_MAX_PAYLOAD_BYTES+2);
+        CHECK(jw_machine_load(machine, image, JW_MAX_CONTENT_BYTES) == JW_MALFORMED_CONTENT);
+        fixture(image); image[32] = 0x70;
+        CHECK(jw_machine_load(machine, image, 34) == JW_OK);
+        CHECK(machine->ram[0x1000] == 0x70 && machine->ram[JW_ARENA_BYTES-1] == 0);
+        CHECK(machine->payload[JW_MAX_PAYLOAD_BYTES-1] == 0);
+        free(before); free(image);
+    }
+    jw_machine_destroy(machine);
+    return test_loader_audio_refusal();
+}
+static int test_api_failures(void)
+{
+    uint8_t bytes[34];
+    jw_machine *machine = NULL;
+    jw_config config = {JW_API_VERSION, 1};
+    jw_input input = {{0, 0}};
+    jw_advance_result result;
+    fixture(bytes);
+    CHECK(jw_machine_create(&config, &machine) == JW_OK);
+    CHECK(jw_machine_load(machine, bytes, sizeof(bytes)) == JW_OK);
+    CHECK(jw_machine_advance(machine, 0, &input, &result) == JW_OK);
+    CHECK(result.actual_steps == 0 && result.stop_reason == JW_STOP_NO_WORK);
+    CHECK(jw_machine_advance(machine, 1, &input, &result) == JW_OK);
+    CHECK(result.actual_steps == 1 && result.stop_reason == JW_STOP_BUDGET);
+    {
+        jw_machine *before = malloc(sizeof(*before));
+        uint8_t destination[4] = {0x12, 0x34, 0x56, 0x78};
+        const uint8_t expected[4] = {0x12, 0x34, 0x56, 0x78};
+        unsigned mode, bit, port;
+        size_t written = 99;
+        CHECK(before != NULL);
+        for (mode = 0; mode < 2; ++mode) {
+            uint32_t budgets[] = {0, 1, JW_MAX_WORK_STEPS, JW_MAX_WORK_STEPS+1, UINT32_MAX};
+            size_t i;
+            if (!mode) {
+                jw_machine_destroy(machine);
+                CHECK(jw_machine_create(&config, &machine) == JW_OK);
+            } else CHECK(jw_machine_load(machine, bytes, sizeof(bytes)) == JW_OK);
+            machine->ram[17] = 0x5a;
+            machine->state.pc = 0x1350; machine->state.total_steps = 123;
+            memcpy(before, machine, sizeof(*before));
+            for (i = 0; i < sizeof(budgets)/sizeof(budgets[0]); ++i) {
+                jw_status status = budgets[i] > JW_MAX_WORK_STEPS ? JW_LIMIT_EXCEEDED :
+                    !mode ? JW_NOT_READY : budgets[i] ? JW_GUEST_FAULT : JW_OK;
+                memset(&result, 0xa5, sizeof(result));
+                CHECK(jw_machine_advance(machine, budgets[i], &input, &result) == status);
+                CHECK(result.status == status && result.actual_steps == 0);
+                CHECK(!result.video.pixels && !result.video.valid && result.video.format == JW_PIXELS_NONE);
+                CHECK(!result.video.width && !result.video.height && !result.video.stride_pixels && !result.video.field_index && !result.video.interlaced);
+                CHECK(!result.audio.samples && !result.audio.frames && !result.audio.valid && !result.audio.sample_rate && !result.audio.channels && result.audio.format == JW_AUDIO_NONE);
+                if (mode && budgets[i] && budgets[i] <= JW_MAX_WORK_STEPS) {
+                    CHECK(machine->state.fault == JW_FAULT_UNSUPPORTED_OPCODE);
+                    memcpy(machine, before, sizeof(*before));
+                }
+                CHECK(same_machine(machine, before));
+            }
+            CHECK(jw_machine_advance(NULL, 0, &input, &result) == JW_INVALID_ARGUMENT);
+            CHECK(jw_machine_advance(machine, 0, NULL, &result) == JW_INVALID_ARGUMENT);
+            CHECK(jw_machine_advance(machine, 0, &input, NULL) == JW_INVALID_ARGUMENT);
+            for (port = 0; port < 2; ++port) for (bit = 21; bit < 32; ++bit) {
+                input.pads[port] = UINT32_C(1) << bit;
+                CHECK(jw_machine_advance(machine, 0, &input, &result) == JW_INVALID_ARGUMENT);
+                CHECK(same_machine(machine, before));
+                input.pads[port] = 0;
+            }
+            input.pads[0] = UINT32_MAX;
+            CHECK(jw_machine_advance(machine, JW_MAX_WORK_STEPS+1, &input, &result) == JW_LIMIT_EXCEEDED);
+            input.pads[0] = JW_PAD_MASK; input.pads[1] = JW_PAD_MASK;
+            CHECK(jw_machine_advance(machine, 1, &input, &result) == (mode ? JW_GUEST_FAULT : JW_NOT_READY));
+            input.pads[0] = input.pads[1] = 0;
+            memcpy(machine, before, sizeof(*before));
+            CHECK(jw_machine_media_import(machine, JW_MEDIA_CARTRIDGE, bytes, 34) == JW_UNSUPPORTED);
+            CHECK(jw_machine_media_import(machine, JW_MEDIA_CARTRIDGE, NULL, 0) == JW_UNSUPPORTED);
+            CHECK(jw_machine_media_import(machine, JW_MEDIA_CARTRIDGE, NULL, 1) == JW_INVALID_ARGUMENT);
+            CHECK(jw_machine_media_import(machine, (jw_media_kind)0, bytes, 34) == JW_INVALID_ARGUMENT);
+            CHECK(jw_machine_media_import(NULL, JW_MEDIA_CARTRIDGE, bytes, 34) == JW_INVALID_ARGUMENT);
+            CHECK(jw_machine_snapshot_import(machine, bytes, 34) == JW_UNSUPPORTED);
+            CHECK(jw_machine_snapshot_import(machine, NULL, 0) == JW_UNSUPPORTED);
+            CHECK(jw_machine_snapshot_import(machine, NULL, 1) == JW_INVALID_ARGUMENT);
+            CHECK(jw_machine_snapshot_import(NULL, bytes, 34) == JW_INVALID_ARGUMENT);
+            CHECK(jw_machine_media_export(machine, JW_MEDIA_CARTRIDGE, destination, 4, &written) == JW_UNSUPPORTED && written == 0);
+            written = 99;
+            CHECK(jw_machine_snapshot_export(machine, destination, 4, &written) == JW_UNSUPPORTED && written == 0);
+            CHECK(memcmp(destination, expected, 4) == 0);
+            CHECK(jw_machine_media_export(machine, JW_MEDIA_CARTRIDGE, NULL, 0, &written) == JW_UNSUPPORTED);
+            CHECK(jw_machine_snapshot_export(machine, NULL, 0, &written) == JW_UNSUPPORTED);
+            CHECK(jw_machine_media_export(machine, JW_MEDIA_CARTRIDGE, NULL, 1, &written) == JW_INVALID_ARGUMENT);
+            CHECK(jw_machine_snapshot_export(machine, NULL, 1, &written) == JW_INVALID_ARGUMENT);
+            CHECK(jw_machine_media_export(machine, (jw_media_kind)0, destination, 4, &written) == JW_INVALID_ARGUMENT);
+            CHECK(jw_machine_media_export(NULL, JW_MEDIA_CARTRIDGE, destination, 4, &written) == JW_INVALID_ARGUMENT);
+            CHECK(jw_machine_snapshot_export(NULL, destination, 4, &written) == JW_INVALID_ARGUMENT);
+            CHECK(jw_machine_media_export(machine, JW_MEDIA_CARTRIDGE, destination, 4, NULL) == JW_INVALID_ARGUMENT);
+            CHECK(jw_machine_snapshot_export(machine, destination, 4, NULL) == JW_INVALID_ARGUMENT);
+            CHECK(same_machine(machine, before));
+        }
+        free(before);
+    }
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+static int test_cpu_progress(void)
+{
+    uint8_t bytes[44] = {0}, observed[4] = {0};
+    jw_machine *machine = NULL;
+    jw_config config = {JW_API_VERSION, 1};
+    jw_input input = {{JW_PAD_A, JW_PAD_B}};
+    jw_advance_result result;
+    jw_state state;
+    size_t copied = 99;
+    fixture(bytes); put32(bytes+24, 12);
+    put16(bytes+32, 0x702a); /* MOVEQ #42,D0 */
+    put16(bytes+34, 0x23c0); put32(bytes+36, 0x1800);
+    put16(bytes+40, 0x4e72); put16(bytes+42, 0x2700);
+    CHECK(jw_machine_create(&config, &machine) == JW_OK);
+    CHECK(jw_machine_load(machine, bytes, sizeof(bytes)) == JW_OK);
+    CHECK(jw_machine_advance(machine, 20, &input, &result) == JW_OK);
+    CHECK(result.actual_steps == 3 && result.retired_instructions == 3 && result.stop_reason == JW_STOP_WAITING);
+    CHECK(jw_machine_inspect(machine, &state) == JW_OK);
+    CHECK(state.pc == 0x100c && state.sp == 0x200000 && state.sr == 0x2700 && state.d[0] == 42);
+    CHECK(state.total_steps == 3 && state.retired_instructions == 3 && state.virtual_ticks == 3);
+    CHECK(state.pads[0] == JW_PAD_A && state.pads[1] == JW_PAD_B);
+    CHECK(jw_machine_read_ram(machine, 0x1800, observed, 4, &copied) == JW_OK && copied == 4);
+    CHECK(observed[0] == 0 && observed[1] == 0 && observed[2] == 0 && observed[3] == 42);
+    CHECK(jw_machine_read_ram(machine, JW_ARENA_BYTES-2, observed, 4, &copied) == JW_INVALID_ARGUMENT && copied == 0);
+    CHECK(observed[3] == 42);
+    CHECK(jw_machine_read_ram(machine, 0xf00050, observed, 2, &copied) == JW_INVALID_ARGUMENT && copied == 0);
+    CHECK(jw_machine_read_ram(machine, 0, NULL, 0, &copied) == JW_OK && copied == 0);
+    CHECK(jw_machine_read_ram(machine, 0, NULL, 1, &copied) == JW_INVALID_ARGUMENT);
+    CHECK(jw_machine_read_ram(NULL, 0, observed, 1, &copied) == JW_INVALID_ARGUMENT);
+    CHECK(jw_machine_read_ram(machine, 0, observed, 1, NULL) == JW_INVALID_ARGUMENT);
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    CHECK(jw_machine_inspect(machine, &state) == JW_OK && !state.stopped && !state.retired_instructions && !state.pads[0]);
+    fixture(bytes);
+    CHECK(jw_machine_load(machine, bytes, 34) == JW_OK);
+    CHECK(jw_machine_advance(machine, 20, &input, &result) == JW_GUEST_FAULT);
+    CHECK(result.actual_steps == 1 && result.retired_instructions == 1);
+    CHECK(jw_machine_inspect(machine, &state) == JW_OK && state.pc == 0x1002 && state.fault_pc == 0x1002 && state.fault_opcode_valid && state.fault_opcode == 0);
+    CHECK(jw_machine_advance(machine, 1, &input, &result) == JW_GUEST_FAULT && result.actual_steps == 0);
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    {
+        jw_machine *before = malloc(sizeof(*before)); unsigned counter;
+        CHECK(before);
+        machine->state.total_steps = machine->state.retired_instructions = machine->state.virtual_ticks = UINT64_MAX-1;
+        memcpy(before,machine,sizeof(*before));
+        CHECK(jw_machine_advance(machine,2,&input,&result)==JW_LIMIT_EXCEEDED && !result.actual_steps && same_machine(machine,before));
+        CHECK(jw_machine_advance(machine,1,&input,&result)==JW_OK && result.actual_steps==1);
+        CHECK(machine->state.total_steps==UINT64_MAX && machine->state.retired_instructions==UINT64_MAX && machine->state.virtual_ticks==UINT64_MAX);
+        memcpy(before,machine,sizeof(*before));
+        CHECK(jw_machine_advance(machine,1,&input,&result)==JW_LIMIT_EXCEEDED && !result.actual_steps && same_machine(machine,before));
+        CHECK(jw_machine_advance(machine,0,&input,&result)==JW_OK && !result.actual_steps && same_machine(machine,before));
+        for(counter=0;counter<5;++counter) {
+            CHECK(jw_machine_reset(machine)==JW_OK);
+            switch(counter) {
+            case 0: machine->state.total_steps=UINT64_MAX; break;
+            case 1: machine->state.retired_instructions=UINT64_MAX; break;
+            case 2: machine->state.interrupt_entries=UINT64_MAX; break;
+            case 3: machine->state.idle_ticks=UINT64_MAX; break;
+            default: machine->state.virtual_ticks=UINT64_MAX; break;
+            }
+            memcpy(before,machine,sizeof(*before));
+            CHECK(jw_machine_advance(machine,1,&input,&result)==JW_LIMIT_EXCEEDED && !result.actual_steps && same_machine(machine,before));
+        }
+        CHECK(jw_machine_read_ram(machine,0,observed,257,&copied)==JW_INVALID_ARGUMENT && !copied);
+        free(before);
+    }
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+static int test_profile_matching(void)
+{
+    uint8_t bytes[34];
+    jw_config config = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD};
+    jw_machine *machine = NULL;
+    jw_machine *before = malloc(sizeof(*before));
+    CHECK(before != NULL);
+    fixture(bytes);
+    CHECK(jw_machine_create(&config, &machine) == JW_OK);
+    CHECK(machine->profile_id == JW_PROFILE_DEVELOPMENT_DIRECT_LOAD);
+    memcpy(before, machine, sizeof(*before));
+    CHECK(jw_machine_load(machine, bytes, sizeof(bytes)) == JW_UNSUPPORTED_PROFILE);
+    CHECK(same_machine(machine, before));
+    put32(bytes + 8, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD);
+    CHECK(jw_machine_load(machine, bytes, sizeof(bytes)) == JW_OK);
+    CHECK(machine->profile_id == JW_PROFILE_DEVELOPMENT_DIRECT_LOAD);
+    memcpy(before, machine, sizeof(*before));
+    put32(bytes + 8, JW_PROFILE_DIAGNOSTIC_NTSC);
+    CHECK(jw_machine_load(machine, bytes, sizeof(bytes)) == JW_UNSUPPORTED_PROFILE);
+    CHECK(same_machine(machine, before));
+    put32(bytes + 8, UINT32_MAX);
+    CHECK(jw_machine_load(machine, bytes, sizeof(bytes)) == JW_UNSUPPORTED_PROFILE);
+    CHECK(same_machine(machine, before));
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    CHECK(machine->profile_id == JW_PROFILE_DEVELOPMENT_DIRECT_LOAD);
+    free(before);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    jw_profile profile;
+    if (argc == 2 && !strcmp(argv[1], "cpu")) return test_cpu_progress();
+    if (argc == 2 && strcmp(argv[1], "loader") == 0) return test_loader();
+    if (argc == 2 && strcmp(argv[1], "api") == 0) return test_api_failures();
+    if ((argc == 3 || argc == 4) && strcmp(argv[1], "--write-fixture") == 0) {
+        uint8_t bytes[35] = {0};
+        size_t length = 34, i;
+        FILE *file;
+        fixture(bytes);
+        if (argc == 4) {
+            if (!strcmp(argv[3], "loop")) { bytes[32]=0x60; bytes[33]=0xfe; }
+            else if (!strcmp(argv[3], "empty")) length = 0;
+            else if (!strcmp(argv[3], "truncated")) length = 31;
+            else if (!strcmp(argv[3], "trailing")) length = 35;
+            else if (!strcmp(argv[3], "endian")) { bytes[4] = 1; bytes[5] = 0; }
+            else if (!strcmp(argv[3], "oversize")) length = (size_t)JW_MAX_CONTENT_BYTES+1;
+            else return 2;
+        }
+        file = fopen(argv[2], "wb");
+        CHECK(file != NULL);
+        if (length <= sizeof(bytes)) CHECK(fwrite(bytes, 1, length, file) == length);
+        else for (i = 0; i < length; ++i) CHECK(fputc(0, file) != EOF);
+        CHECK(fclose(file) == 0);
+        return 0;
+    }
+    if (argc != 1 && !(argc == 2 && !strcmp(argv[1], "--expect-wrong"))) return 2;
+    CHECK(jw_profile_query(1, &profile) == JW_OK);
+    CHECK(profile.profile_id == 1);
+    CHECK(strcmp(profile.name, "jaggywar-diagnostic-ntsc") == 0);
+    if (argc == 2 && strcmp(argv[1], "--expect-wrong") == 0) {
+        CHECK(profile.profile_id == 2);
+    }
+    CHECK(profile.arena_bytes == 2097152);
+    CHECK(profile.max_content_bytes == 65568);
+    CHECK(profile.max_work_steps == 1000000);
+    CHECK(profile.execution_available == 1);
+    CHECK(profile.allocation_bytes > 0);
+    CHECK(profile.max_video_width == 16 && profile.max_video_height == 2);
+    CHECK(profile.logical_input_ports == 2 && profile.logical_input_mask == JW_PAD_MASK);
+    CHECK(profile.audio_available == 1 && profile.media_available == 0 && profile.snapshots_available == 0);
+    {
+        jw_profile development;
+        CHECK(jw_profile_query(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD, &development) == JW_OK);
+        CHECK(development.profile_id == JW_PROFILE_DEVELOPMENT_DIRECT_LOAD);
+        CHECK(strcmp(development.name, "jaggywar-development-direct-load") == 0);
+    CHECK(development.max_video_width == 160 && development.max_video_height == 120);
+        CHECK(development.logical_input_ports == 2 && development.logical_input_mask == JW_PAD_MASK);
+        CHECK(development.audio_available == 1 && development.media_available == 0 && development.snapshots_available == 0);
+    }
+    {
+        jw_machine *machine = NULL;
+        jw_config config = {JW_API_VERSION, 1};
+        jw_state state;
+        CHECK(jw_machine_create(&config, &machine) == JW_OK);
+        CHECK(machine != NULL);
+        CHECK(jw_machine_inspect(machine, &state) == JW_OK);
+        CHECK(state.content == JW_EMPTY && state.total_steps == 0);
+        CHECK(jw_machine_reset(machine) == JW_OK);
+        jw_machine_destroy(machine);
+        jw_machine_destroy(NULL);
+    }
+    {
+        jw_config config = {JW_API_VERSION, 1};
+        jw_machine *a = NULL, *b = NULL;
+        jw_state before, after, zero = {0};
+        jw_profile empty = {0};
+        fail_next_allocation = 1;
+        CHECK(jw_machine_create(&config, &a) == JW_OUT_OF_MEMORY);
+        CHECK(a == NULL);
+        CHECK(jw_machine_create(&config, &a) == JW_OK);
+        CHECK(jw_machine_create(&config, &b) == JW_OK);
+        CHECK(a != b);
+        CHECK(a->ram[0] == 0 && a->ram[JW_ARENA_BYTES - 1] == 0);
+        a->ram[0] = 0x5a;
+        CHECK(b->ram[0] == 0);
+        CHECK(jw_machine_inspect(b, &before) == JW_OK);
+        CHECK(jw_machine_reset(a) == JW_OK);
+        CHECK(a->ram[0] == 0);
+        jw_machine_destroy(a);
+        CHECK(jw_machine_inspect(b, &after) == JW_OK);
+        CHECK(memcmp(&before, &after, sizeof(before)) == 0);
+        jw_machine_destroy(b);
+        CHECK(jw_machine_create(NULL, &a) == JW_INVALID_ARGUMENT && a == NULL);
+        CHECK(jw_machine_create(&config, NULL) == JW_INVALID_ARGUMENT);
+        config.api_version = 1;
+        CHECK(jw_machine_create(&config, &a) == JW_UNSUPPORTED && a == NULL);
+        config.api_version = UINT32_MAX;
+        CHECK(jw_machine_create(&config, &a) == JW_UNSUPPORTED && a == NULL);
+        config.api_version = JW_API_VERSION; config.profile_id = 0;
+        CHECK(jw_machine_create(&config, &a) == JW_UNSUPPORTED_PROFILE && a == NULL);
+        config.profile_id = UINT32_MAX;
+        CHECK(jw_machine_create(&config, &a) == JW_UNSUPPORTED_PROFILE && a == NULL);
+        CHECK(jw_machine_reset(NULL) == JW_INVALID_ARGUMENT);
+        memset(&after, 0xa5, sizeof(after));
+        CHECK(jw_machine_inspect(NULL, &after) == JW_INVALID_ARGUMENT);
+        CHECK(memcmp(&after, &zero, sizeof(after)) == 0);
+        CHECK(jw_machine_inspect(NULL, NULL) == JW_INVALID_ARGUMENT);
+        memset(&profile, 0xa5, sizeof(profile));
+        CHECK(jw_profile_query(0, &profile) == JW_UNSUPPORTED_PROFILE);
+        CHECK(memcmp(&profile, &empty, sizeof(profile)) == 0);
+        CHECK(jw_profile_query(UINT32_MAX, &profile) == JW_UNSUPPORTED_PROFILE);
+        CHECK(memcmp(&profile, &empty, sizeof(profile)) == 0);
+        CHECK(jw_profile_query(1, NULL) == JW_INVALID_ARGUMENT);
+        CHECK(strcmp(jw_status_string((jw_status)999), "unknown_status") == 0);
+    }
+    return test_profile_matching();
+}

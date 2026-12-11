@@ -1,0 +1,154 @@
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "jaggywar/jaggywar.h"
+#include "minimal_bytes.h"
+
+#define JW_GUEST_HEADER_BYTES 32u
+#define JW_GUEST_RAW_MIN_BYTES 2u
+
+static void put_be16(uint8_t *out, uint32_t value)
+{
+    out[0] = (uint8_t)(value >> 8);
+    out[1] = (uint8_t)value;
+}
+
+static void put_be32(uint8_t *out, uint32_t value)
+{
+    out[0] = (uint8_t)(value >> 24);
+    out[1] = (uint8_t)(value >> 16);
+    out[2] = (uint8_t)(value >> 8);
+    out[3] = (uint8_t)value;
+}
+
+static int write_bytes(const char *path, const uint8_t *bytes, size_t size)
+{
+    FILE *output;
+    int failed = 0;
+    output = fopen(path, "wb");
+    if (!output) {
+        fprintf(stderr, "guest wrapper: could not open output file\n");
+        return 1;
+    }
+    if (fwrite(bytes, 1, size, output) != size ||
+        ferror(output)) {
+        fprintf(stderr, "guest wrapper: output write failed\n");
+        failed = 1;
+    }
+    if (fclose(output) != 0) {
+        fprintf(stderr, "guest wrapper: output close failed\n");
+        failed = 1;
+    }
+    return failed;
+}
+static int write_envelope(const char *path, const uint8_t *payload, size_t size)
+{
+    uint8_t envelope[JW_MAX_CONTENT_BYTES];
+    if (size < JW_GUEST_RAW_MIN_BYTES || size > JW_MAX_PAYLOAD_BYTES) {
+        fprintf(stderr, "guest wrapper: raw payload size is outside 2..65536 bytes\n");
+        return 1;
+    }
+    memset(envelope, 0, JW_GUEST_HEADER_BYTES);
+    memcpy(envelope, "JGD1", 4);
+    put_be16(envelope + 4, 1);
+    put_be16(envelope + 6, JW_GUEST_HEADER_BYTES);
+    put_be32(envelope + 8, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD);
+    put_be32(envelope + 12, 0x1000);
+    put_be32(envelope + 16, 0x1000);
+    put_be32(envelope + 20, 0x200000);
+    put_be32(envelope + 24, (uint32_t)size);
+    memcpy(envelope + JW_GUEST_HEADER_BYTES, payload, size);
+    return write_bytes(path,envelope,JW_GUEST_HEADER_BYTES+size);
+}
+
+static int read_raw(const char *path, uint8_t *bytes, size_t *size)
+{
+    FILE *input = fopen(path, "rb");
+    long end;
+    size_t read_count;
+    int extra, failed;
+
+    if (!input) {
+        fprintf(stderr, "guest wrapper: could not open raw input\n");
+        return 1;
+    }
+    if (fseek(input, 0, SEEK_END) != 0 || (end = ftell(input)) < 0 ||
+        end < (long)JW_GUEST_RAW_MIN_BYTES || end > (long)JW_MAX_PAYLOAD_BYTES ||
+        fseek(input, 0, SEEK_SET) != 0) {
+        fprintf(stderr, "guest wrapper: raw input has an invalid or oversized length\n");
+        (void)fclose(input);
+        return 1;
+    }
+
+    read_count = fread(bytes, 1, (size_t)end, input);
+    extra = fgetc(input);
+    failed = read_count != (size_t)end || extra != EOF || ferror(input);
+    if (fclose(input) != 0) {
+        fprintf(stderr, "guest wrapper: raw input close failed\n");
+        failed = 1;
+    }
+    if (failed) {
+        fprintf(stderr, "guest wrapper: raw input changed, ended early, or failed while reading\n");
+        return 1;
+    }
+    *size = (size_t)end;
+    return 0;
+}
+
+static int hex_digit(int c)
+{
+    if (c >= '0' && c <= '9') return c-'0';
+    if (c >= 'a' && c <= 'f') return c-'a'+10;
+    if (c >= 'A' && c <= 'F') return c-'A'+10;
+    return -1;
+}
+static int whitespace(int c)
+{ return c==' ' || c=='\t' || c=='\r' || c=='\n' || c=='\v' || c=='\f'; }
+static int hex_get(FILE *input, size_t *work)
+{
+    if (*work>=4*JW_MAX_PAYLOAD_BYTES+1u) return -2;
+    ++*work;return fgetc(input);
+}
+static int read_hex(const char *path, uint8_t *bytes, size_t *size)
+{
+    FILE *input=fopen(path,"rb");long length;size_t count=0,work=0;int c,hi,lo,failed=0;
+    if (!input) {fprintf(stderr,"guest wrapper: could not open hex input\n");return 1;}
+    /* Bound both byte count and whitespace work, before reading any tokens. */
+    if (fseek(input,0,SEEK_END) || (length=ftell(input))<0 ||
+        length>(long)(4*JW_MAX_PAYLOAD_BYTES) || fseek(input,0,SEEK_SET)) failed=1;
+    while (!failed && (c=hex_get(input,&work))!=EOF) {
+        if (whitespace(c)) continue;
+        hi=hex_digit(c);lo=hex_digit(hex_get(input,&work));c=hex_get(input,&work);
+        if (hi<0 || lo<0 || (c!=EOF && !whitespace(c)) || count==JW_MAX_PAYLOAD_BYTES) {failed=1;break;}
+        bytes[count++]=(uint8_t)((hi<<4)|lo);
+        if (c==EOF) break;
+    }
+    if (ferror(input) || count<JW_GUEST_RAW_MIN_BYTES) failed=1;
+    if (fclose(input)) failed=1;
+    if (failed) {fprintf(stderr,"guest wrapper: malformed or oversized hex input (exact two-digit bytes required)\n");return 1;}
+    *size=count;return 0;
+}
+
+int main(int argc, char **argv)
+{
+    uint8_t payload[JW_MAX_PAYLOAD_BYTES];
+    size_t size;
+
+    if (argc == 3 && strcmp(argv[1], "--emit-recorded") == 0) {
+        return write_envelope(argv[2], jw_development_minimal_bytes,
+                              JW_DEVELOPMENT_MINIMAL_PAYLOAD_BYTES);
+    }
+    if (argc == 4 && strcmp(argv[1], "--wrap") == 0) {
+        if (read_raw(argv[2], payload, &size) != 0) return 1;
+        return write_envelope(argv[3], payload, size);
+    }
+    if ((argc == 4 || argc == 5) && strcmp(argv[1], "--emit-hex") == 0) {
+        if (read_hex(argv[2], payload, &size) != 0) return 1;
+        if (argc == 5 && write_bytes(argv[4], payload, size) != 0) return 1;
+        return write_envelope(argv[3], payload, size);
+    }
+
+    fprintf(stderr, "usage: jw-wrap-guest --wrap RAW OUTPUT | --emit-recorded OUTPUT | --emit-hex HEX OUTPUT [RAW]\n");
+    return 2;
+}
