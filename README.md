@@ -55,6 +55,12 @@ explains the independently built relocated consumer, exact local archive,
 fresh run receipts, bounded host samples and failure controls. Software semantics
 and repeatability remain distinct from physical accuracy and gameplay.
 
+## Linux libretro play
+
+The optional Linux x86-64 [libretro core](docs/libretro.md) runs the original
+Catch game. The canonical command includes the independent ABI gameplay check
+on Linux x86-64.
+
 ## Authored gameplay and local delivery
 
 The selected full local command is:

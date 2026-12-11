@@ -1,0 +1,490 @@
+#include "jaggywar/jaggywar.h"
+#include "libretro.h"
+
+#include <stdint.h>
+#include <string.h>
+
+enum {
+    JW_LIBRETRO_WIDTH = 160,
+    JW_LIBRETRO_HEIGHT = 120,
+    JW_LIBRETRO_PIXEL_COUNT = JW_LIBRETRO_WIDTH * JW_LIBRETRO_HEIGHT,
+    JW_LIBRETRO_RUN_TICKS = 131072,
+    JW_LIBRETRO_TICK_RATE = 3072000,
+    JW_LIBRETRO_AUDIO_RATE = 48000,
+    JW_LIBRETRO_AUDIO_FRAME_TICKS =
+        JW_LIBRETRO_TICK_RATE / JW_LIBRETRO_AUDIO_RATE,
+    JW_LIBRETRO_AUDIO_FRAMES =
+        JW_LIBRETRO_RUN_TICKS / JW_LIBRETRO_AUDIO_FRAME_TICKS,
+    JW_LIBRETRO_MAX_ADVANCES = 4096,
+    JW_LIBRETRO_MAX_FIELDS = 8
+};
+
+typedef struct jw_libretro_core {
+    retro_environment_t environment;
+    retro_video_refresh_t video_refresh;
+    retro_audio_sample_batch_t audio_sample_batch;
+    retro_input_poll_t input_poll;
+    retro_input_state_t input_state;
+    retro_log_printf_t log;
+    jw_machine *machine;
+    uint32_t pixels[JW_LIBRETRO_PIXEL_COUNT];
+    int16_t audio[JW_LIBRETRO_AUDIO_FRAMES * 2];
+    uint64_t machine_ticks;
+    uint64_t audio_frame_cursor;
+    uint64_t audio_hold_start;
+    uint64_t audio_hold_until;
+    int16_t held_left;
+    int16_t held_right;
+    bool audio_hold_valid;
+    bool port0_joypad;
+    bool loaded;
+    bool runtime_fault;
+    bool error_logged;
+} jw_libretro_core;
+
+static jw_libretro_core core;
+
+static void clear_output_state(void)
+{
+    memset(core.pixels, 0, sizeof(core.pixels));
+    memset(core.audio, 0, sizeof(core.audio));
+    core.audio_frame_cursor = 0;
+    core.audio_hold_start = 0;
+    core.audio_hold_until = 0;
+    core.held_left = 0;
+    core.held_right = 0;
+    core.audio_hold_valid = false;
+}
+
+static void reset_timeline(void)
+{
+    core.machine_ticks = 0;
+    clear_output_state();
+}
+
+static void destroy_machine(void)
+{
+    if (core.machine)
+        jw_machine_destroy(core.machine);
+    core.machine = NULL;
+    core.loaded = false;
+    core.runtime_fault = false;
+    reset_timeline();
+}
+
+static void report_error(const char *message)
+{
+    if (core.error_logged)
+        return;
+    core.error_logged = true;
+    if (core.log)
+        core.log(RETRO_LOG_ERROR, "Jaggywar: %s\n", message);
+}
+
+static void register_input_descriptors(void)
+{
+    static const struct retro_input_descriptor descriptors[] = {
+        { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT, "Move left" },
+        { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT, "Move right" },
+        { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A, "Start / restart" },
+        { 0, 0, 0, 0, NULL }
+    };
+    if (core.environment)
+        (void)core.environment(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS,
+                              (void *)descriptors);
+}
+
+static void configure_environment(void)
+{
+    bool support_no_game = false;
+    if (!core.environment)
+        return;
+    (void)core.environment(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME,
+                           &support_no_game);
+    register_input_descriptors();
+}
+
+static void refresh_video(void)
+{
+    if (core.video_refresh)
+        core.video_refresh(core.pixels, JW_LIBRETRO_WIDTH, JW_LIBRETRO_HEIGHT,
+                           JW_LIBRETRO_WIDTH * sizeof(core.pixels[0]));
+}
+
+static void send_audio(void)
+{
+    if (core.audio_sample_batch)
+        (void)core.audio_sample_batch(core.audio, JW_LIBRETRO_AUDIO_FRAMES);
+}
+
+static bool input_pressed(unsigned id)
+{
+    return core.port0_joypad && core.input_state &&
+           core.input_state(0, RETRO_DEVICE_JOYPAD, 0, id) != 0;
+}
+
+static bool video_output_is_valid(const jw_video *video)
+{
+    return video->valid && video->pixels &&
+           video->width == JW_LIBRETRO_WIDTH &&
+           video->height == JW_LIBRETRO_HEIGHT &&
+           video->stride_pixels == JW_LIBRETRO_WIDTH &&
+           video->format == JW_PIXELS_XRGB8888 && !video->interlaced;
+}
+
+static void fill_audio_frames(uint64_t start, uint64_t end,
+                              int16_t left, int16_t right)
+{
+    uint64_t run_end = core.audio_frame_cursor + JW_LIBRETRO_AUDIO_FRAMES;
+    uint64_t first = start > core.audio_frame_cursor
+        ? start : core.audio_frame_cursor;
+    uint64_t last = end < run_end ? end : run_end;
+    uint64_t frame;
+    if (first >= last)
+        return;
+    for (frame = first; frame < last; ++frame) {
+        size_t offset = (size_t)(frame - core.audio_frame_cursor) * 2;
+        core.audio[offset] = left;
+        core.audio[offset + 1] = right;
+    }
+}
+
+static void commit_audio_until(uint64_t limit)
+{
+    uint64_t run_end = core.audio_frame_cursor + JW_LIBRETRO_AUDIO_FRAMES;
+    uint64_t end = limit < run_end ? limit : run_end;
+    if (core.audio_hold_valid && core.audio_hold_start < end &&
+        core.audio_hold_until > core.audio_frame_cursor) {
+        uint64_t start = core.audio_hold_start > core.audio_frame_cursor
+            ? core.audio_hold_start : core.audio_frame_cursor;
+        uint64_t held_end = core.audio_hold_until < end
+            ? core.audio_hold_until : end;
+        fill_audio_frames(start, held_end, core.held_left, core.held_right);
+    }
+}
+
+static bool accept_audio_output(const jw_audio *audio)
+{
+    uint32_t period;
+    uint64_t start_frame;
+    uint64_t duration_frames;
+    uint64_t end_frame;
+    if (!audio->valid || !audio->samples || !audio->frame_periods ||
+        audio->frames != 1 || audio->channels != 2 ||
+        audio->format != JW_AUDIO_S16_INTERLEAVED)
+        return false;
+
+    period = audio->frame_periods[0];
+    if (!period || period % JW_LIBRETRO_AUDIO_FRAME_TICKS != 0 ||
+        core.machine_ticks > UINT64_MAX - (JW_LIBRETRO_AUDIO_FRAME_TICKS - 1))
+        return false;
+    start_frame = (core.machine_ticks + JW_LIBRETRO_AUDIO_FRAME_TICKS - 1) /
+                  JW_LIBRETRO_AUDIO_FRAME_TICKS;
+    duration_frames = period / JW_LIBRETRO_AUDIO_FRAME_TICKS;
+    if (duration_frames > UINT64_MAX - start_frame)
+        return false;
+    end_frame = start_frame + duration_frames;
+    if (start_frame < core.audio_frame_cursor ||
+        start_frame > core.audio_frame_cursor + JW_LIBRETRO_AUDIO_FRAMES)
+        return false;
+
+    commit_audio_until(start_frame);
+
+    core.held_left = audio->samples[0];
+    core.held_right = audio->samples[1];
+    core.audio_hold_start = start_frame;
+    core.audio_hold_until = end_frame;
+    core.audio_hold_valid = true;
+    return true;
+}
+
+static void fail_run(const char *message)
+{
+    core.runtime_fault = true;
+    clear_output_state();
+    report_error(message);
+}
+
+static bool process_run(void)
+{
+    jw_input input = {{ 0, 0 }};
+    uint64_t run_start = core.machine_ticks;
+    uint64_t target;
+    unsigned advances = 0;
+    unsigned fields = 0;
+    bool left;
+    bool right;
+    bool action;
+
+    if (run_start > UINT64_MAX - JW_LIBRETRO_RUN_TICKS ||
+        run_start % JW_LIBRETRO_AUDIO_FRAME_TICKS != 0)
+        return false;
+    target = run_start + JW_LIBRETRO_RUN_TICKS;
+    left = input_pressed(RETRO_DEVICE_ID_JOYPAD_LEFT);
+    right = input_pressed(RETRO_DEVICE_ID_JOYPAD_RIGHT);
+    action = input_pressed(RETRO_DEVICE_ID_JOYPAD_A);
+    if (left)
+        input.pads[0] |= JW_PAD_LEFT;
+    if (right)
+        input.pads[0] |= JW_PAD_RIGHT;
+    if (action)
+        input.pads[0] |= JW_PAD_A;
+
+    core.audio_frame_cursor = run_start / JW_LIBRETRO_AUDIO_FRAME_TICKS;
+    memset(core.audio, 0, sizeof(core.audio));
+
+    while (core.machine_ticks < target && advances < JW_LIBRETRO_MAX_ADVANCES) {
+        jw_advance_result result;
+        uint64_t remaining = target - core.machine_ticks;
+        uint32_t budget = remaining < JW_MAX_WORK_STEPS
+            ? (uint32_t)remaining : JW_MAX_WORK_STEPS;
+        jw_status status = jw_machine_advance(core.machine, budget, &input,
+                                               &result);
+        ++advances;
+        if (status != JW_OK || result.status != JW_OK || !result.actual_steps ||
+            result.actual_steps > budget ||
+            result.actual_steps > UINT64_MAX - core.machine_ticks ||
+            result.video.valid > 1 || result.audio.valid > 1 ||
+            ((result.audio.frames != 0) != (result.audio.valid != 0)))
+            return false;
+
+        core.machine_ticks += result.actual_steps;
+        if (result.video.valid) {
+            if (!video_output_is_valid(&result.video) ||
+                ++fields > JW_LIBRETRO_MAX_FIELDS)
+                return false;
+            memcpy(core.pixels, result.video.pixels, sizeof(core.pixels));
+        }
+        if (result.audio.valid && !accept_audio_output(&result.audio))
+            return false;
+
+        if (result.stop_reason == JW_STOP_OUTPUT) {
+            if (!result.video.valid && !result.audio.valid)
+                return false;
+        } else if (result.stop_reason == JW_STOP_BUDGET) {
+            if (result.actual_steps != budget || result.video.valid ||
+                result.audio.valid)
+                return false;
+        } else {
+            return false;
+        }
+    }
+
+    if (core.machine_ticks != target)
+        return false;
+    commit_audio_until(target / JW_LIBRETRO_AUDIO_FRAME_TICKS);
+    core.audio_frame_cursor += JW_LIBRETRO_AUDIO_FRAMES;
+    return true;
+}
+
+RETRO_API void retro_set_environment(retro_environment_t callback)
+{
+    core.environment = callback;
+    configure_environment();
+}
+
+RETRO_API void retro_set_video_refresh(retro_video_refresh_t callback)
+{
+    core.video_refresh = callback;
+}
+
+RETRO_API void retro_set_audio_sample(retro_audio_sample_t callback)
+{
+    (void)callback;
+}
+
+RETRO_API void retro_set_audio_sample_batch(retro_audio_sample_batch_t callback)
+{
+    core.audio_sample_batch = callback;
+}
+
+RETRO_API void retro_set_input_poll(retro_input_poll_t callback)
+{
+    core.input_poll = callback;
+}
+
+RETRO_API void retro_set_input_state(retro_input_state_t callback)
+{
+    core.input_state = callback;
+}
+
+RETRO_API void retro_init(void)
+{
+    struct retro_log_callback log_callback;
+    destroy_machine();
+    core.error_logged = false;
+    core.port0_joypad = true;
+    core.log = NULL;
+    if (core.environment) {
+        memset(&log_callback, 0, sizeof(log_callback));
+        if (core.environment(RETRO_ENVIRONMENT_GET_LOG_INTERFACE,
+                             &log_callback))
+            core.log = log_callback.log;
+    }
+}
+
+RETRO_API void retro_deinit(void)
+{
+    destroy_machine();
+    memset(&core, 0, sizeof(core));
+}
+
+RETRO_API unsigned retro_api_version(void)
+{
+    return RETRO_API_VERSION;
+}
+
+RETRO_API void retro_get_system_info(struct retro_system_info *info)
+{
+    if (!info)
+        return;
+    info->library_name = "Jaggywar";
+    info->library_version = JW_LIBRETRO_VERSION;
+    info->valid_extensions = "jgd";
+    info->need_fullpath = false;
+    info->block_extract = false;
+}
+
+RETRO_API void retro_get_system_av_info(struct retro_system_av_info *info)
+{
+    if (!info)
+        return;
+    info->geometry.base_width = JW_LIBRETRO_WIDTH;
+    info->geometry.base_height = JW_LIBRETRO_HEIGHT;
+    info->geometry.max_width = JW_LIBRETRO_WIDTH;
+    info->geometry.max_height = JW_LIBRETRO_HEIGHT;
+    info->geometry.aspect_ratio = 4.0f / 3.0f;
+    info->timing.fps = (double)JW_LIBRETRO_TICK_RATE / JW_LIBRETRO_RUN_TICKS;
+    info->timing.sample_rate = JW_LIBRETRO_AUDIO_RATE;
+}
+
+RETRO_API void retro_set_controller_port_device(unsigned port, unsigned device)
+{
+    if (port == 0)
+        core.port0_joypad = device == RETRO_DEVICE_JOYPAD;
+}
+
+RETRO_API void retro_reset(void)
+{
+    if (!core.loaded || !core.machine)
+        return;
+    if (jw_machine_reset(core.machine) != JW_OK) {
+        core.runtime_fault = true;
+        clear_output_state();
+        report_error("machine reset failed");
+        return;
+    }
+    core.runtime_fault = false;
+    core.error_logged = false;
+    reset_timeline();
+}
+
+RETRO_API void retro_run(void)
+{
+    if (!core.loaded)
+        return;
+    if (core.input_poll)
+        core.input_poll();
+    if (!core.runtime_fault && !process_run())
+        fail_run("guest stopped, faulted, or exceeded an output bound");
+    refresh_video();
+    send_audio();
+}
+
+RETRO_API size_t retro_serialize_size(void)
+{
+    return 0;
+}
+
+RETRO_API bool retro_serialize(void *data, size_t size)
+{
+    (void)data;
+    (void)size;
+    return false;
+}
+
+RETRO_API bool retro_unserialize(const void *data, size_t size)
+{
+    (void)data;
+    (void)size;
+    return false;
+}
+
+RETRO_API void retro_cheat_reset(void)
+{
+}
+
+RETRO_API void retro_cheat_set(unsigned index, bool enabled, const char *code)
+{
+    (void)index;
+    (void)enabled;
+    (void)code;
+}
+
+RETRO_API bool retro_load_game(const struct retro_game_info *game)
+{
+    jw_config config = { JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD };
+    enum retro_pixel_format pixel_format = RETRO_PIXEL_FORMAT_XRGB8888;
+    jw_status status;
+    destroy_machine();
+    core.error_logged = false;
+    if (!core.environment ||
+        !core.environment(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &pixel_format)) {
+        report_error("frontend did not accept XRGB8888 video");
+        return false;
+    }
+    if (!game || !game->data || !game->size ||
+        game->size > JW_MAX_CONTENT_BYTES) {
+        report_error("content must be a bounded in-memory JGD1 image");
+        return false;
+    }
+    status = jw_machine_create(&config, &core.machine);
+    if (status != JW_OK) {
+        report_error("could not create the development-profile machine");
+        destroy_machine();
+        return false;
+    }
+    status = jw_machine_load(core.machine, game->data, game->size);
+    if (status != JW_OK) {
+        report_error(jw_status_string(status));
+        destroy_machine();
+        return false;
+    }
+    core.loaded = true;
+    core.runtime_fault = false;
+    reset_timeline();
+    return true;
+}
+
+RETRO_API bool retro_load_game_special(unsigned game_type,
+                                       const struct retro_game_info *info,
+                                       size_t num_info)
+{
+    (void)game_type;
+    (void)info;
+    (void)num_info;
+    return false;
+}
+
+RETRO_API void retro_unload_game(void)
+{
+    destroy_machine();
+    core.error_logged = false;
+}
+
+RETRO_API unsigned retro_get_region(void)
+{
+    return RETRO_REGION_NTSC;
+}
+
+RETRO_API void *retro_get_memory_data(unsigned id)
+{
+    (void)id;
+    return NULL;
+}
+
+RETRO_API size_t retro_get_memory_size(unsigned id)
+{
+    (void)id;
+    return 0;
+}
