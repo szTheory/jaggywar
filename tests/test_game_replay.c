@@ -110,7 +110,7 @@ static int borrowed(const uint8_t *chart,size_t chart_size,const uint8_t *game,s
 {
  jw_config config={JW_API_VERSION,2};jw_machine *a=NULL,*b=NULL;jw_advance_result out,borrow;jw_state before,after;
  jw_input zero={{0,0}},different={{JW_PAD_A,0}},invalid={{UINT32_C(0x80000000),0}};
- uint8_t *ram=malloc(JW_ARENA_BYTES);uint32_t pixels[GC_MAX_PIXELS];int16_t samples[2];uint32_t period;
+ uint8_t *ram=malloc(JW_ARENA_BYTES);uint32_t pixels[GC_MAX_PIXELS];int16_t samples[2];uint32_t period=0;
  CHECK(ram&&jw_machine_create(&config,&a)==JW_OK&&jw_machine_create(&config,&b)==JW_OK);
  CHECK(jw_machine_load(a,chart,chart_size)==JW_OK&&jw_machine_load(b,game,game_size)==JW_OK);
  CHECK(jw_machine_advance(a,JW_MAX_WORK_STEPS,&zero,&borrow)==JW_OK&&borrow.video.valid);
