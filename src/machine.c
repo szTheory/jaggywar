@@ -334,7 +334,8 @@ static int cpu_step(jw_machine *machine, const jw_input *input, int *timer_resta
         if (!ram_extent(address, 4)) goto fail;
         address = be32(machine->ram+address); width = 4;
         value = next.d[op & 7];
-        if (!bus_writable(machine, address, width, value)) goto fail; next.pc = pc+6;
+        if (!bus_writable(machine, address, width, value)) goto fail;
+        next.pc = pc+6;
         move_flags(&next, value, UINT32_C(0x80000000));
     } else if (op == 0x33fc || op == 0x23fc) {
         uint32_t immediate_width = op == 0x33fc ? 2u : 4u;
