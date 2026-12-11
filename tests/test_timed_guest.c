@@ -9,7 +9,8 @@ enum {BOOT_FIELD=38492,TIMER_START=38495,PIT_PERIOD=131072,IRQ_FIRST=TIMER_START
 static int pixels(const jw_video *v,uint32_t color)
 {
     unsigned i;CHECK(v->valid && v->width==160 && v->height==120 && v->stride_pixels==160 && v->format==JW_PIXELS_XRGB8888 && !v->interlaced);
-    for(i=0;i<19200;++i)CHECK(v->pixels[i]==(i<8 ? color : 0));return 0;
+    for(i=0;i<19200;++i)CHECK(v->pixels[i]==(i<8 ? color : 0));
+    return 0;
 }
 static uint32_t be32(const uint8_t *p)
 {return ((uint32_t)p[0]<<24)|((uint32_t)p[1]<<16)|((uint32_t)p[2]<<8)|p[3];}

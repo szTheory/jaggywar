@@ -409,7 +409,7 @@ static void print_observation(const char *name, uint32_t pad, const observation 
 int main(int argc, char **argv)
 {
     uint8_t bytes[JW_MAX_CONTENT_BYTES+1u]; size_t size; jw_machine *m=NULL;
-    jw_config c={JW_API_VERSION,JW_PROFILE_DIAGNOSTIC_NTSC}; jw_profile p; observation o[5]={{0}}; int okay=0; size_t i,j;
+    jw_config c={JW_API_VERSION,JW_PROFILE_DIAGNOSTIC_NTSC}; jw_profile p; observation o[5]={0}; int okay=0; size_t i,j;
     static const char *names[5]={"released","fresh","reset","chunked","a_only"};
     static const uint32_t chunks[5]={1,29,61,2,27};
     if (argc > 1 && !strcmp(argv[1], "--development")) return development_consumer(argc, argv);

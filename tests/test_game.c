@@ -193,16 +193,25 @@ static int limits(const uint8_t *image,size_t size)
     guest_capture *c=calloc(1,sizeof(*c));game g;unsigned i;CHECK(c&&!start(c,image,size,&g));
     /* A held through waiting/play/game-over cannot restart. */
     CHECK(!update(c,&g,0)&&!update(c,&g,JW_PAD_A));
-    for(i=0;i<24;i++)CHECK(!update(c,&g,JW_PAD_A|JW_PAD_LEFT));CHECK(g.paddle==8&&g.mode==2);
+    for(i=0;i<24;i++)CHECK(!update(c,&g,JW_PAD_A|JW_PAD_LEFT));
+    CHECK(g.paddle==8&&g.mode==2);
     CHECK(!update(c,&g,JW_PAD_A)&&g.mode==2);CHECK(!update(c,&g,0)&&!update(c,&g,JW_PAD_A)&&g.mode==1);
-    for(i=0;i<8;i++)CHECK(!update(c,&g,JW_PAD_LEFT|JW_PAD_RIGHT));CHECK(g.paddle==72&&g.score==1);
-    for(i=0;i<16;i++)CHECK(!update(c,&g,JW_PAD_RIGHT));CHECK(g.paddle==136);
+    for(i=0;i<8;i++)CHECK(!update(c,&g,JW_PAD_LEFT|JW_PAD_RIGHT));
+    CHECK(g.paddle==72&&g.score==1);
+    for(i=0;i<16;i++)CHECK(!update(c,&g,JW_PAD_RIGHT));
+    CHECK(g.paddle==136);
     /* Fresh logical restart, then two strict touching-edge misses: ball80
      * vs paddle64 (right80), and ball24 vs paddle32 (left32). */
-    while(g.mode==1)CHECK(!update(c,&g,0));CHECK(!update(c,&g,0)&&!update(c,&g,JW_PAD_A));
-    CHECK(!update(c,&g,JW_PAD_LEFT));for(i=0;i<7;i++)CHECK(!update(c,&g,0));CHECK(g.misses==1);
-    for(i=0;i<4;i++)CHECK(!update(c,&g,JW_PAD_LEFT));for(i=0;i<4;i++)CHECK(!update(c,&g,0));CHECK(g.misses==2);
-    while(g.mode==1)CHECK(!update(c,&g,0));CHECK(!update(c,&g,0)&&!update(c,&g,JW_PAD_A));
+    while(g.mode==1)CHECK(!update(c,&g,0));
+    CHECK(!update(c,&g,0)&&!update(c,&g,JW_PAD_A));
+    CHECK(!update(c,&g,JW_PAD_LEFT));
+    for(i=0;i<7;i++)CHECK(!update(c,&g,0));
+    CHECK(g.misses==1);
+    for(i=0;i<4;i++)CHECK(!update(c,&g,JW_PAD_LEFT));
+    for(i=0;i<4;i++)CHECK(!update(c,&g,0));
+    CHECK(g.misses==2);
+    while(g.mode==1)CHECK(!update(c,&g,0));
+    CHECK(!update(c,&g,0)&&!update(c,&g,JW_PAD_A));
     CHECK(!reachable_maximum(c,&g)&&!schedule_bound());gc_close(c);free(c);return 0;
 }
 static int linked_extents(const char *manifest)

@@ -496,7 +496,8 @@ static int headless_pixels(const char *path)
         value=strtoul(cursor,&end,10);if(end==cursor||value!=expected_pixel(x,y,0))goto done;cursor=end;
         if(x!=159||y!=119){if(*cursor!=',')goto done;cursor++;}
     }
-    if(*cursor!=']')goto done;result=0;
+    if(*cursor!=']')goto done;
+    result=0;
 done:free(text);return result?semantic_mismatch("headless full first field differs"):0;
 }
 #ifdef JW_ORACLE_ONLY

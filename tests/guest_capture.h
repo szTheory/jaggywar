@@ -104,7 +104,9 @@ static inline int gc_same_state(const jw_state *a,const jw_state *b)
 #define GC_STATE(member) if(a->member!=b->member)return 0
     unsigned i;GC_STATE(content);GC_STATE(load_address);GC_STATE(payload_bytes);GC_STATE(entry_address);GC_STATE(initial_stack);
     GC_STATE(pc);GC_STATE(sp);GC_STATE(total_steps);GC_STATE(sr);GC_STATE(stopped);
-    for(i=0;i<8;i++)GC_STATE(d[i]);for(i=0;i<7;i++)GC_STATE(a[i]);for(i=0;i<2;i++)GC_STATE(pads[i]);
+    for(i=0;i<8;i++)GC_STATE(d[i]);
+    for(i=0;i<7;i++)GC_STATE(a[i]);
+    for(i=0;i<2;i++)GC_STATE(pads[i]);
     GC_STATE(retired_instructions);GC_STATE(interrupt_entries);GC_STATE(idle_ticks);GC_STATE(virtual_ticks);
     GC_STATE(tom.pit0);GC_STATE(tom.pit1);GC_STATE(tom.pending);GC_STATE(tom.enabled);GC_STATE(tom.priority_restored);
     GC_STATE(tom.object_pending);GC_STATE(tom.object_enabled);GC_STATE(tom.period);GC_STATE(tom.countdown);
