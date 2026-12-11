@@ -61,6 +61,10 @@ The optional Linux x86-64 [libretro core](docs/libretro.md) runs the original
 Catch game. The canonical command includes the independent ABI gameplay check
 on Linux x86-64.
 
+The [Steam Deck playtest guide](playtest/STEAM-DECK.md) covers the standalone
+RetroArch and ES-DE route. The [verification guide](playtest/VERIFICATION.md)
+describes how to build and check a local playtest archive.
+
 ## Authored gameplay and local delivery
 
 The selected full local command is:
