@@ -1,0 +1,54 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -ne 2 ]; then
+    echo "Usage: $0 RELEASE_BUILD NEW_ARCHIVE.tar.gz" >&2
+    exit 2
+fi
+
+source_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
+build_dir=$(CDPATH='' cd -- "$1" && pwd -P)
+archive_dir=$(CDPATH='' cd -- "$(dirname -- "$2")" && pwd -P)
+archive="$archive_dir/$(basename -- "$2")"
+if [ -e "$archive" ] || [ -L "$archive" ]; then
+    echo "Refusing to replace an existing archive: $archive" >&2
+    exit 1
+fi
+
+if ! grep -qx 'CMAKE_BUILD_TYPE:STRING=Release' "$build_dir/CMakeCache.txt"; then
+    echo "Expected a verified Release build" >&2
+    exit 1
+fi
+guest_sha=$(sed -n 's/^set(JW_GUEST_ENVELOPE_SHA256 "\([0-9a-f]*\)")$/\1/p' \
+    "$source_dir/fixtures/development/catch.cmake")
+(cd "$build_dir" && printf '%s  catch.jgd\n' "$guest_sha" | sha256sum -c -)
+
+work=$(mktemp -d "$archive_dir/.jaggywar-playtest.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+
+stage="$work/stage"
+cmake --install "$build_dir" --prefix "$stage" --component Libretro
+mkdir -p "$stage/games" "$stage/libretro/info"
+install -m 0644 "$build_dir/catch.jgd" "$stage/games/Jaggywar Catch.jgd"
+install -m 0644 "$source_dir/playtest/jaggywar_libretro.info" "$stage/libretro/info/"
+install -m 0644 "$source_dir/playtest/STEAM-DECK.md" "$stage/STEAM-DECK.md"
+install -m 0644 "$source_dir/playtest/NOTICES.md" "$stage/NOTICES.md"
+install -m 0644 "$source_dir/playtest/es_systems-jaggywar.xml" "$stage/"
+sed -n '/^ \* Copyright (C) 2010-2024/,/^ \*\//{ /^ \*\//d; s/^ \* \{0,1\}//; p; }' \
+    "$source_dir/src/libretro/libretro.h" > "$stage/LICENSE-libretro.txt"
+test -s "$stage/LICENSE-libretro.txt"
+chmod 0644 "$stage/libretro/cores/jaggywar_libretro.so"
+(
+    cd "$stage"
+    LC_ALL=C sha256sum 'games/Jaggywar Catch.jgd' libretro/cores/jaggywar_libretro.so \
+        libretro/info/jaggywar_libretro.info es_systems-jaggywar.xml STEAM-DECK.md \
+        NOTICES.md LICENSE-libretro.txt > SHA256SUMS
+    LC_ALL=C tar --format=ustar --mtime=@0 --owner=0 --group=0 --numeric-owner \
+        --mode=0644 -cf "$work/archive.tar" SHA256SUMS 'games/Jaggywar Catch.jgd' \
+        libretro/cores/jaggywar_libretro.so libretro/info/jaggywar_libretro.info \
+        es_systems-jaggywar.xml STEAM-DECK.md NOTICES.md LICENSE-libretro.txt
+)
+gzip -n -c "$work/archive.tar" > "$work/archive.tar.gz"
+ln -T -- "$work/archive.tar.gz" "$archive"
+sha256sum "$archive"

@@ -1,0 +1,7 @@
+display_name = "Jaggywar (Catch playtest)"
+corename = "Jaggywar"
+systemname = "Atari Jaguar development profile"
+supported_extensions = "jgd"
+categories = "Emulator"
+supports_no_game = "false"
+firmware_count = 0
