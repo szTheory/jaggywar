@@ -1,5 +1,36 @@
 cmake_minimum_required(VERSION 3.20)
 get_filename_component(JW_SOURCE "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+set(verify_libretro OFF)
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+  execute_process(COMMAND uname -m OUTPUT_VARIABLE linux_arch
+    OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE arch_result TIMEOUT 5)
+  if(NOT arch_result STREQUAL "0")
+    message(FATAL_ERROR "Could not determine Linux architecture for verification")
+  endif()
+  if(linux_arch STREQUAL "x86_64")
+    set(verify_libretro ON)
+  endif()
+endif()
+if(DEFINED JW_DECK_ARCHIVE)
+  foreach(input JW_DECK_ARCHIVE JW_DECK_SHA256 JW_DECK_RETROARCH JW_DECK_ES_DE JW_DECK_EVIDENCE)
+    if(NOT DEFINED ${input} OR "${${input}}" STREQUAL "")
+      message(FATAL_ERROR "Selected Deck verification requires ${input}")
+    endif()
+  endforeach()
+  if(NOT verify_libretro)
+    message(FATAL_ERROR "Selected Deck verification requires Linux x86-64")
+  endif()
+  find_program(JW_DECK_PYTHON python3 REQUIRED)
+  find_program(JW_DECK_XVFB_RUN xvfb-run REQUIRED)
+  execute_process(COMMAND "${JW_DECK_XVFB_RUN}" -a -s "-screen 0 1280x800x24 -nolisten tcp"
+    "${CMAKE_COMMAND}" -E env JW_DECK_XVFB=1
+    "${JW_DECK_PYTHON}" "${JW_SOURCE}/tools/verify-deck-playtest.py"
+    --archive "${JW_DECK_ARCHIVE}" --sha256 "${JW_DECK_SHA256}"
+    --retroarch "${JW_DECK_RETROARCH}" --es-de "${JW_DECK_ES_DE}"
+    --evidence "${JW_DECK_EVIDENCE}"
+    TIMEOUT 180 COMMAND_ERROR_IS_FATAL ANY)
+  return()
+endif()
 find_program(JW_CTEST ctest REQUIRED)
 include("${CMAKE_CURRENT_LIST_DIR}/TestInventory.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/VerificationRun.cmake")
@@ -270,7 +301,8 @@ foreach(config IN LISTS configurations)
     "-DCMAKE_BUILD_TYPE=${build_type}" -DBUILD_TESTING=ON "-DJW_ENABLE_SANITIZERS=${sanitize}"
     "-DJW_VERIFICATION_RUN_ID=${canonical_run_id}" "-DJW_REBUILD_DEVELOPMENT_GUEST=${JW_REBUILD_DEVELOPMENT_GUEST}"
     "-DJW_GUEST_TOOLS_DIR=${JW_GUEST_TOOLS_DIR}" "-DJW_BUILD_NATIVE_HOST=${JW_VERIFY_NATIVE_HOST}"
-    -DJW_HOST_WINDOW_TRACER=OFF "-DJW_HOST_QUALIFY_INSTALLED=${installed_host}" "-DJW_HOST_EVIDENCE_CONFIG=${config}")
+    -DJW_HOST_WINDOW_TRACER=OFF "-DJW_HOST_QUALIFY_INSTALLED=${installed_host}" "-DJW_HOST_EVIDENCE_CONFIG=${config}"
+    "-DJW_BUILD_LIBRETRO=${verify_libretro}")
   jw_run_stage("${lower}-build" "${CMAKE_COMMAND}" --build "${binary}" --config "${build_type}")
   if(NOT EXISTS "${binary}/VerificationScope.cmake")
     message(FATAL_ERROR "Per-build verification scope missing: ${binary}/VerificationScope.cmake")
@@ -321,6 +353,9 @@ foreach(config IN LISTS configurations)
   file(READ "${run_dir}/${lower}-discovery.stdout.log" discovery LIMIT 1048576)
   if(NOT JW_REQUIRED_TESTS)
     message(FATAL_ERROR "Required inventory empty")
+  endif()
+  if(verify_libretro AND NOT "jw_libretro_gameplay" IN_LIST JW_REQUIRED_TESTS)
+    message(FATAL_ERROR "Required Linux x86-64 libretro gameplay test is missing")
   endif()
   jw_gameplay_inventory("${discovery}" "${JW_REQUIRED_TESTS}")
   include("${binary}/HostTests.cmake")

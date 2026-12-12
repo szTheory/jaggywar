@@ -49,8 +49,8 @@ Copy borrowed descriptors' data before continuing unused requested work with the
 same input. Buffers expire on the next committed work, reset or successful load;
 zero/refused work produces no output and preserves input and backing storage.
 Profile 1 keeps latest-field and accumulated-pair behavior. Profile1 reports
-16 by2 pixels; profile2 reports160 by120, with a strict unscaled8bpp bitmap and
-silent STOP4 shape. Both query the actual per-instance allocation, including
+16×2 pixels. Profile 2 reports 160×120 with a bounded unscaled indexed or
+RGB16 bitmap followed by a silent STOP4. Both query the actual per-instance allocation, including
 19200-pixel backing storage. These are maximum
 currently implemented output, not a retail raster or a promise that every guest
 produces a field. Profile 2 admits only a matching JGD1 envelope; it does not
@@ -114,9 +114,23 @@ unsupported status changes fault. Architectural semantics follow the linked
 Profile 2 additionally accepts MOVE.B/W/L Dn to Dn, immediate to Dn, Dn to
 `(An)`/`(An)+`, and `(An)`/`(An)+` to Dn; LEA abs.L and signed d16(An);
 SUBQ.W/L Dn; ADDQ/SUBQ.L An; ANDI.W immediate to Dn; DBRA word displacement;
-and BHI/BLS/BCC/BCS/BEQ byte/word displacement. New address modes use A0–A6
+and BHI/BLS/BCC/BCS/BEQ/BGE/BLT/BGT/BLE byte/word displacement. New address modes use A0–A6
 only; `sp` is the sole A7 representation. Other shapes, including memory to
 memory, predecrement, indexed modes and byte MMIO, remain unsupported.
+
+The signed branches use N, Z and V and preserve the condition codes. The
+required CPU check exercises both displacement widths and directions using
+the Motorola condition table. It also tests a direct-loaded compare-and-branch
+guest, with a reversed comparison as a failure control.
+
+Eight byte-displacement comparisons come from the
+[pinned SingleStepTests Bcc corpus](https://github.com/SingleStepTests/m68000/blob/64b253116a3de04aaac4346c43680960dc9b67e5/v1/Bcc.json.bin)
+with SHA-256 `1f3df93507e9be800d8cced3d7f9f59d2b562e3f23b46badc23b5bb459383ed9`.
+The test retains the branch opcode, incoming CCR, relative next PC and
+zero-based record index. The MIT notice is in `tests/SingleStepTests-MIT.txt`.
+These are MAME-generated comparisons of instruction semantics. They do not
+qualify physical CPU, prefetch or Jaguar bus timing.
+
 Byte RAM may be odd. MOVE and ANDI preserve X and upper Dn bits outside their
 size, set N/Z from that size and clear V/C. SUBQ updates X from borrow; CMP
 preserves X. LEA computes a wrapping 32-bit address without dereferencing it
@@ -149,8 +163,9 @@ uses native int16_t interleaved samples with frame count, channels, rate and
 validity. These are C element layouts, not serialized host-independent byte
 formats. Profile1's selected OP path produces complete new16×2 fields as described in the
 [A/V contract](av-diagnostic.md#implemented-op-video-subset); serial audio follows the exact software cadence in the same contract.
-Profile2's exact160×120 bitmap and source-driven schedule are documented in
-[the development guest contract](development-guest.md#useful-timed-source-guest).
+Profile 2's [160×120 indexed and RGB16 layouts](av-diagnostic.md#development-profile2-authored-guests-and-useful-bitmap)
+share the output format. The source-driven schedule is documented in the
+[development guest contract](development-guest.md#useful-timed-source-guest).
 Borrowed buffers last until the instance's next committed step (including partial
 fault), reset, accepted replacement or destruction. Copy before further work.
 

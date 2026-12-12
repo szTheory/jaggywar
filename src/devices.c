@@ -102,23 +102,38 @@ static int render_field(jw_machine *machine,jw_advance_result *out)
     header=phrase(machine->ram+address);attrs=phrase(machine->ram+address+8);stop=phrase(machine->ram+address+16);
     height=(uint32_t)((header>>14)&1023);data=(uint32_t)(header>>43)<<3;x=(uint32_t)(attrs&4095);
     if(machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD) {
+        enum { field_width=160,field_height=120,field_pixels=field_width*field_height };
+        const int direct=attrs==UINT64_C(0x0000000280a0c000);
+        const uint32_t source_bytes=direct ? 2*field_pixels : field_pixels;
         if((header&UINT64_C(0x7ffffffffff))!=(((uint64_t)(address+16)/8)<<24|UINT64_C(120)<<14))goto fail;
         address+=8;
-        if(attrs!=UINT64_C(0x000100014050b000))goto fail;
+        /* Atari TRM rev. 8: contiguous depth 3 uses 20 phrases per row,
+         * depth 4 uses 40. The opaque RGB16 shape has no object flags set. */
+        if(!direct && attrs!=UINT64_C(0x000100014050b000))goto fail;
         address+=8;
         if(stop!=4)goto fail;
         address=data;
-        if(!extent(data,19200))goto fail;
+        if(!extent(data,source_bytes))goto fail;
         /* Exact list and full source are now preflighted. Conversion cannot
          * fail and uses per-instance storage, not a large stack staging array.
          * Keep source intact until all pixels have been read (it may overlap
          * the descriptor), then commit the single consumed-header writeback. */
-        for(i=0;i<19200;++i)machine->devices.pixels[i]=rgb(machine->devices.palette[machine->ram[data+i]]);
-        new_header=(header&~((UINT64_C(0x1fffff)<<43)|(UINT64_C(0x3ff)<<14)))|((uint64_t)((data+19200)>>3)<<43);
+        if(!direct) {
+            for(i=0;i<field_pixels;++i)machine->devices.pixels[i]=rgb(machine->devices.palette[machine->ram[data+i]]);
+        } else {
+            for(i=0;i<field_pixels;++i) {
+                const uint8_t *p=machine->ram+data+2*i;
+                uint32_t color=((uint32_t)p[0]<<8)|p[1];
+                /* RGB16 uses R5/B5/G6 from MSB to LSB and zero-fills
+                 * the lower bits of each output component. */
+                machine->devices.pixels[i]=((color&0xf800)<<8)|((color&0x003f)<<10)|((color&0x07c0)>>3);
+            }
+        }
+        new_header=(header&~((UINT64_C(0x1fffff)<<43)|(UINT64_C(0x3ff)<<14)))|((uint64_t)((data+source_bytes)>>3)<<43);
         put_phrase(machine->ram+s->video_olp,new_header);
         ++s->video_fields;s->video_phase=0;
-        out->video.pixels=machine->devices.pixels;out->video.width=160;out->video.height=120;
-        out->video.stride_pixels=160;out->video.valid=1;out->video.format=JW_PIXELS_XRGB8888;
+        out->video.pixels=machine->devices.pixels;out->video.width=field_width;out->video.height=field_height;
+        out->video.stride_pixels=field_width;out->video.valid=1;out->video.format=JW_PIXELS_XRGB8888;
         out->video.field_index=s->video_fields-1;
         return 1;
     }

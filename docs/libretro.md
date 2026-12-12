@@ -1,0 +1,51 @@
+# Jaggywar libretro core
+
+The optional Linux x86-64 Jaggywar core runs the original Catch game through
+the same native machine as the [command-line guest](development-guest.md).
+Load the built `jaggywar_libretro.so` and generated development-profile
+`catch.jgd` in a libretro frontend. Gameplay qualification covers Catch.
+Retail cartridge and CD images, firmware, persistent memory, save states,
+cheats, and running without content are unsupported.
+
+Press RetroPad **A** to start or restart. RetroPad **Left** and **Right** move the
+paddle. Release A before pressing it again. The frontend provides its own
+reset and exit controls. Reset returns to the title screen.
+
+Run the independent ABI check alongside the native checks on Linux x86-64.
+
+```sh
+cmake -P cmake/Verify.cmake
+```
+
+For a standalone build, use the project's `build/` directory so the fixture
+generator can write the guest image.
+
+```sh
+cmake -S . -B build/libretro -DCMAKE_BUILD_TYPE=Release -DJW_BUILD_LIBRETRO=ON
+cmake --build build/libretro
+ctest --test-dir build/libretro -R '^jw_libretro_gameplay$' --output-on-failure
+cmake --install build/libretro --prefix "$PWD/build/libretro-install" --component Libretro
+```
+
+CTest generates `build/libretro/catch.jgd` before running the ABI test.
+
+## Transport and lifecycle
+
+The core negotiates XRGB8888 and provides 160×120 video at 4:3. Each loaded
+run samples the first controller port and attempts 131,072 software ticks. It sends the
+latest complete field and a batch of 2,048 interleaved stereo frames at
+48 kHz. The nominal frontend rate is 23.4375 updates per second. These
+are software time units. Guest stereo values are held for their native
+period on the frontend sample grid, with silence outside cue spans.
+A short batch write drops the unaccepted tail.
+
+The core accepts an in-memory JGD1 span up to 65,568 bytes. The native
+machine owns the copied content. Failed content load leaves the core
+unloaded. A guest fault or incompatible output suspends machine work and
+delivers black video and silence until reset or unload. A run bounds guest
+work, video renders and output storage. There are no background emulation
+threads.
+
+The upstream MIT-licensed [libretro ABI header](https://github.com/libretro/libretro-common/blob/ae22debd425c33fe355ac2e51d9a140d7e8b3fa6/include/libretro.h)
+is vendored unchanged with its notice in `src/libretro/libretro.h`.
+Its SHA-256 is `469b0fbe2919ca9f5372b48a94ff8af51f70ee00c364798ec70670ecf6b7f9da`.

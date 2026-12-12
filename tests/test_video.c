@@ -225,27 +225,37 @@ static int adversarial(jw_machine *m)
     for(i=0;i<256;++i)CHECK(!m->devices.palette[i]);
     return 0;
 }
-static jw_status useful_fixture(jw_machine *m)
+static const uint16_t direct_colors[]={0,0xf800,0x003f,0x07c0,0xffff,0x8220,0x0001};
+
+static jw_status useful_fixture(jw_machine *m,int direct)
 {
     static const uint16_t palette[]={0,0xf800,0x003f,0x07c0,0xf83f,0x07ff,0xffff,0x8220};
-    uint8_t *image=calloc(1,32+0x9b00);code c={{0},32,0};unsigned x,y;
+    uint32_t payload=0x5000+(direct ? 38400 : 19200);
+    uint8_t *image=calloc(1,32+payload);code c={{0},32,0};unsigned x,y;
     if(!image)return JW_OUT_OF_MEMORY;
     memcpy(image,"JGD1",4);put16(image+4,1);put16(image+6,32);put32(image+8,2);
-    put32(image+12,0x1000);put32(image+16,0x1200);put32(image+20,0x200000);put32(image+24,0x9b00);
+    put32(image+12,0x1000);put32(image+16,0x1200);put32(image+20,0x200000);put32(image+24,payload);
     set64(image+32+0x100,UINT64_C(0x00600002221e0000));
-    set64(image+32+0x108,UINT64_C(0x000100014050b000));set64(image+32+0x110,4);
-    for(y=0;y<120;++y)for(x=0;x<160;++x)image[32+0x5000+y*160+x]=(uint8_t)((x+y)%8);
-    for(x=0;x<8;++x)mw(&c,palette[x],0xf00400+2*x);
+    set64(image+32+0x110,4);
+    if(direct) {
+        set64(image+32+0x108,UINT64_C(0x0000000280a0c000));
+        for(y=0;y<120;++y)for(x=0;x<160;++x)
+            put16(image+32+0x5000+2*(y*160+x),direct_colors[(x+3*y)%7]);
+    } else {
+        set64(image+32+0x108,UINT64_C(0x000100014050b000));
+        for(y=0;y<120;++y)for(x=0;x<160;++x)image[32+0x5000+y*160+x]=(uint8_t)((x+y)%8);
+        for(x=0;x<8;++x)mw(&c,palette[x],0xf00400+2*x);
+    }
     ml(&c,0x11000000,0xf00020);mw(&c,7,0xf00028);word(&c,0x4e72);word(&c,0x2700);
     memcpy(image+32+0x200,c.image+32,c.n-32);
-    {jw_status status=jw_machine_load(m,image,32+0x9b00);free(image);return status;}
+    {jw_status status=jw_machine_load(m,image,32+payload);free(image);return status;}
 }
 static int useful_video(int faults)
 {
     static const uint32_t colors[]={0,0xff0000,0x00ff00,0x0000ff,0xffff00,0x00ffff,0xffffff,0x848242};
     jw_config c={JW_API_VERSION,2};jw_machine *m=NULL;jw_profile p;jw_input input={{0,0}};jw_advance_result r;
     uint32_t *pixels=malloc(19200*sizeof(*pixels));uint8_t list[24];unsigned x,y,v;
-    CHECK(pixels && jw_machine_create(&c,&m)==JW_OK && useful_fixture(m)==JW_OK);
+    CHECK(pixels && jw_machine_create(&c,&m)==JW_OK && useful_fixture(m,0)==JW_OK);
     CHECK(jw_machine_advance(m,1000,&input,&r)==JW_OK && r.stop_reason==JW_STOP_OUTPUT && r.actual_steps==73);
     CHECK(r.video.valid && r.video.width==160 && r.video.height==120 && r.video.stride_pixels==160 && !r.video.interlaced && r.video.field_index==0 && r.video.format==JW_PIXELS_XRGB8888);
     for(y=0;y<120;++y)for(x=0;x<160;++x)CHECK(r.video.pixels[y*160+x]==colors[(x+y)%8]);
@@ -270,13 +280,66 @@ static int useful_video(int faults)
     }
     /* The last full 19200-byte source extent is accepted, one phrase later is
      * refused above. A consumed HEIGHT0 is not a second profile-2 field. */
-    CHECK(useful_fixture(m)==JW_OK && jw_machine_advance(m,72,&input,&r)==JW_OK);
+    CHECK(useful_fixture(m,0)==JW_OK && jw_machine_advance(m,72,&input,&r)==JW_OK);
     set64(m->ram+0x1100,(UINT64_C(0x1fb500)<<40)|UINT64_C(0x2221e0000));memset(m->ram+0x1fb500,1,19200);
     CHECK(jw_machine_advance(m,1,&input,&r)==JW_OK && r.video.valid);
     for(x=0;x<19200;++x)CHECK(r.video.pixels[x]==0xff0000);
     CHECK((get64(m->ram+0x1100)>>43)*8==JW_ARENA_BYTES);
     jw_machine_destroy(m);free(pixels);return 0;
 }
+
+static int direct_video(int faults)
+{
+    static const uint32_t colors[]={0,0xf80000,0x00fc00,0x0000f8,0xf8fcf8,0x808040,0x000400};
+    static const uint64_t bad_attrs[]={
+        UINT64_C(0x0000000280a04000), /* Repeat the source phrase */
+        UINT64_C(0x00000002809cc000), /* Short row stride */
+        UINT64_C(0x0000800280a0c000), /* Transparency */
+    };
+    const uint64_t header=UINT64_C(0x00600002221e0000);
+    const uint64_t attrs=UINT64_C(0x0000000280a0c000);
+    const uint32_t last_source=0x1f6a00;
+    jw_config c={JW_API_VERSION,2};jw_machine *m=NULL;
+    jw_input input={{0,0}};jw_advance_result r;
+    unsigned x,y,i;
+    CHECK(jw_machine_create(&c,&m)==JW_OK && useful_fixture(m,1)==JW_OK);
+    CHECK(jw_machine_advance(m,65,&input,&r)==JW_OK &&
+          r.actual_steps==65 && r.stop_reason==JW_STOP_OUTPUT);
+    CHECK(r.video.valid && r.video.width==160 && r.video.height==120 &&
+          r.video.stride_pixels==160 && !r.video.interlaced &&
+          r.video.field_index==0 && r.video.format==JW_PIXELS_XRGB8888);
+    for(y=0;y<120;++y)for(x=0;x<160;++x)CHECK(r.video.pixels[y*160+x]==colors[(x+3*y)%7]);
+    CHECK(get64(m->ram+0x1100)==UINT64_C(0x00f6000222000000));
+
+    if(faults) {
+        for(i=0;i<=sizeof(bad_attrs)/sizeof(bad_attrs[0]);++i) {
+            const int out_of_bounds=i==sizeof(bad_attrs)/sizeof(bad_attrs[0]);
+            const uint64_t attempted_header=out_of_bounds ?
+                ((uint64_t)(last_source+8)<<40)|(header&UINT64_C(0x7ffffffffff)) : header;
+            const uint64_t attempted_attrs=out_of_bounds ? attrs : bad_attrs[i];
+            m->state.fault=JW_FAULT_NONE;
+            m->state.video_phase=63;
+            set64(m->ram+0x1100,attempted_header);
+            set64(m->ram+0x1108,attempted_attrs);
+            CHECK(jw_machine_advance(m,1,&input,&r)==JW_GUEST_FAULT && !r.video.valid &&
+                  m->state.fault==JW_FAULT_DEVICE && m->state.video_fields==1);
+            CHECK(get64(m->ram+0x1100)==attempted_header && get64(m->ram+0x1108)==attempted_attrs &&
+                  get64(m->ram+0x1110)==4);
+            for(y=0;y<120;++y)for(x=0;x<160;++x)
+                CHECK(m->devices.pixels[y*160+x]==colors[(x+3*y)%7]);
+        }
+        CHECK(useful_fixture(m,1)==JW_OK && jw_machine_advance(m,64,&input,&r)==JW_OK);
+        set64(m->ram+0x1100,((uint64_t)last_source<<40)|(header&UINT64_C(0x7ffffffffff)));
+        put16(m->ram+last_source,0x003f);
+        put16(m->ram+JW_ARENA_BYTES-2,0x07c0);
+        CHECK(jw_machine_advance(m,1,&input,&r)==JW_OK && r.video.valid);
+        CHECK(r.video.pixels[0]==0x00fc00 && r.video.pixels[19199]==0x0000f8);
+        CHECK((get64(m->ram+0x1100)>>43)*8==JW_ARENA_BYTES);
+    }
+    jw_machine_destroy(m);
+    return 0;
+}
+
 int main(int argc,char **argv)
 {
     jw_config c={JW_API_VERSION,1};jw_machine *m=NULL;int result;
@@ -286,6 +349,8 @@ int main(int argc,char **argv)
         CHECK(fixture(m)==JW_OK && jw_machine_advance(m,83,&input,&r)==JW_OK && r.video.valid);
         CHECK(!memcmp(r.video.pixels,wrong_pixels,sizeof(wrong_pixels)));
     }
-    result=argc==2 && !strcmp(argv[1],"boundaries") ? (boundaries(m) || adversarial(m) || useful_video(1)) : (fields(m) || useful_video(0));
+    result=argc==2 && !strcmp(argv[1],"boundaries") ?
+        (boundaries(m) || adversarial(m) || useful_video(1) || direct_video(1)) :
+        (fields(m) || useful_video(0) || direct_video(0));
     jw_machine_destroy(m);return result;
 }

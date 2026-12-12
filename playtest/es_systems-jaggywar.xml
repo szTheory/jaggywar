@@ -1,0 +1,8 @@
+<system>
+    <name>jaggywar</name>
+    <fullname>Jaggywar Catch</fullname>
+    <path>@GAMES@</path>
+    <extension>.jgd</extension>
+    <command label="Jaggywar (RetroArch)">"@RETROARCH@" --config "@CONFIG@" -L "@CORE@" %ROM%</command>
+    <theme>atarijaguar</theme>
+</system>
