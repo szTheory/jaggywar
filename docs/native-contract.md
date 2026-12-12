@@ -114,9 +114,23 @@ unsupported status changes fault. Architectural semantics follow the linked
 Profile 2 additionally accepts MOVE.B/W/L Dn to Dn, immediate to Dn, Dn to
 `(An)`/`(An)+`, and `(An)`/`(An)+` to Dn; LEA abs.L and signed d16(An);
 SUBQ.W/L Dn; ADDQ/SUBQ.L An; ANDI.W immediate to Dn; DBRA word displacement;
-and BHI/BLS/BCC/BCS/BEQ byte/word displacement. New address modes use A0–A6
+and BHI/BLS/BCC/BCS/BEQ/BGE/BLT/BGT/BLE byte/word displacement. New address modes use A0–A6
 only; `sp` is the sole A7 representation. Other shapes, including memory to
 memory, predecrement, indexed modes and byte MMIO, remain unsupported.
+
+The signed branches use N, Z and V and preserve the condition codes. The
+required CPU check exercises both displacement widths and directions using
+the Motorola condition table. It also tests a direct-loaded compare-and-branch
+guest, with a reversed comparison as a failure control.
+
+Eight byte-displacement comparisons come from the
+[pinned SingleStepTests Bcc corpus](https://github.com/SingleStepTests/m68000/blob/64b253116a3de04aaac4346c43680960dc9b67e5/v1/Bcc.json.bin)
+with SHA-256 `1f3df93507e9be800d8cced3d7f9f59d2b562e3f23b46badc23b5bb459383ed9`.
+The test retains the branch opcode, incoming CCR, relative next PC and
+zero-based record index. The MIT notice is in `tests/SingleStepTests-MIT.txt`.
+These are MAME-generated comparisons of instruction semantics. They do not
+qualify physical CPU, prefetch or Jaguar bus timing.
+
 Byte RAM may be odd. MOVE and ANDI preserve X and upper Dn bits outside their
 size, set N/Z from that size and clear V/C. SUBQ updates X from borrow; CMP
 preserves X. LEA computes a wrapping 32-bit address without dereferencing it

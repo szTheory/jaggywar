@@ -282,10 +282,10 @@ static int development_step(const jw_machine *m, jw_state *s, uint32_t op,
         if (displacement&0x8000) displacement|=UINT32_C(0xffff0000);
         s->d[r]=(s->d[r]&UINT32_C(0xffff0000))|v;
         s->pc=v==65535 ? pc+4 : pc+2+displacement;
-    } else if (group==6 && (n==1 || n==2 || n==3)) {
+    } else if (group==6) {
         uint32_t condition=(op>>8)&15,displacement=op&255;
-        int taken;
-        if (condition<2 || condition>7 || condition==6) return 0;
+        int taken, less = ((s->sr&8)!=0) != ((s->sr&2)!=0);
+        if ((condition<2 || condition>7 || condition==6) && condition<12) return 0;
         if (!displacement) {
             *address=pc+2;if (!ram_extent(*address,2)) return -1;
             displacement=be16(m->ram+*address);
@@ -297,7 +297,11 @@ static int development_step(const jw_machine *m, jw_state *s, uint32_t op,
         case 3: taken=(s->sr&5)!=0;break;
         case 4: taken=!(s->sr&1);break;
         case 5: taken=(s->sr&1)!=0;break;
-        default: taken=(s->sr&4)!=0;break;
+        case 7: taken=(s->sr&4)!=0;break;
+        case 12: taken=!less;break;
+        case 13: taken=less;break;
+        case 14: taken=!(s->sr&4) && !less;break;
+        default: taken=(s->sr&4)!=0 || less;break;
         }
         if (taken) s->pc=pc+2+displacement;
     } else return 0;

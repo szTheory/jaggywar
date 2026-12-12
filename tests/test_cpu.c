@@ -11,7 +11,7 @@ static jw_status load_words(jw_machine *m, const uint16_t *words, size_t n, uint
     uint8_t image[512] = {0}; size_t i;
     if (!n || n>240) return JW_INVALID_ARGUMENT;
     memcpy(image,"JGD1",4); put16(image+4,1); put16(image+6,32);
-    put32(image+8,1); put32(image+12,load); put32(image+16,load);
+    put32(image+8,m->profile_id); put32(image+12,load); put32(image+16,load);
     put32(image+20,0x200000); put32(image+24,(uint32_t)n*2);
     for(i=0;i<n;++i) put16(image+32+2*i,words[i]);
     return jw_machine_load(m,image,32+2*n);
@@ -69,6 +69,91 @@ static int failed_atomic(jw_machine *m,jw_fault fault)
     before->state.fault_opcode_valid=m->state.fault_opcode_valid;
     CHECK(same_machine(m,before));free(before);return 0;
 }
+static int signed_branches(jw_machine *m)
+{
+    /* Motorola M68000PRM table 3-19. Bits index Z,N,V in that order.
+     * Test C and X too, because neither may influence signed comparisons. */
+    static const uint8_t truth[] = {0x99, 0x66, 0x09, 0xf6};
+    static const struct {uint16_t opcode, extension; uint32_t target, fall;} encodings[] = {
+        {0x0006, 0, 0x1008, 0x1002}, {0x00fa, 0, 0x0ffc, 0x1002},
+        {0, 0x0006, 0x1008, 0x1004}, {0, 0xfffa, 0x0ffc, 0x1004},
+    };
+    /* SingleStepTests/m68000 Bcc, pinned in docs/native-contract.md.
+     * Record indices are zero-based. PC is normalized to the opcode address.
+     * The corpus's next-prefetch adjustment cancels in these relative deltas. */
+    static const struct {uint16_t opcode; uint8_t flags; int8_t delta;} corpus[] = {
+        {0x6c98, 6, 2},   /* 046 */
+        {0x6cfa, 1, -4},  /* 138 */
+        {0x6d20, 11, 2},  /* 012 */
+        {0x6db0, 9, -78}, /* 000 */
+        {0x6ece, 4, 2},   /* 016 */
+        {0x6ea0, 27, -94}, /* 158 */
+        {0x6fc4, 26, 2},  /* 060 */
+        {0x6fc6, 29, -56},/* 033 */
+    };
+    unsigned condition, flags;
+    size_t i;
+    for(condition=0;condition<sizeof(truth);++condition)
+        for(flags=0;flags<32;++flags)
+            for(i=0;i<sizeof(encodings)/sizeof(encodings[0]);++i) {
+                unsigned index=((flags&4) ? 4u : 0u)|((flags&8) ? 2u : 0u)|((flags&2) ? 1u : 0u);
+                const uint32_t expected=(truth[condition]&(1u<<index)) ? encodings[i].target : encodings[i].fall;
+                instruction(m,(uint16_t)(0x6c00+(condition<<8)+encodings[i].opcode),flags);
+                put16(m->ram+0x1002,encodings[i].extension);
+                CHECK(!one(m) && m->state.pc==expected && m->state.sr==(0x2700|flags));
+                CHECK(m->state.d[0]==0x12345678 && m->state.a[0]==0x1800 && m->state.sp==0x200000);
+            }
+    for(i=0;i<sizeof(corpus)/sizeof(corpus[0]);++i) {
+        instruction(m,corpus[i].opcode,corpus[i].flags);
+        CHECK(!one(m) && m->state.pc==(uint32_t)(0x1000+corpus[i].delta) &&
+              m->state.sr==(0x2700u|corpus[i].flags));
+    }
+    instruction(m,0x6dff,8);
+    CHECK(!failed_atomic(m,JW_FAULT_ADDRESS) && m->state.fault_address==0x1001);
+    instruction(m,0x6dff,0);
+    CHECK(!one(m) && m->state.pc==0x1002);
+    instruction(m,0x6d00,0);
+    m->state.pc=0x1ffffe;
+    put16(m->ram+0x1ffffe,0x6d00);
+    CHECK(!failed_atomic(m,JW_FAULT_ADDRESS) && m->state.fault_address==0x200000);
+    return 0;
+}
+
+static int signed_branch_guest(jw_machine *m)
+{
+    uint16_t guest[] = {
+        0x70ff, 0x0c80, 0, 1,       /* CMPI.L #1,D0 with D0=-1 */
+        0x6d02, 0x4afc, 0x7201,    /* BLT.B reaches the first marker */
+        0x7001, 0x0c80, 0xffff, 0xffff,
+        0x6e00, 4, 0x4afc, 0x7402, /* BGT.W reaches the second marker */
+        0x0c80, 0, 1,              /* Equal comparison */
+        0x6c02, 0x4afc, 0x7603,    /* BGE.B takes equality */
+        0x0c80, 0, 1,              /* Restore CCR after writing the marker */
+        0x6f00, 4, 0x4afc, 0x7804, /* BLE.W takes equality */
+        0x0c80, 0, 1,
+        0x6e04, 0x4e72, 0x2700, 0x4afc, /* BGT.B falls through to STOP */
+    };
+    jw_input input={{0,0}};
+    jw_advance_result result;
+    jw_state state;
+    CHECK(load_words(m,guest,sizeof(guest)/sizeof(guest[0]),0x1000)==JW_OK);
+    jw_status status=jw_machine_advance(m,32,&input,&result);
+    CHECK(jw_machine_inspect(m,&state)==JW_OK);
+    if (status!=JW_OK || result.stop_reason!=JW_STOP_WAITING || result.retired_instructions!=17)
+        fprintf(stderr,"signed branch guest: status=%u stop=%u retired=%u PC=%x fault=%u at %x\n",
+                status,result.stop_reason,result.retired_instructions,state.pc,state.fault,state.fault_pc);
+    CHECK(status==JW_OK && result.stop_reason==JW_STOP_WAITING && result.retired_instructions==17);
+    CHECK(state.pc==0x1044 &&
+          state.d[1]==1 && state.d[2]==2 && state.d[3]==3 && state.d[4]==4);
+    guest[4]=0x6c02; /* Reversing the first comparison must fault on the trap. */
+    CHECK(load_words(m,guest,sizeof(guest)/sizeof(guest[0]),0x1000)==JW_OK);
+    CHECK(jw_machine_advance(m,32,&input,&result)==JW_GUEST_FAULT &&
+          result.retired_instructions==3);
+    CHECK(jw_machine_inspect(m,&state)==JW_OK && state.fault==JW_FAULT_UNSUPPORTED_OPCODE &&
+          state.fault_pc==0x100a && state.d[1]==0);
+    return 0;
+}
+
 static int development_vectors(void)
 {
     jw_config c={JW_API_VERSION,2};jw_machine *m=NULL;unsigned i,j,k,x;
@@ -164,10 +249,12 @@ static int development_vectors(void)
     instruction(m,0x5140,0);m->state.d[0]=8;CHECK(!one(m) && !m->state.d[0] && (m->state.sr&31)==4);
     instruction(m,0x5088,31);m->state.a[0]=UINT32_MAX-6;CHECK(!one(m) && m->state.a[0]==1 && (m->state.sr&31)==31);
     instruction(m,0x5188,31);m->state.a[0]=7;CHECK(!one(m) && m->state.a[0]==UINT32_MAX && (m->state.sr&31)==31);
+    CHECK(!signed_branches(m) && !signed_branch_guest(m));
     /* Newly accepted instructions are still refused by the old profile. */
     m->profile_id=1;
     {static const uint16_t added[]={0x1080,0x10c0,0x1210,0x1218,0x1200,0x123c,0x3080,0x30c0,0x3210,0x3218,0x3200,0x323c,0x2080,0x20c0,0x2210,0x2218,0x2200,0x223c,0x41f9,0x43e8,0x5340,0x5380,0x5288,0x5388,0x0240,0x51c8,0x6202,0x6302,0x6402,0x6502,0x6702};
      for(i=0;i<sizeof(added)/sizeof(added[0]);++i){instruction(m,added[i],0);CHECK(!failed_atomic(m,JW_FAULT_UNSUPPORTED_OPCODE));}}
+    for(i=0;i<4;++i){instruction(m,(uint16_t)(0x6c02+(i<<8)),0);CHECK(!failed_atomic(m,JW_FAULT_UNSUPPORTED_OPCODE));}
     jw_machine_destroy(m);return 0;
 }
 int main(int argc, char **argv)
