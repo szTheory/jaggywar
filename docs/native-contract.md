@@ -49,8 +49,8 @@ Copy borrowed descriptors' data before continuing unused requested work with the
 same input. Buffers expire on the next committed work, reset or successful load;
 zero/refused work produces no output and preserves input and backing storage.
 Profile 1 keeps latest-field and accumulated-pair behavior. Profile1 reports
-16 by2 pixels; profile2 reports160 by120, with a strict unscaled8bpp bitmap and
-silent STOP4 shape. Both query the actual per-instance allocation, including
+16×2 pixels. Profile 2 reports 160×120 with a bounded unscaled indexed or
+RGB16 bitmap followed by a silent STOP4. Both query the actual per-instance allocation, including
 19200-pixel backing storage. These are maximum
 currently implemented output, not a retail raster or a promise that every guest
 produces a field. Profile 2 admits only a matching JGD1 envelope; it does not
@@ -163,8 +163,9 @@ uses native int16_t interleaved samples with frame count, channels, rate and
 validity. These are C element layouts, not serialized host-independent byte
 formats. Profile1's selected OP path produces complete new16×2 fields as described in the
 [A/V contract](av-diagnostic.md#implemented-op-video-subset); serial audio follows the exact software cadence in the same contract.
-Profile2's exact160×120 bitmap and source-driven schedule are documented in
-[the development guest contract](development-guest.md#useful-timed-source-guest).
+Profile 2's [160×120 indexed and RGB16 layouts](av-diagnostic.md#development-profile2-authored-guests-and-useful-bitmap)
+share the output format. The source-driven schedule is documented in the
+[development guest contract](development-guest.md#useful-timed-source-guest).
 Borrowed buffers last until the instance's next committed step (including partial
 fault), reset, accepted replacement or destruction. Copy before further work.
 

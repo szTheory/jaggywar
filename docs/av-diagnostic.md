@@ -248,15 +248,32 @@ same public behavior from a relocated install and extracted local artifact.
 
 ## Development profile2: authored guests and useful bitmap
 
-Experimental API2 profile2 is a separate bounded direct-load software profile;
-the profile1 diagnostic shapes and behavior above remain unchanged. Its selected
-OP mode accepts one type0 unscaled8bpp160x120 bitmap followed by a silent STOP4:
-X/Y0, HEIGHT120, PITCH1, IWIDTH/DWIDTH20, DEPTH3, RELEASE1 and all other flags0.
-The full list and19200-byte source are checked before output or header writeback.
-Indexed palette values are Jaguar RGB16 R[15:11], B[10:6], G[5:0], not RGB565:
+Experimental API 2's development profile accepts one unscaled 160×120
+type-0 bitmap followed by a silent
+STOP4. Both supported layouts use X/Y=0, HEIGHT=120, PITCH=1 and VMODE=7.
+
+| Source | DEPTH | IWIDTH/DWIDTH (phrases) | RELEASE | Source bytes |
+|--------|-------|-------------------------|---------|--------------|
+| Indexed | 3 | 20 | 1 | 19,200 |
+| RGB16 | 4 | 40 | 0 | 38,400 |
+
+Other bitmap flags are zero. Both layouts preflight the list and full source
+before committing pixels or writing back the header. A completed field
+clears HEIGHT and advances DATA by the full source length.
+Indexed palette values use Jaguar RGB16 with red in bits 15–11, blue in
+10–6 and green in 5–0.
 F800 red,003F green,07C0 blue,F83F yellow,07FF cyan,FFFF white. Public pixels
 are native XRGB8888 integers. The native contract reports160x120 maxima for
 profile2 and16x2 for profile1.
+
+The RGB16 path reads big-endian color words from guest RAM and uses their
+upper output bits directly. The lower output bits are zero. For example,
+`0xf800` produces `0x00f80000`. The indexed path uses its established palette
+expansion. The headless guest in `tests/test_video.c` checks every RGB16 pixel,
+the output event and header writeback, malformed descriptor refusal, and the
+RAM extent boundary. This verifies the selected software field layout.
+[Atari Technical Reference Manual, rev. 8](https://www.hillsoftware.com/files/atari/jaguar/jag_v8.pdf#page=18) ·
+[RGB16 output mapping](https://www.hillsoftware.com/files/atari/jaguar/jag_v8.pdf#page=23)
 
 Profile2 yields after the first complete field or stereo pair, following the
 entire committed PIT→video→serial tick and fault precedence. Coincident output
