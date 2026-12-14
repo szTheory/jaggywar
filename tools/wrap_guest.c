@@ -42,7 +42,8 @@ static int write_bytes(const char *path, const uint8_t *bytes, size_t size)
     }
     return failed;
 }
-static int write_envelope(const char *path, const uint8_t *payload, size_t size)
+static int write_envelope(const char *path, const uint8_t *payload, size_t size,
+                          uint32_t profile)
 {
     uint8_t envelope[JW_MAX_CONTENT_BYTES];
     if (size < JW_GUEST_RAW_MIN_BYTES || size > JW_MAX_PAYLOAD_BYTES) {
@@ -53,7 +54,7 @@ static int write_envelope(const char *path, const uint8_t *payload, size_t size)
     memcpy(envelope, "JGD1", 4);
     put_be16(envelope + 4, 1);
     put_be16(envelope + 6, JW_GUEST_HEADER_BYTES);
-    put_be32(envelope + 8, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD);
+    put_be32(envelope + 8, profile);
     put_be32(envelope + 12, 0x1000);
     put_be32(envelope + 16, 0x1000);
     put_be32(envelope + 20, 0x200000);
@@ -130,25 +131,39 @@ static int read_hex(const char *path, uint8_t *bytes, size_t *size)
     *size=count;return 0;
 }
 
+static int usage(void)
+{
+    fprintf(stderr, "usage: jw-wrap-guest --wrap RAW OUTPUT [--profile 2|3] | --emit-recorded OUTPUT | --emit-hex HEX OUTPUT [RAW] [--profile 2|3]\n");
+    return 2;
+}
+
 int main(int argc, char **argv)
 {
     uint8_t payload[JW_MAX_PAYLOAD_BYTES];
     size_t size;
+    uint32_t profile = JW_PROFILE_DEVELOPMENT_DIRECT_LOAD;
 
     if (argc == 3 && strcmp(argv[1], "--emit-recorded") == 0) {
         return write_envelope(argv[2], jw_development_minimal_bytes,
-                              JW_DEVELOPMENT_MINIMAL_PAYLOAD_BYTES);
+                              JW_DEVELOPMENT_MINIMAL_PAYLOAD_BYTES, profile);
+    }
+    /* A trailing --profile selects the header value for --wrap and --emit-hex. */
+    if (argc >= 4 && strcmp(argv[argc - 2], "--profile") == 0) {
+        if (strcmp(argv[argc - 1], "3") == 0)
+            profile = JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_320X240;
+        else if (strcmp(argv[argc - 1], "2") != 0)
+            return usage();
+        argc -= 2;
     }
     if (argc == 4 && strcmp(argv[1], "--wrap") == 0) {
         if (read_raw(argv[2], payload, &size) != 0) return 1;
-        return write_envelope(argv[3], payload, size);
+        return write_envelope(argv[3], payload, size, profile);
     }
     if ((argc == 4 || argc == 5) && strcmp(argv[1], "--emit-hex") == 0) {
         if (read_hex(argv[2], payload, &size) != 0) return 1;
         if (argc == 5 && write_bytes(argv[4], payload, size) != 0) return 1;
-        return write_envelope(argv[3], payload, size);
+        return write_envelope(argv[3], payload, size, profile);
     }
 
-    fprintf(stderr, "usage: jw-wrap-guest --wrap RAW OUTPUT | --emit-recorded OUTPUT | --emit-hex HEX OUTPUT [RAW]\n");
-    return 2;
+    return usage();
 }

@@ -29,7 +29,7 @@ else()
   set(JW_UNAVAILABLE_FILE_ROUTE_TESTS)
   list(APPEND JW_REQUIRED_TESTS ${JW_FILE_ROUTE_TESTS})
 endif()
-list(APPEND JW_REQUIRED_TESTS jw_timed_guest_rebuild jw_timed_guest jw_catch_guest_rebuild jw_catch_game jw_catch_limits jw_colorcard_guest_rebuild jw_colorcard_guest jw_game_replay)
+list(APPEND JW_REQUIRED_TESTS jw_timed_guest_rebuild jw_timed_guest jw_catch_guest_rebuild jw_catch_game jw_catch_limits jw_colorcard_guest_rebuild jw_colorcard_guest jw_game_replay jw_bitmap320_guest_rebuild jw_bitmap320_guest)
 
 function(jw_c_target target)
   set_target_properties(${target} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
@@ -264,6 +264,19 @@ if(BUILD_TESTING)
   set_tests_properties(jw_colorcard_guest_rebuild PROPERTIES TIMEOUT 60 FIXTURES_SETUP jw_colorcard_image)
   add_test(NAME jw_colorcard_guest COMMAND jw-test-colorcard "${CMAKE_BINARY_DIR}/colorcard.jgd" --check "${CMAKE_BINARY_DIR}/colorcard-guest-manifest.txt")
   set_tests_properties(jw_colorcard_guest PROPERTIES TIMEOUT 60 FIXTURES_REQUIRED jw_colorcard_image)
+  add_executable(jw-test-bitmap320 tests/test_bitmap320.c)
+  target_link_libraries(jw-test-bitmap320 PRIVATE jaggywar)
+  jw_c_target(jw-test-bitmap320)
+  add_test(NAME jw_bitmap320_guest_rebuild COMMAND "${CMAKE_COMMAND}"
+    "-DJW_SOURCE_DIR=${CMAKE_SOURCE_DIR}" "-DJW_BINARY_DIR=${CMAKE_BINARY_DIR}"
+    "-DJW_DEVELOPMENT_REBUILD=${JW_REBUILD_DEVELOPMENT_GUEST}" "-DJW_GUEST_TOOLS_DIR=${JW_GUEST_TOOLS_DIR}"
+    "-DJW_CANONICAL_RUN_ID=${JW_VERIFICATION_RUN_ID}"
+    "-DJW_GUEST_SPEC=${CMAKE_SOURCE_DIR}/fixtures/development/bitmap320.cmake"
+    "-DJW_GUEST_CHECKER=$<TARGET_FILE:jw-test-bitmap320>" "-DJW_WRAP_GUEST=$<TARGET_FILE:jaggywar-wrap-guest>"
+    -P "${CMAKE_SOURCE_DIR}/cmake/BuildDevelopmentGuest.cmake")
+  set_tests_properties(jw_bitmap320_guest_rebuild PROPERTIES TIMEOUT 60 FIXTURES_SETUP jw_bitmap320_image)
+  add_test(NAME jw_bitmap320_guest COMMAND jw-test-bitmap320 "${CMAKE_BINARY_DIR}/bitmap320.jgd" --check)
+  set_tests_properties(jw_bitmap320_guest PROPERTIES TIMEOUT 60 FIXTURES_REQUIRED jw_bitmap320_image)
   add_executable(jw-test-game tests/test_game.c)
   target_link_libraries(jw-test-game PRIVATE jaggywar)
   jw_c_target(jw-test-game)
@@ -818,9 +831,9 @@ file(WRITE "${dir}/diagnostic-manifest.txt" "encoder_source_sha256=${source}\nim
     "-DJW_GUARD=${CMAKE_SOURCE_DIR}/cmake/TestInventory.cmake" "-DJW_TEST_DIR=${CMAKE_BINARY_DIR}/verification-controls" "-DJW_BINARY=${CMAKE_BINARY_DIR}"
     "-DJW_CANONICAL_RUN_ID=${JW_VERIFICATION_RUN_ID}" "-DJW_DEVELOPMENT_REBUILD=${JW_REBUILD_DEVELOPMENT_GUEST}"
     -P "${CMAKE_SOURCE_DIR}/tests/TestVerification.cmake")
-  set_tests_properties(jw_verification_controls PROPERTIES TIMEOUT 60 FIXTURES_REQUIRED "jw_timed_image;jw_catch_image;jw_colorcard_image")
+  set_tests_properties(jw_verification_controls PROPERTIES TIMEOUT 60 FIXTURES_REQUIRED "jw_timed_image;jw_catch_image;jw_colorcard_image;jw_bitmap320_image")
   file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/GuestCheckers.cmake" CONTENT
-    "set(JW_GUEST_CHECKER_timed [==[$<TARGET_FILE:jw-test-timed>]==])\nset(JW_GUEST_CHECKER_catch [==[$<TARGET_FILE:jw-test-game>]==])\nset(JW_GUEST_CHECKER_colorcard [==[$<TARGET_FILE:jw-test-colorcard>]==])\n")
+    "set(JW_GUEST_CHECKER_timed [==[$<TARGET_FILE:jw-test-timed>]==])\nset(JW_GUEST_CHECKER_catch [==[$<TARGET_FILE:jw-test-game>]==])\nset(JW_GUEST_CHECKER_colorcard [==[$<TARGET_FILE:jw-test-colorcard>]==])\nset(JW_GUEST_CHECKER_bitmap320 [==[$<TARGET_FILE:jw-test-bitmap320>]==])\n")
 endif()
 
 file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/RequiredTests.cmake" CONTENT "set(JW_REQUIRED_TESTS ${JW_REQUIRED_TESTS})\n")

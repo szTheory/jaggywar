@@ -48,13 +48,14 @@ if(DEFINED JW_GUEST_SPEC AND NOT "${JW_GUEST_SPEC}" STREQUAL "")
   foreach(key IN LISTS spec_keys)
     unset(JW_GUEST_${key})
   endforeach()
+  unset(JW_GUEST_PROFILE)
   include("${spec_path}")
   foreach(key IN LISTS spec_keys)
     if(NOT DEFINED JW_GUEST_${key} OR "${JW_GUEST_${key}}" STREQUAL "")
       message(FATAL_ERROR "Guest spec is missing JW_GUEST_${key}")
     endif()
   endforeach()
-  if(NOT JW_GUEST_ID MATCHES "^(timed|catch|colorcard)$" OR
+  if(NOT JW_GUEST_ID MATCHES "^(timed|catch|colorcard|bitmap320)$" OR
      NOT JW_GUEST_SOURCE STREQUAL "fixtures/development/${JW_GUEST_ID}.s" OR
      NOT JW_GUEST_LAYOUT STREQUAL "fixtures/development/layout.ld" OR
      NOT JW_GUEST_HEX STREQUAL "fixtures/development/${JW_GUEST_ID}.hex")
@@ -96,6 +97,13 @@ if(DEFINED JW_GUEST_SPEC AND NOT "${JW_GUEST_SPEC}" STREQUAL "")
   set(JW_DEV_CODE_BYTES "see-link-map-and-symbols")
 elseif(NOT DEFINED JW_TEST_GUEST OR "${JW_TEST_GUEST}" STREQUAL "")
   message(FATAL_ERROR "Development guest recipe is missing JW_TEST_GUEST")
+endif()
+# Specs without the optional key, and the minimal route, are profile 2.
+if(NOT DEFINED JW_GUEST_PROFILE OR NOT DEFINED JW_GUEST_SPEC OR "${JW_GUEST_SPEC}" STREQUAL "")
+  set(JW_GUEST_PROFILE 2)
+endif()
+if(NOT JW_GUEST_PROFILE MATCHES "^[23]$")
+  message(FATAL_ERROR "Guest spec has an unsupported JW_GUEST_PROFILE")
 endif()
 set(manifest "${JW_BINARY_DIR}/${guest_id}-guest-manifest.txt")
 set(final_image "${JW_BINARY_DIR}/${guest_id}.jgd")
@@ -335,7 +343,7 @@ if(IS_DIRECTORY "${final_image}")
 endif()
 if(DEFINED hex_path)
   jw_run("emit-recorded" "${JW_SOURCE_DIR}" "${log_dir}" emit_stdout emit_stderr
-    "${JW_WRAP_GUEST}" --emit-hex "${hex_path}" "${recorded_image}" "${run_root}/recorded.raw")
+    "${JW_WRAP_GUEST}" --emit-hex "${hex_path}" "${recorded_image}" "${run_root}/recorded.raw" --profile "${JW_GUEST_PROFILE}")
   file(SIZE "${run_root}/recorded.raw" recorded_raw_size)
   file(SHA256 "${run_root}/recorded.raw" recorded_raw_sha)
   if(NOT recorded_raw_size EQUAL JW_DEV_RAW_BYTES OR NOT recorded_raw_sha STREQUAL JW_DEV_RAW_SHA256)
@@ -354,7 +362,7 @@ if(NOT DEFINED JW_DEV_RECORDED_ENVELOPE_SHA256)
   set(JW_DEV_RECORDED_ENVELOPE_SHA256 "${JW_DEV_ENVELOPE_SHA256}")
 endif()
 if(NOT recorded_size EQUAL JW_DEV_RECORDED_ENVELOPE_BYTES OR NOT recorded_sha STREQUAL JW_DEV_RECORDED_ENVELOPE_SHA256)
-  message(FATAL_ERROR "Recorded profile-2 envelope identity mismatch: size=${recorded_size}, sha256=${recorded_sha}")
+  message(FATAL_ERROR "Recorded envelope identity mismatch: size=${recorded_size}, sha256=${recorded_sha}")
 endif()
 
 if(JW_DEVELOPMENT_REBUILD)
@@ -405,7 +413,7 @@ if(JW_DEVELOPMENT_REBUILD)
       message(FATAL_ERROR "Assembled raw image identity mismatch in ${guest}: size=${raw_size}, sha256=${raw_sha}")
     endif()
     jw_run("wrap" "${guest_dir}" "${guest_logs}" wrap_stdout wrap_stderr
-      "${JW_WRAP_GUEST}" --wrap "${guest_dir}/image.raw" "${guest_dir}/image.jgd")
+      "${JW_WRAP_GUEST}" --wrap "${guest_dir}/image.raw" "${guest_dir}/image.jgd" --profile "${JW_GUEST_PROFILE}")
     file(SIZE "${guest_dir}/image.jgd" envelope_size)
     file(SHA256 "${guest_dir}/image.jgd" envelope_sha)
     if(NOT envelope_size EQUAL JW_DEV_ENVELOPE_BYTES OR NOT envelope_sha STREQUAL JW_DEV_ENVELOPE_SHA256)
@@ -500,7 +508,7 @@ string(CONCAT completed_manifest
   "objcopy_sha256=${objcopy_sha}\nobjdump_sha256=${objdump_sha}\n"
   "raw_bytes=${JW_DEV_RAW_BYTES}\nraw_sha256=${raw_sha}\ncode_bytes=${JW_DEV_CODE_BYTES}\n"
   "envelope_bytes=${final_size}\nenvelope_sha256=${envelope_sha}\n"
-  "profile=2 load=0x1000 entry=0x1000 stack=0x200000\nassets=${asset_rights}\n"
+  "profile=${JW_GUEST_PROFILE} load=0x1000 entry=0x1000 stack=0x200000\nassets=${asset_rights}\n"
   "layout_map_a=${guest_a_receipt}/link.map\nlayout_map_b=${guest_b_receipt}/link.map\n"
   "section_symbol_disassembly_a=${guest_a_receipt}/disassembly.txt\nsection_symbol_disassembly_b=${guest_b_receipt}/disassembly.txt\n"
   "source_rights=${JW_DEV_SOURCE_RIGHTS}\nimage_rights=${JW_DEV_IMAGE_RIGHTS}\n"
