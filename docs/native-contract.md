@@ -55,7 +55,7 @@ instance of every profile holds the same 76800-pixel backing storage; read
 `allocation_bytes` from the query and assume no particular number. These are maximum
 currently implemented output, not a retail raster or a promise that every guest
 produces a field. Profiles 2 and 3 admit only a matching JGD1 envelope; neither
-identifies or special-case a particular guest. Its original assembly, actual
+identifies nor special-cases a particular guest. Its original assembly, actual
 toolchain rebuild, semantic checkpoint and separate provenance are documented
 in the [development guest guide](development-guest.md).
 

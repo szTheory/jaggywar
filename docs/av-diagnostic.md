@@ -352,7 +352,7 @@ qualify physical timing, retail/general Jaguar compatibility, hosted CI, a
 stable ABI or public redistribution. Phase7 retains native presentation and
 Phase8 retains final installed gameplay/extracted-game archive acceptance.
 
-### Development profile3: 320×240 RGB16 bitmap
+## Development profile3: 320×240 RGB16 bitmap
 
 Profile 3 (`jaggywar-development-direct-load-320x240`) accepts one opaque,
 contiguous, unscaled type-0 bitmap at X/Y=0 with HEIGHT=240, followed by a
