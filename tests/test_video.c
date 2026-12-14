@@ -408,11 +408,20 @@ static int direct320_video(int faults)
             }
             m->state.fault=JW_FAULT_NONE;m->state.video_phase=63;m->state.video_olp=olp;
             set64(m->ram+0x1100,h);set64(m->ram+0x1108,a);set64(m->ram+0x1110,stop);
+            if(olp!=0x1100) {
+                /* An otherwise valid list at the illegal address, so only
+                 * the alignment and list extent checks can refuse it. The
+                 * last phrase of the top case lies past RAM, in payload. */
+                set64(m->ram+olp,(header&~(UINT64_C(0x7ffff)<<24))|((uint64_t)((olp+16)/8)<<24));
+                set64(m->ram+olp+8,attrs);
+                set64(olp+16<JW_ARENA_BYTES ? m->ram+olp+16 : m->payload,4);
+            }
             memcpy(list,m->ram+0x1100,sizeof(list));
             memcpy(tail,m->ram+JW_ARENA_BYTES-sizeof(tail),sizeof(tail));
             memset(m->devices.pixels,0xa5,field_bytes);
             CHECK(jw_machine_advance(m,1,&input,&r)==JW_GUEST_FAULT && r.actual_steps==1 &&
                   !r.video.valid && m->state.fault==JW_FAULT_DEVICE && m->state.video_fields==1);
+            if(olp!=0x1100) CHECK(m->state.fault_address==olp);
             CHECK(!memcmp(untouched,m->devices.pixels,field_bytes));
             CHECK(!memcmp(list,m->ram+0x1100,sizeof(list)) &&
                   !memcmp(tail,m->ram+JW_ARENA_BYTES-sizeof(tail),sizeof(tail)));
@@ -439,6 +448,12 @@ static int direct320_video(int faults)
         set64(m->ram+0x1108,UINT64_C(0x000000050140c000));
         CHECK(jw_machine_advance(m,1,&input,&r)==JW_GUEST_FAULT && !r.video.valid &&
               m->state.fault==JW_FAULT_DEVICE);
+        /* With its own HEIGHT the header passes, so the 320x240 attribute
+         * phrase alone is refused, at the attribute address. */
+        CHECK(useful_fixture(m,1)==JW_OK && jw_machine_advance(m,64,&input,&r)==JW_OK && !r.video.valid);
+        set64(m->ram+0x1108,UINT64_C(0x000000050140c000));
+        CHECK(jw_machine_advance(m,1,&input,&r)==JW_GUEST_FAULT && !r.video.valid &&
+              m->state.fault==JW_FAULT_DEVICE && m->state.fault_address==0x1108);
         jw_machine_destroy(m);
     }
     return 0;
