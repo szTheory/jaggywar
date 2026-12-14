@@ -142,11 +142,8 @@ int main(int argc, char **argv)
     uint8_t payload[JW_MAX_PAYLOAD_BYTES];
     size_t size;
     uint32_t profile = JW_PROFILE_DEVELOPMENT_DIRECT_LOAD;
+    int i, selected = 0;
 
-    if (argc == 3 && strcmp(argv[1], "--emit-recorded") == 0) {
-        return write_envelope(argv[2], jw_development_minimal_bytes,
-                              JW_DEVELOPMENT_MINIMAL_PAYLOAD_BYTES, profile);
-    }
     /* A trailing --profile selects the header value for --wrap and --emit-hex. */
     if (argc >= 4 && strcmp(argv[argc - 2], "--profile") == 0) {
         if (strcmp(argv[argc - 1], "3") == 0)
@@ -154,6 +151,16 @@ int main(int argc, char **argv)
         else if (strcmp(argv[argc - 1], "2") != 0)
             return usage();
         argc -= 2;
+        selected = 1;
+    }
+    /* No path may look like an option, so a misspelled or valueless --profile
+     * cannot become an output file with the default header. */
+    for (i = 2; i < argc; ++i)
+        if (strncmp(argv[i], "--", 2) == 0)
+            return usage();
+    if (argc == 3 && !selected && strcmp(argv[1], "--emit-recorded") == 0) {
+        return write_envelope(argv[2], jw_development_minimal_bytes,
+                              JW_DEVELOPMENT_MINIMAL_PAYLOAD_BYTES, profile);
     }
     if (argc == 4 && strcmp(argv[1], "--wrap") == 0) {
         if (read_raw(argv[2], payload, &size) != 0) return 1;
