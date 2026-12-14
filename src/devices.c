@@ -102,7 +102,7 @@ static int render_field(jw_machine *machine,jw_advance_result *out)
     if((address&15) || !extent(address,24))goto fail;
     header=phrase(machine->ram+address);attrs=phrase(machine->ram+address+8);stop=phrase(machine->ram+address+16);
     height=(uint32_t)((header>>14)&1023);data=(uint32_t)(header>>43)<<3;x=(uint32_t)(attrs&4095);
-    if(profile && profile->development) {
+    if(profile->development) {
         const uint32_t field_pixels=profile->width*profile->height;
         const int direct=attrs==profile->rgb16_attrs;
         /* A zero table phrase means the shape is not offered, so a zero

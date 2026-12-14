@@ -13,7 +13,8 @@ typedef struct jw_profile_desc {
     uint64_t rgb16_attrs;   /* Object attribute phrase, zero if not offered. */
     uint64_t indexed_attrs; /* Object attribute phrase, zero if not offered. */
 } jw_profile_desc;
-/* NULL for an unsupported profile ID. Static library storage. */
+/* NULL for an unsupported profile ID. Static library storage. Never NULL for a
+ * live instance's profile_id, which jw_machine_create validates. */
 const jw_profile_desc *jw_profile_lookup(uint32_t id);
 
 typedef struct jw_devices {

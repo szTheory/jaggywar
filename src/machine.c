@@ -337,7 +337,7 @@ static int cpu_step(jw_machine *machine, const jw_input *input, int *timer_resta
     if (!ram_extent(pc, 2)) goto fail;
     op = be16(machine->ram+pc); valid_opcode = 1;
     next.pc = pc+2;
-    if (profile && profile->development) {
+    if (profile->development) {
         development=development_step(machine,&next,op,&address,&width,&value);
         if (development<0) goto fail;
     }
