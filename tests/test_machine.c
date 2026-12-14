@@ -59,7 +59,7 @@ static int test_development_loader_boundaries(void)
     uint32_t profile;
     CHECK(image && before);
 
-    for (profile = JW_PROFILE_DIAGNOSTIC_NTSC; profile <= JW_PROFILE_DEVELOPMENT_DIRECT_LOAD; ++profile) {
+    for (profile = JW_PROFILE_DIAGNOSTIC_NTSC; profile <= JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_320X240; ++profile) {
         jw_config config = {JW_API_VERSION, profile};
         size_t length;
         unsigned i;
@@ -71,7 +71,9 @@ static int test_development_loader_boundaries(void)
             {6, 31, 2, 76, JW_MALFORMED_CONTENT},
             {6, 8192, 2, 76, JW_MALFORMED_CONTENT},
             {8, UINT32_MAX, 4, 76, JW_UNSUPPORTED_PROFILE},
-            {8, profile == JW_PROFILE_DIAGNOSTIC_NTSC ? JW_PROFILE_DEVELOPMENT_DIRECT_LOAD : JW_PROFILE_DIAGNOSTIC_NTSC, 4, 76, JW_UNSUPPORTED_PROFILE},
+            /* Both other profile IDs. */
+            {8, profile % JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_320X240 + 1u, 4, 76, JW_UNSUPPORTED_PROFILE},
+            {8, (profile + 1u) % JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_320X240 + 1u, 4, 76, JW_UNSUPPORTED_PROFILE},
             {8, profile << 24, 4, 76, JW_UNSUPPORTED_PROFILE},
             {28, 1, 4, 76, JW_MALFORMED_CONTENT},
             {24, 0, 4, 76, JW_LIMIT_EXCEEDED},
@@ -555,6 +557,21 @@ int main(int argc, char **argv)
     CHECK(development.max_video_width == 160 && development.max_video_height == 120);
         CHECK(development.logical_input_ports == 2 && development.logical_input_mask == JW_PAD_MASK);
         CHECK(development.audio_available == 1 && development.media_available == 0 && development.snapshots_available == 0);
+    }
+    {
+        jw_profile larger, cleared = {0};
+        jw_config config = {JW_API_VERSION, 4};
+        jw_machine *machine = NULL;
+        CHECK(jw_profile_query(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_320X240, &larger) == JW_OK);
+        CHECK(larger.profile_id == 3);
+        CHECK(strcmp(larger.name, "jaggywar-development-direct-load-320x240") == 0);
+        CHECK(larger.max_video_width == 320 && larger.max_video_height == 240);
+        CHECK(larger.logical_input_ports == 2 && larger.logical_input_mask == JW_PAD_MASK);
+        CHECK(larger.audio_available == 1 && larger.media_available == 0 && larger.snapshots_available == 0);
+        memset(&larger, 0xa5, sizeof(larger));
+        CHECK(jw_profile_query(4, &larger) == JW_UNSUPPORTED_PROFILE);
+        CHECK(memcmp(&larger, &cleared, sizeof(larger)) == 0);
+        CHECK(jw_machine_create(&config, &machine) == JW_UNSUPPORTED_PROFILE && machine == NULL);
     }
     {
         jw_machine *machine = NULL;

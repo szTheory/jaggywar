@@ -374,8 +374,73 @@ static int direct320_video(int faults)
           r.video.field_index==0 && r.video.format==JW_PIXELS_XRGB8888);
     for(y=0;y<240;++y)for(x=0;x<320;++x)CHECK(r.video.pixels[y*320+x]==colors[(x+3*y)%7]);
     CHECK(get64(m->ram+0x1100)==UINT64_C(0x0458000222000000));
-    (void)faults;
+
+    if(faults) {
+        const uint64_t header=UINT64_C(0x02000002223c0000);
+        const uint64_t attrs=UINT64_C(0x000000050140c000);
+        const uint64_t height_bits=UINT64_C(1023)<<14;
+        const uint32_t last_source=0x1da800;
+        /* Indices 0..170 flip one header, attribute or stop bit. */
+        enum { flips=43+64+64, attempts=flips+10 };
+        const size_t field_bytes=76800*sizeof(uint32_t);
+        uint32_t *untouched=malloc(field_bytes);uint8_t list[32],tail[16];
+        unsigned v;
+        CHECK(untouched);
+        /* No XRGB8888 output has a nonzero top byte, so any write shows. */
+        memset(untouched,0xa5,field_bytes);
+        for(v=0;v<attempts;++v) {
+            uint64_t h=header,a=attrs,stop=4;
+            uint32_t olp=0x1100;
+            if(v<43)h^=UINT64_C(1)<<v;
+            else if(v<107)a^=UINT64_C(1)<<(v-43);
+            else if(v<flips)stop^=UINT64_C(1)<<(v-107);
+            else switch(v-flips) {
+            case 0: a=0;break;
+            case 1: a=UINT64_C(0x000100014050b000);break; /* 160x120 indexed */
+            case 2: a=UINT64_C(0x0000000280a0c000);break; /* 160x120 RGB16 */
+            case 3: a=UINT64_C(0x00000005013cc000);break; /* Short row stride */
+            case 4: a|=UINT64_C(1)<<47;break;             /* Transparency */
+            case 5: h=(h&~height_bits)|(UINT64_C(120)<<14);break;
+            case 6: h=(h&~height_bits)|(UINT64_C(241)<<14);break;
+            case 7: olp=0x1108;break;
+            case 8: olp=0x1ffff0;break;
+            default: h=((uint64_t)(last_source+8)<<40)|(header&UINT64_C(0x7ffffffffff));break;
+            }
+            m->state.fault=JW_FAULT_NONE;m->state.video_phase=63;m->state.video_olp=olp;
+            set64(m->ram+0x1100,h);set64(m->ram+0x1108,a);set64(m->ram+0x1110,stop);
+            memcpy(list,m->ram+0x1100,sizeof(list));
+            memcpy(tail,m->ram+JW_ARENA_BYTES-sizeof(tail),sizeof(tail));
+            memset(m->devices.pixels,0xa5,field_bytes);
+            CHECK(jw_machine_advance(m,1,&input,&r)==JW_GUEST_FAULT && r.actual_steps==1 &&
+                  !r.video.valid && m->state.fault==JW_FAULT_DEVICE && m->state.video_fields==1);
+            CHECK(!memcmp(untouched,m->devices.pixels,field_bytes));
+            CHECK(!memcmp(list,m->ram+0x1100,sizeof(list)) &&
+                  !memcmp(tail,m->ram+JW_ARENA_BYTES-sizeof(tail),sizeof(tail)));
+        }
+        free(untouched);
+
+        /* The last full 153600-byte source extent is accepted. */
+        CHECK(direct320_fixture(m)==JW_OK && jw_machine_advance(m,64,&input,&r)==JW_OK && !r.video.valid);
+        set64(m->ram+0x1100,((uint64_t)last_source<<40)|(header&UINT64_C(0x7ffffffffff)));
+        put16(m->ram+last_source,0x003f);
+        put16(m->ram+JW_ARENA_BYTES-2,0x07c0);
+        CHECK(jw_machine_advance(m,1,&input,&r)==JW_OK && r.video.valid);
+        CHECK(r.video.pixels[0]==0x00fc00 && r.video.pixels[76799]==0x0000f8);
+        CHECK((get64(m->ram+0x1100)>>43)*8==JW_ARENA_BYTES);
+    }
     jw_machine_destroy(m);
+
+    if(faults) {
+        /* The 160x120 profile refuses the 320x240 shape. */
+        jw_config smaller={JW_API_VERSION,JW_PROFILE_DEVELOPMENT_DIRECT_LOAD};
+        CHECK(jw_machine_create(&smaller,&m)==JW_OK && useful_fixture(m,1)==JW_OK);
+        CHECK(jw_machine_advance(m,64,&input,&r)==JW_OK && !r.video.valid);
+        set64(m->ram+0x1100,(UINT64_C(0x00600002221e0000)&~(UINT64_C(1023)<<14))|(UINT64_C(240)<<14));
+        set64(m->ram+0x1108,UINT64_C(0x000000050140c000));
+        CHECK(jw_machine_advance(m,1,&input,&r)==JW_GUEST_FAULT && !r.video.valid &&
+              m->state.fault==JW_FAULT_DEVICE);
+        jw_machine_destroy(m);
+    }
     return 0;
 }
 
@@ -389,7 +454,7 @@ int main(int argc,char **argv)
         CHECK(!memcmp(r.video.pixels,wrong_pixels,sizeof(wrong_pixels)));
     }
     result=argc==2 && !strcmp(argv[1],"boundaries") ?
-        (boundaries(m) || adversarial(m) || useful_video(1) || direct_video(1)) :
+        (boundaries(m) || adversarial(m) || useful_video(1) || direct_video(1) || direct320_video(1)) :
         (fields(m) || useful_video(0) || direct_video(0) || direct320_video(0));
     jw_machine_destroy(m);return result;
 }
