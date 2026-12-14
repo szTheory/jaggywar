@@ -288,6 +288,26 @@ static int useful_video(int faults)
     jw_machine_destroy(m);free(pixels);return 0;
 }
 
+/* The 153600-byte source exceeds the payload limit, so the envelope holds
+ * only the descriptor and code and the source is written to RAM after load. */
+static jw_status direct320_fixture(jw_machine *m)
+{
+    uint8_t image[32+0x300]={0};code c={{0},32,0};unsigned x,y;jw_status status;
+    memcpy(image,"JGD1",4);put16(image+4,1);put16(image+6,32);
+    put32(image+8,JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_320X240);
+    put32(image+12,0x1000);put32(image+16,0x1200);put32(image+20,0x200000);put32(image+24,0x300);
+    set64(image+32+0x100,UINT64_C(0x02000002223c0000));
+    set64(image+32+0x108,UINT64_C(0x000000050140c000));
+    set64(image+32+0x110,4);
+    ml(&c,0x11000000,0xf00020);mw(&c,7,0xf00028);word(&c,0x4e72);word(&c,0x2700);
+    memcpy(image+32+0x200,c.image+32,c.n-32);
+    status=jw_machine_load(m,image,sizeof(image));
+    if(status!=JW_OK)return status;
+    for(y=0;y<240;++y)for(x=0;x<320;++x)
+        put16(m->ram+0x20000+2*(y*320+x),direct_colors[(x+3*y)%7]);
+    return JW_OK;
+}
+
 static int direct_video(int faults)
 {
     static const uint32_t colors[]={0,0xf80000,0x00fc00,0x0000f8,0xf8fcf8,0x808040,0x000400};
@@ -340,6 +360,25 @@ static int direct_video(int faults)
     return 0;
 }
 
+static int direct320_video(int faults)
+{
+    static const uint32_t colors[]={0,0xf80000,0x00fc00,0x0000f8,0xf8fcf8,0x808040,0x000400};
+    jw_config c={JW_API_VERSION,JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_320X240};jw_machine *m=NULL;
+    jw_input input={{0,0}};jw_advance_result r;
+    unsigned x,y;
+    CHECK(jw_machine_create(&c,&m)==JW_OK && direct320_fixture(m)==JW_OK);
+    CHECK(jw_machine_advance(m,65,&input,&r)==JW_OK &&
+          r.actual_steps==65 && r.stop_reason==JW_STOP_OUTPUT);
+    CHECK(r.video.valid && r.video.width==320 && r.video.height==240 &&
+          r.video.stride_pixels==320 && !r.video.interlaced &&
+          r.video.field_index==0 && r.video.format==JW_PIXELS_XRGB8888);
+    for(y=0;y<240;++y)for(x=0;x<320;++x)CHECK(r.video.pixels[y*320+x]==colors[(x+3*y)%7]);
+    CHECK(get64(m->ram+0x1100)==UINT64_C(0x0458000222000000));
+    (void)faults;
+    jw_machine_destroy(m);
+    return 0;
+}
+
 int main(int argc,char **argv)
 {
     jw_config c={JW_API_VERSION,1};jw_machine *m=NULL;int result;
@@ -351,6 +390,6 @@ int main(int argc,char **argv)
     }
     result=argc==2 && !strcmp(argv[1],"boundaries") ?
         (boundaries(m) || adversarial(m) || useful_video(1) || direct_video(1)) :
-        (fields(m) || useful_video(0) || direct_video(0));
+        (fields(m) || useful_video(0) || direct_video(0) || direct320_video(0));
     jw_machine_destroy(m);return result;
 }

@@ -2,10 +2,24 @@
 #define JW_MACHINE_INTERNAL_H
 #include "jaggywar/jaggywar.h"
 
+/* Pixel storage for the largest profile field (320x240). */
+#define JW_MAX_FIELD_PIXELS UINT32_C(76800)
+
+typedef struct jw_profile_desc {
+    uint32_t id;
+    const char *name;
+    uint32_t width, height;
+    int development;        /* Extended CPU forms and output yield. */
+    uint64_t rgb16_attrs;   /* Object attribute phrase, zero if not offered. */
+    uint64_t indexed_attrs; /* Object attribute phrase, zero if not offered. */
+} jw_profile_desc;
+/* NULL for an unsupported profile ID. Static library storage. */
+const jw_profile_desc *jw_profile_lookup(uint32_t id);
+
 typedef struct jw_devices {
     uint32_t joystick;
     uint16_t palette[256];
-    uint32_t pixels[19200];
+    uint32_t pixels[JW_MAX_FIELD_PIXELS];
     uint32_t tx[2], shifter[2], unconsumed[2], audio_restart;
     int16_t samples[2*JW_MAX_AUDIO_FRAMES];
     uint32_t periods[JW_MAX_AUDIO_FRAMES];

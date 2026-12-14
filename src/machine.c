@@ -10,15 +10,30 @@ _Static_assert(sizeof(uint32_t) == 4 && sizeof(uint64_t) == 8, "integer widths")
 extern void *jw_test_allocate(size_t size);
 #endif
 
+static const jw_profile_desc profiles[] = {
+    {JW_PROFILE_DIAGNOSTIC_NTSC, "jaggywar-diagnostic-ntsc", 16, 2, 0, 0, 0},
+    {JW_PROFILE_DEVELOPMENT_DIRECT_LOAD, "jaggywar-development-direct-load", 160, 120, 1,
+     UINT64_C(0x0000000280a0c000), UINT64_C(0x000100014050b000)},
+    {JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_320X240, "jaggywar-development-direct-load-320x240", 320, 240, 1,
+     UINT64_C(0x000000050140c000), 0}
+};
+const jw_profile_desc *jw_profile_lookup(uint32_t id)
+{
+    size_t i;
+    for (i = 0; i < sizeof(profiles)/sizeof(profiles[0]); ++i)
+        if (profiles[i].id == id) return &profiles[i];
+    return NULL;
+}
+
 jw_status jw_profile_query(uint32_t id, jw_profile *out)
 {
+    const jw_profile_desc *desc;
     if (!out) return JW_INVALID_ARGUMENT;
     memset(out, 0, sizeof(*out));
-    if (id != JW_PROFILE_DIAGNOSTIC_NTSC && id != JW_PROFILE_DEVELOPMENT_DIRECT_LOAD)
-        return JW_UNSUPPORTED_PROFILE;
+    desc = jw_profile_lookup(id);
+    if (!desc) return JW_UNSUPPORTED_PROFILE;
     out->profile_id = id;
-    out->name = id == JW_PROFILE_DIAGNOSTIC_NTSC
-        ? "jaggywar-diagnostic-ntsc" : "jaggywar-development-direct-load";
+    out->name = desc->name;
     out->arena_bytes = JW_ARENA_BYTES;
     out->max_payload_bytes = JW_MAX_PAYLOAD_BYTES;
     out->max_content_bytes = JW_MAX_CONTENT_BYTES;
@@ -31,8 +46,8 @@ jw_status jw_profile_query(uint32_t id, jw_profile *out)
     out->audio_available = 1;
     out->logical_input_ports = 2;
     out->logical_input_mask = JW_PAD_MASK;
-    out->max_video_width = id == JW_PROFILE_DEVELOPMENT_DIRECT_LOAD ? 160 : 16;
-    out->max_video_height = id == JW_PROFILE_DEVELOPMENT_DIRECT_LOAD ? 120 : 2;
+    out->max_video_width = desc->width;
+    out->max_video_height = desc->height;
     return JW_OK;
 }
 jw_status jw_machine_create(const jw_config *config, jw_machine **out)
@@ -41,9 +56,7 @@ jw_status jw_machine_create(const jw_config *config, jw_machine **out)
     *out = NULL;
     if (!config) return JW_INVALID_ARGUMENT;
     if (config->api_version != JW_API_VERSION) return JW_UNSUPPORTED;
-    if (config->profile_id != JW_PROFILE_DIAGNOSTIC_NTSC &&
-        config->profile_id != JW_PROFILE_DEVELOPMENT_DIRECT_LOAD)
-        return JW_UNSUPPORTED_PROFILE;
+    if (!jw_profile_lookup(config->profile_id)) return JW_UNSUPPORTED_PROFILE;
 #ifdef JW_TESTING
     *out = jw_test_allocate(sizeof(jw_machine));
 #else
@@ -213,7 +226,7 @@ static void arithmetic_flags(jw_state *s, uint32_t a, uint32_t b, uint32_t resul
         (result & sign ? 8u : 0u) | (overflow ? 2u : 0u) | carry;
     if (!subtract) s->sr = (s->sr & ~UINT32_C(16)) | (carry ? 16u : 0u);
 }
-/* Exact profile-2 additions. Return 0 for unsupported shapes, -1 for an
+/* Exact development-profile additions. Return 0 for unsupported shapes, -1 for an
  * address fault, 1 for a validated candidate plus at most one staged write.
  * No instruction, including postincrement, mutates the machine here. */
 static int development_step(const jw_machine *m, jw_state *s, uint32_t op,
@@ -318,12 +331,13 @@ static int cpu_step(jw_machine *machine, const jw_input *input, int *timer_resta
     uint32_t pc = next.pc, op = 0, address = pc, width = 0, value = 0;
     jw_fault fault = JW_FAULT_ADDRESS;
     int valid_opcode = 0, development = 0;
+    const jw_profile_desc *profile = jw_profile_lookup(machine->profile_id);
     next.pads[0] = input->pads[0]; next.pads[1] = input->pads[1];
     if ((next.sr & 0x2000) == 0 || (next.sr & ~UINT32_C(0x271f))) { fault = JW_FAULT_STATUS; goto fail; }
     if (!ram_extent(pc, 2)) goto fail;
     op = be16(machine->ram+pc); valid_opcode = 1;
     next.pc = pc+2;
-    if (machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD) {
+    if (profile && profile->development) {
         development=development_step(machine,&next,op,&address,&width,&value);
         if (development<0) goto fail;
     }
@@ -481,8 +495,8 @@ jw_status jw_machine_advance(jw_machine *machine, uint32_t steps, const jw_input
                 if (!jw_devices_tick(machine,out)) {out->status=JW_GUEST_FAULT;out->stop_reason=JW_STOP_GUEST_FAULT;break;}
                 /* Complete PIT, video and serial, including authoritative faults,
                  * before yielding. A yield itself consumes no machine work. */
-                if (machine->profile_id == JW_PROFILE_DEVELOPMENT_DIRECT_LOAD &&
-                    (out->video.valid || out->audio.frames)) {
+                if ((out->video.valid || out->audio.frames) &&
+                    jw_profile_lookup(machine->profile_id)->development) {
                     out->stop_reason = JW_STOP_OUTPUT;
                     break;
                 }
