@@ -39,19 +39,56 @@ static int field(const jw_video *v,int wrong)
     return 0;
 }
 
+/* Advances in requests of at most chunk steps to the output stop, then checks
+ * the accumulated step, the whole field and the consumed descriptor header. */
+static int run_to_field(jw_machine *m,uint32_t chunk,int wrong)
+{
+    /* HEIGHT 0 and DATA advanced by 153600 bytes to 0x45800. */
+    static const uint8_t consumed[8]={0x04,0x58,0x00,0x02,0x22,0x00,0x00,0x00};
+    jw_advance_result r;jw_input input={{0,0}};uint32_t steps=0;uint8_t header[8];size_t copied=0;
+    do{
+        uint32_t left=JW_MAX_WORK_STEPS-steps;
+        CHECK(left && jw_machine_advance(m,left<chunk ? left : chunk,&input,&r)==JW_OK && r.actual_steps);
+        steps+=r.actual_steps;
+        CHECK(r.stop_reason==JW_STOP_OUTPUT || (r.stop_reason==JW_STOP_BUDGET && !r.video.valid));
+    }while(r.stop_reason!=JW_STOP_OUTPUT);
+    CHECK(steps==FIELD_STEP);
+    if(field(&r.video,wrong))return 1;
+    CHECK(jw_machine_read_ram(m,0x1100,header,sizeof(header),&copied)==JW_OK && copied==sizeof(header));
+    CHECK(!memcmp(header,consumed,sizeof(header)));
+    return 0;
+}
+
+static int refused(uint32_t profile,const uint8_t *image,size_t size)
+{
+    jw_config config={JW_API_VERSION,profile};jw_machine *m=NULL;
+    CHECK(jw_machine_create(&config,&m)==JW_OK);
+    CHECK(jw_machine_load(m,image,size)==JW_UNSUPPORTED_PROFILE);
+    jw_machine_destroy(m);return 0;
+}
+
 static int check(const char *path,int wrong)
 {
-    FILE *f=fopen(path,"rb");static uint8_t image[JW_MAX_CONTENT_BYTES+1];size_t size;
+    static const uint32_t chunks[]={1,17,257};
+    FILE *f=fopen(path,"rb");static uint8_t image[JW_MAX_CONTENT_BYTES+1];size_t size;unsigned i;
     jw_config config={JW_API_VERSION,JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_320X240};
     jw_machine *m=NULL;jw_advance_result r;jw_input input={{0,0}};jw_state s;
     CHECK(f);size=fread(image,1,sizeof(image),f);CHECK(!ferror(f) && !fclose(f) && size==644);
     CHECK(jw_machine_create(&config,&m)==JW_OK && jw_machine_load(m,image,size)==JW_OK);
-    CHECK(jw_machine_advance(m,JW_MAX_WORK_STEPS,&input,&r)==JW_OK && r.stop_reason==JW_STOP_OUTPUT);
-    CHECK(r.actual_steps==FIELD_STEP);
-    if(field(&r.video,wrong)){jw_machine_destroy(m);return 1;}
+    if(run_to_field(m,JW_MAX_WORK_STEPS,wrong)){jw_machine_destroy(m);return 1;}
     CHECK(jw_machine_advance(m,JW_MAX_WORK_STEPS,&input,&r)==JW_OK && r.stop_reason==JW_STOP_WAITING && !r.video.valid);
     CHECK(jw_machine_inspect(m,&s)==JW_OK && !s.fault && !s.video_mode && s.video_fields==1);
-    jw_machine_destroy(m);return 0;
+    CHECK(jw_machine_reset(m)==JW_OK && !run_to_field(m,JW_MAX_WORK_STEPS,0));
+    jw_machine_destroy(m);
+    for(i=0;i<sizeof(chunks)/sizeof(chunks[0]);++i){
+        m=NULL;
+        CHECK(jw_machine_create(&config,&m)==JW_OK && jw_machine_load(m,image,size)==JW_OK);
+        CHECK(!run_to_field(m,chunks[i],0));
+        jw_machine_destroy(m);
+    }
+    CHECK(!refused(JW_PROFILE_DIAGNOSTIC_NTSC,image,size));
+    CHECK(!refused(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD,image,size));
+    return 0;
 }
 
 int main(int argc,char **argv)
