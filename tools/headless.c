@@ -86,8 +86,8 @@ static int raw_shape(const jw_advance_result *result,const jw_profile *profile)
 {
     const jw_video *v=&result->video;const jw_audio *a=&result->audio;
     size_t pixels;
-    if(!profile->max_video_width || profile->max_video_width>19200 || !profile->max_video_height ||
-       profile->max_video_height>19200/profile->max_video_width)return 0;
+    if(!profile->max_video_width || profile->max_video_width>76800 || !profile->max_video_height ||
+       profile->max_video_height>76800/profile->max_video_width)return 0;
     pixels=(size_t)profile->max_video_width*profile->max_video_height;
     if(v->valid && (!v->pixels || !v->width || !v->height || v->width>profile->max_video_width || v->height>profile->max_video_height ||
        v->stride_pixels<v->width || v->stride_pixels>profile->max_video_width ||
@@ -190,11 +190,12 @@ int main(int argc, char **argv)
         puts("Jaggywar experimental machine profiles\n"
              "  profile 1: jaggywar-diagnostic-ntsc (maximum video: 16x2)\n"
              "  profile 2: jaggywar-development-direct-load (maximum video: 160x120)\n"
-             "usage: jaggywar-headless profile --profile {1|2}\n"
-             "       jaggywar-headless admit --profile {1|2} --content PATH\n"
+             "  profile 3: jaggywar-development-direct-load-320x240 (maximum video: 320x240)\n"
+             "usage: jaggywar-headless profile --profile {1|2|3}\n"
+             "       jaggywar-headless admit --profile {1|2|3} --content PATH\n"
              "       jaggywar-headless probe --profile 1 --content PATH --steps N\n"
-             "       jaggywar-headless run --profile {1|2} --content PATH --steps N --pad0 MASK --pad1 MASK [--observe ADDRESS:COUNT [--expect HEXBYTES]]\n"
-             "       jaggywar-headless capture --profile {1|2} --content PATH --steps N --pad0 MASK --pad1 MASK");
+             "       jaggywar-headless run --profile {1|2|3} --content PATH --steps N --pad0 MASK --pad1 MASK [--observe ADDRESS:COUNT [--expect HEXBYTES]]\n"
+             "       jaggywar-headless capture --profile {1|2|3} --content PATH --steps N --pad0 MASK --pad1 MASK");
         return 0;
     }
     if (((argc == 6 && !strcmp(argv[1], "admit")) ||

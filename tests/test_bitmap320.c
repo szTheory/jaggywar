@@ -2,6 +2,7 @@
  * guest source listing and RGB16 component arithmetic, not from the renderer. */
 #include "jaggywar/jaggywar.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define CHECK(x) do {if(!(x)){fprintf(stderr,"%s:%d: %s\n",__FILE__,__LINE__,#x);return 1;}}while(0)
@@ -91,8 +92,32 @@ static int check(const char *path,int wrong)
     return 0;
 }
 
+/* Compares every pixel of a jaggywar-headless capture report with the oracle. */
+static int headless_pixels(const char *path)
+{
+    static const char key[]="\"pixels\":[";
+    static char text[1048576+1];
+    FILE *f=fopen(path,"rb");size_t size;char *cursor,*end;uint32_t x,y;
+    CHECK(f);size=fread(text,1,sizeof(text),f);CHECK(!ferror(f) && !fclose(f) && size<sizeof(text));
+    text[size]=0;
+    cursor=strstr(text,key);
+    if(!cursor){fputs("JW_GUEST_SEMANTIC_MISMATCH: headless pixel array missing\n",stderr);return 1;}
+    cursor+=sizeof(key)-1;
+    for(y=0;y<HEIGHT;++y)for(x=0;x<WIDTH;++x){
+        unsigned long value=strtoul(cursor,&end,10);
+        char after=(x==WIDTH-1 && y==HEIGHT-1) ? ']' : ',';
+        if(end==cursor || value!=expected_pixel(x,y) || *end!=after){
+            fprintf(stderr,"JW_GUEST_SEMANTIC_MISMATCH: headless pixel differs at (%u,%u)\n",(unsigned)x,(unsigned)y);
+            return 1;
+        }
+        cursor=end+1;
+    }
+    return 0;
+}
+
 int main(int argc,char **argv)
 {
+    if(argc==4 && !strcmp(argv[2],"--headless"))return headless_pixels(argv[3]);
     CHECK(argc==3 && (!strcmp(argv[2],"--check") || !strcmp(argv[2],"--expect-wrong")));
     return check(argv[1],!strcmp(argv[2],"--expect-wrong"));
 }

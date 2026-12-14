@@ -109,6 +109,7 @@ execute_process(COMMAND "${JW_CLI}" --help RESULT_VARIABLE result OUTPUT_VARIABL
 if(NOT result STREQUAL "0" OR NOT output MATCHES "usage:" OR
    NOT output MATCHES "profile 1: jaggywar-diagnostic-ntsc" OR
    NOT output MATCHES "profile 2: jaggywar-development-direct-load" OR
+   NOT output MATCHES "profile 3: jaggywar-development-direct-load-320x240 \\(maximum video: 320x240\\)" OR
    NOT output MATCHES "maximum video: 16x2")
   message(FATAL_ERROR "Missing usable help")
 endif()
