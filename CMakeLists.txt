@@ -18,7 +18,7 @@ set(JW_GAMEPLAY_INSTALLED_AVAILABLE OFF)
 set(JW_GAMEPLAY_ARTIFACT_AVAILABLE OFF)
 set(JW_FILE_ROUTE_TESTS jw_cli_admit jw_cli_probe jw_headless_progress jw_headless_failures jw_progress_evidence_controls jw_av_capture jw_av_evidence_controls jw_installed_consumer jw_installed_package_controls jw_installed_evidence_controls jw_installed_baseline jw_local_artifact jw_installed_development_guest jw_development_guest_controls)
 set(JW_REQUIRED_TESTS jw_profile_lifecycle jw_cli_profile jw_loader jw_fixture jw_api_failures jw_cli_matrix jw_verification_controls jw_cpu_progress jw_cpu_vectors jw_fixture_rebuild jw_tom_progress jw_tom_boundaries jw_loaded_replay jw_input_matrix jw_video_fields jw_video_boundaries jw_video_expectation_controls jw_audio_transport jw_av_fixture_rebuild jw_cli_unavailable_host jw_prepared_ci jw_development_guest_rebuild jw_development_guest jw_development_guest_boundaries)
-list(APPEND JW_FILE_ROUTE_TESTS jw_gameplay_controls jw_gameplay_paths jw_diagnostic_binding)
+list(APPEND JW_FILE_ROUTE_TESTS jw_gameplay_controls jw_gameplay_paths jw_diagnostic_binding jw_bitmap320_capture)
 if(WIN32)
   set(JW_HOST_FILE_ROUTE_AVAILABLE OFF)
   set(JW_VERIFICATION_SCOPE native-with-host-admission-unavailable)
@@ -29,7 +29,7 @@ else()
   set(JW_UNAVAILABLE_FILE_ROUTE_TESTS)
   list(APPEND JW_REQUIRED_TESTS ${JW_FILE_ROUTE_TESTS})
 endif()
-list(APPEND JW_REQUIRED_TESTS jw_timed_guest_rebuild jw_timed_guest jw_catch_guest_rebuild jw_catch_game jw_catch_limits jw_colorcard_guest_rebuild jw_colorcard_guest jw_game_replay)
+list(APPEND JW_REQUIRED_TESTS jw_timed_guest_rebuild jw_timed_guest jw_catch_guest_rebuild jw_catch_game jw_catch_limits jw_colorcard_guest_rebuild jw_colorcard_guest jw_game_replay jw_bitmap320_guest_rebuild jw_bitmap320_guest jw_wrap_guest_controls)
 
 function(jw_c_target target)
   set_target_properties(${target} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
@@ -264,6 +264,32 @@ if(BUILD_TESTING)
   set_tests_properties(jw_colorcard_guest_rebuild PROPERTIES TIMEOUT 60 FIXTURES_SETUP jw_colorcard_image)
   add_test(NAME jw_colorcard_guest COMMAND jw-test-colorcard "${CMAKE_BINARY_DIR}/colorcard.jgd" --check "${CMAKE_BINARY_DIR}/colorcard-guest-manifest.txt")
   set_tests_properties(jw_colorcard_guest PROPERTIES TIMEOUT 60 FIXTURES_REQUIRED jw_colorcard_image)
+  add_executable(jw-test-bitmap320 tests/test_bitmap320.c)
+  target_link_libraries(jw-test-bitmap320 PRIVATE jaggywar)
+  jw_c_target(jw-test-bitmap320)
+  add_test(NAME jw_bitmap320_guest_rebuild COMMAND "${CMAKE_COMMAND}"
+    "-DJW_SOURCE_DIR=${CMAKE_SOURCE_DIR}" "-DJW_BINARY_DIR=${CMAKE_BINARY_DIR}"
+    "-DJW_DEVELOPMENT_REBUILD=${JW_REBUILD_DEVELOPMENT_GUEST}" "-DJW_GUEST_TOOLS_DIR=${JW_GUEST_TOOLS_DIR}"
+    "-DJW_CANONICAL_RUN_ID=${JW_VERIFICATION_RUN_ID}"
+    "-DJW_GUEST_SPEC=${CMAKE_SOURCE_DIR}/fixtures/development/bitmap320.cmake"
+    "-DJW_GUEST_CHECKER=$<TARGET_FILE:jw-test-bitmap320>" "-DJW_WRAP_GUEST=$<TARGET_FILE:jaggywar-wrap-guest>"
+    -P "${CMAKE_SOURCE_DIR}/cmake/BuildDevelopmentGuest.cmake")
+  set_tests_properties(jw_bitmap320_guest_rebuild PROPERTIES TIMEOUT 60 FIXTURES_SETUP jw_bitmap320_image)
+  add_test(NAME jw_bitmap320_guest COMMAND jw-test-bitmap320 "${CMAKE_BINARY_DIR}/bitmap320.jgd" --check)
+  set_tests_properties(jw_bitmap320_guest PROPERTIES TIMEOUT 60 FIXTURES_REQUIRED jw_bitmap320_image)
+  if(JW_HOST_FILE_ROUTE_AVAILABLE)
+    add_test(NAME jw_bitmap320_capture COMMAND "${CMAKE_COMMAND}"
+      "-DJW_CLI=$<TARGET_FILE:jaggywar-headless>" "-DJW_IMAGE=${CMAKE_BINARY_DIR}/bitmap320.jgd"
+      "-DJW_CHECKER=$<TARGET_FILE:jw-test-bitmap320>"
+      "-DJW_TEST_DIR=${CMAKE_BINARY_DIR}/bitmap320-capture/${JW_VERIFICATION_RUN_ID}"
+      -P "${CMAKE_SOURCE_DIR}/tests/TestBitmap320Capture.cmake")
+    set_tests_properties(jw_bitmap320_capture PROPERTIES TIMEOUT 30 FIXTURES_REQUIRED jw_bitmap320_image)
+  endif()
+  add_test(NAME jw_wrap_guest_controls COMMAND "${CMAKE_COMMAND}"
+    "-DJW_WRAP_GUEST=$<TARGET_FILE:jaggywar-wrap-guest>" "-DJW_SOURCE_DIR=${CMAKE_SOURCE_DIR}"
+    "-DJW_TEST_DIR=${CMAKE_BINARY_DIR}/wrap-guest-controls/${JW_VERIFICATION_RUN_ID}"
+    -P "${CMAKE_SOURCE_DIR}/tests/TestWrapGuest.cmake")
+  set_tests_properties(jw_wrap_guest_controls PROPERTIES TIMEOUT 30)
   add_executable(jw-test-game tests/test_game.c)
   target_link_libraries(jw-test-game PRIVATE jaggywar)
   jw_c_target(jw-test-game)
@@ -818,9 +844,9 @@ file(WRITE "${dir}/diagnostic-manifest.txt" "encoder_source_sha256=${source}\nim
     "-DJW_GUARD=${CMAKE_SOURCE_DIR}/cmake/TestInventory.cmake" "-DJW_TEST_DIR=${CMAKE_BINARY_DIR}/verification-controls" "-DJW_BINARY=${CMAKE_BINARY_DIR}"
     "-DJW_CANONICAL_RUN_ID=${JW_VERIFICATION_RUN_ID}" "-DJW_DEVELOPMENT_REBUILD=${JW_REBUILD_DEVELOPMENT_GUEST}"
     -P "${CMAKE_SOURCE_DIR}/tests/TestVerification.cmake")
-  set_tests_properties(jw_verification_controls PROPERTIES TIMEOUT 60 FIXTURES_REQUIRED "jw_timed_image;jw_catch_image;jw_colorcard_image")
+  set_tests_properties(jw_verification_controls PROPERTIES TIMEOUT 60 FIXTURES_REQUIRED "jw_timed_image;jw_catch_image;jw_colorcard_image;jw_bitmap320_image")
   file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/GuestCheckers.cmake" CONTENT
-    "set(JW_GUEST_CHECKER_timed [==[$<TARGET_FILE:jw-test-timed>]==])\nset(JW_GUEST_CHECKER_catch [==[$<TARGET_FILE:jw-test-game>]==])\nset(JW_GUEST_CHECKER_colorcard [==[$<TARGET_FILE:jw-test-colorcard>]==])\n")
+    "set(JW_GUEST_CHECKER_timed [==[$<TARGET_FILE:jw-test-timed>]==])\nset(JW_GUEST_CHECKER_catch [==[$<TARGET_FILE:jw-test-game>]==])\nset(JW_GUEST_CHECKER_colorcard [==[$<TARGET_FILE:jw-test-colorcard>]==])\nset(JW_GUEST_CHECKER_bitmap320 [==[$<TARGET_FILE:jw-test-bitmap320>]==])\n")
 endif()
 
 file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/RequiredTests.cmake" CONTENT "set(JW_REQUIRED_TESTS ${JW_REQUIRED_TESTS})\n")

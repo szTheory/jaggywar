@@ -288,6 +288,26 @@ static int useful_video(int faults)
     jw_machine_destroy(m);free(pixels);return 0;
 }
 
+/* The 153600-byte source exceeds the payload limit, so the envelope holds
+ * only the descriptor and code and the source is written to RAM after load. */
+static jw_status direct320_fixture(jw_machine *m)
+{
+    uint8_t image[32+0x300]={0};code c={{0},32,0};unsigned x,y;jw_status status;
+    memcpy(image,"JGD1",4);put16(image+4,1);put16(image+6,32);
+    put32(image+8,JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_320X240);
+    put32(image+12,0x1000);put32(image+16,0x1200);put32(image+20,0x200000);put32(image+24,0x300);
+    set64(image+32+0x100,UINT64_C(0x02000002223c0000));
+    set64(image+32+0x108,UINT64_C(0x000000050140c000));
+    set64(image+32+0x110,4);
+    ml(&c,0x11000000,0xf00020);mw(&c,7,0xf00028);word(&c,0x4e72);word(&c,0x2700);
+    memcpy(image+32+0x200,c.image+32,c.n-32);
+    status=jw_machine_load(m,image,sizeof(image));
+    if(status!=JW_OK)return status;
+    for(y=0;y<240;++y)for(x=0;x<320;++x)
+        put16(m->ram+0x20000+2*(y*320+x),direct_colors[(x+3*y)%7]);
+    return JW_OK;
+}
+
 static int direct_video(int faults)
 {
     static const uint32_t colors[]={0,0xf80000,0x00fc00,0x0000f8,0xf8fcf8,0x808040,0x000400};
@@ -340,6 +360,105 @@ static int direct_video(int faults)
     return 0;
 }
 
+static int direct320_video(int faults)
+{
+    static const uint32_t colors[]={0,0xf80000,0x00fc00,0x0000f8,0xf8fcf8,0x808040,0x000400};
+    jw_config c={JW_API_VERSION,JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_320X240};jw_machine *m=NULL;
+    jw_input input={{0,0}};jw_advance_result r;
+    unsigned x,y;
+    CHECK(jw_machine_create(&c,&m)==JW_OK && direct320_fixture(m)==JW_OK);
+    CHECK(jw_machine_advance(m,65,&input,&r)==JW_OK &&
+          r.actual_steps==65 && r.stop_reason==JW_STOP_OUTPUT);
+    CHECK(r.video.valid && r.video.width==320 && r.video.height==240 &&
+          r.video.stride_pixels==320 && !r.video.interlaced &&
+          r.video.field_index==0 && r.video.format==JW_PIXELS_XRGB8888);
+    for(y=0;y<240;++y)for(x=0;x<320;++x)CHECK(r.video.pixels[y*320+x]==colors[(x+3*y)%7]);
+    CHECK(get64(m->ram+0x1100)==UINT64_C(0x0458000222000000));
+
+    if(faults) {
+        const uint64_t header=UINT64_C(0x02000002223c0000);
+        const uint64_t attrs=UINT64_C(0x000000050140c000);
+        const uint64_t height_bits=UINT64_C(1023)<<14;
+        const uint32_t last_source=0x1da800;
+        /* Indices 0..170 flip one header, attribute or stop bit. */
+        enum { flips=43+64+64, attempts=flips+10 };
+        const size_t field_bytes=76800*sizeof(uint32_t);
+        uint32_t *untouched=malloc(field_bytes);uint8_t list[32],tail[16];
+        unsigned v;
+        CHECK(untouched);
+        /* No XRGB8888 output has a nonzero top byte, so any write shows. */
+        memset(untouched,0xa5,field_bytes);
+        for(v=0;v<attempts;++v) {
+            uint64_t h=header,a=attrs,stop=4;
+            uint32_t olp=0x1100;
+            if(v<43)h^=UINT64_C(1)<<v;
+            else if(v<107)a^=UINT64_C(1)<<(v-43);
+            else if(v<flips)stop^=UINT64_C(1)<<(v-107);
+            else switch(v-flips) {
+            case 0: a=0;break;
+            case 1: a=UINT64_C(0x000100014050b000);break; /* 160x120 indexed */
+            case 2: a=UINT64_C(0x0000000280a0c000);break; /* 160x120 RGB16 */
+            case 3: a=UINT64_C(0x00000005013cc000);break; /* Short row stride */
+            case 4: a|=UINT64_C(1)<<47;break;             /* Transparency */
+            case 5: h=(h&~height_bits)|(UINT64_C(120)<<14);break;
+            case 6: h=(h&~height_bits)|(UINT64_C(241)<<14);break;
+            case 7: olp=0x1108;break;
+            case 8: olp=0x1ffff0;break;
+            default: h=((uint64_t)(last_source+8)<<40)|(header&UINT64_C(0x7ffffffffff));break;
+            }
+            m->state.fault=JW_FAULT_NONE;m->state.video_phase=63;m->state.video_olp=olp;
+            set64(m->ram+0x1100,h);set64(m->ram+0x1108,a);set64(m->ram+0x1110,stop);
+            if(olp!=0x1100) {
+                /* An otherwise valid list at the illegal address, so only
+                 * the alignment and list extent checks can refuse it. The
+                 * last phrase of the top case lies past RAM, in payload. */
+                set64(m->ram+olp,(header&~(UINT64_C(0x7ffff)<<24))|((uint64_t)((olp+16)/8)<<24));
+                set64(m->ram+olp+8,attrs);
+                set64(olp+16<JW_ARENA_BYTES ? m->ram+olp+16 : m->payload,4);
+            }
+            memcpy(list,m->ram+0x1100,sizeof(list));
+            memcpy(tail,m->ram+JW_ARENA_BYTES-sizeof(tail),sizeof(tail));
+            memset(m->devices.pixels,0xa5,field_bytes);
+            CHECK(jw_machine_advance(m,1,&input,&r)==JW_GUEST_FAULT && r.actual_steps==1 &&
+                  !r.video.valid && m->state.fault==JW_FAULT_DEVICE && m->state.video_fields==1);
+            if(olp!=0x1100) CHECK(m->state.fault_address==olp);
+            CHECK(!memcmp(untouched,m->devices.pixels,field_bytes));
+            CHECK(!memcmp(list,m->ram+0x1100,sizeof(list)) &&
+                  !memcmp(tail,m->ram+JW_ARENA_BYTES-sizeof(tail),sizeof(tail)));
+        }
+        free(untouched);
+
+        /* The last full 153600-byte source extent is accepted. */
+        CHECK(direct320_fixture(m)==JW_OK && jw_machine_advance(m,64,&input,&r)==JW_OK && !r.video.valid);
+        set64(m->ram+0x1100,((uint64_t)last_source<<40)|(header&UINT64_C(0x7ffffffffff)));
+        put16(m->ram+last_source,0x003f);
+        put16(m->ram+JW_ARENA_BYTES-2,0x07c0);
+        CHECK(jw_machine_advance(m,1,&input,&r)==JW_OK && r.video.valid);
+        CHECK(r.video.pixels[0]==0x00fc00 && r.video.pixels[76799]==0x0000f8);
+        CHECK((get64(m->ram+0x1100)>>43)*8==JW_ARENA_BYTES);
+    }
+    jw_machine_destroy(m);
+
+    if(faults) {
+        /* The 160x120 profile refuses the 320x240 shape. */
+        jw_config smaller={JW_API_VERSION,JW_PROFILE_DEVELOPMENT_DIRECT_LOAD};
+        CHECK(jw_machine_create(&smaller,&m)==JW_OK && useful_fixture(m,1)==JW_OK);
+        CHECK(jw_machine_advance(m,64,&input,&r)==JW_OK && !r.video.valid);
+        set64(m->ram+0x1100,(UINT64_C(0x00600002221e0000)&~(UINT64_C(1023)<<14))|(UINT64_C(240)<<14));
+        set64(m->ram+0x1108,UINT64_C(0x000000050140c000));
+        CHECK(jw_machine_advance(m,1,&input,&r)==JW_GUEST_FAULT && !r.video.valid &&
+              m->state.fault==JW_FAULT_DEVICE);
+        /* With its own HEIGHT the header passes, so the 320x240 attribute
+         * phrase alone is refused, at the attribute address. */
+        CHECK(useful_fixture(m,1)==JW_OK && jw_machine_advance(m,64,&input,&r)==JW_OK && !r.video.valid);
+        set64(m->ram+0x1108,UINT64_C(0x000000050140c000));
+        CHECK(jw_machine_advance(m,1,&input,&r)==JW_GUEST_FAULT && !r.video.valid &&
+              m->state.fault==JW_FAULT_DEVICE && m->state.fault_address==0x1108);
+        jw_machine_destroy(m);
+    }
+    return 0;
+}
+
 int main(int argc,char **argv)
 {
     jw_config c={JW_API_VERSION,1};jw_machine *m=NULL;int result;
@@ -350,7 +469,7 @@ int main(int argc,char **argv)
         CHECK(!memcmp(r.video.pixels,wrong_pixels,sizeof(wrong_pixels)));
     }
     result=argc==2 && !strcmp(argv[1],"boundaries") ?
-        (boundaries(m) || adversarial(m) || useful_video(1) || direct_video(1)) :
-        (fields(m) || useful_video(0) || direct_video(0));
+        (boundaries(m) || adversarial(m) || useful_video(1) || direct_video(1) || direct320_video(1)) :
+        (fields(m) || useful_video(0) || direct_video(0) || direct320_video(0));
     jw_machine_destroy(m);return result;
 }

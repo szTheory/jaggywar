@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
 
+# Native host plus sanitizers writes about 69 KB.
+set(JW_RUN_RECEIPT_MAX_BYTES 131072)
+
 function(jw_json_string out text)
   string(REPLACE "\\" "\\\\" value "${text}")
   string(REPLACE "\"" "\\\"" value "${value}")
@@ -146,15 +149,21 @@ function(jw_check_required_stages receipt)
   endforeach()
 endfunction()
 
-function(jw_check_run file expected_id)
+# Size is checked first: a truncated read would report a missing field.
+function(jw_read_run_receipt file output)
   if(NOT EXISTS "${file}" OR IS_DIRECTORY "${file}" OR IS_SYMLINK "${file}")
     message(FATAL_ERROR "verification receipt: regular receipt required")
   endif()
   file(SIZE "${file}" size)
-  if(size LESS 1 OR size GREATER 65536)
-    message(FATAL_ERROR "verification receipt: size")
+  if(size LESS 1 OR size GREATER JW_RUN_RECEIPT_MAX_BYTES)
+    message(FATAL_ERROR "verification receipt: size ${size} bytes is outside 1..${JW_RUN_RECEIPT_MAX_BYTES}")
   endif()
-  file(READ "${file}" receipt LIMIT 65537)
+  file(READ "${file}" receipt)
+  set(${output} "${receipt}" PARENT_SCOPE)
+endfunction()
+
+function(jw_check_run file expected_id)
+  jw_read_run_receipt("${file}" receipt)
   foreach(pair schema:NUMBER qualified:BOOLEAN status:STRING run_id:STRING stages:ARRAY)
     string(REPLACE ":" ";" parts "${pair}")
     list(GET parts 0 key)

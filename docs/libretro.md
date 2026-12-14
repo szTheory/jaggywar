@@ -31,6 +31,7 @@ CTest generates `build/libretro/catch.jgd` before running the ABI test.
 
 ## Transport and lifecycle
 
+The core creates profile 2 and does not offer the 320×240 profile.
 The core negotiates XRGB8888 and provides 160×120 video at 4:3. Each loaded
 run samples the first controller port and attempts 131,072 software ticks. It sends the
 latest complete field and a batch of 2,048 interleaved stereo frames at

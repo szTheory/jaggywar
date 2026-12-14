@@ -21,4 +21,28 @@ if(NOT JW_FAIL_STAGE)
   get_property(receipt GLOBAL PROPERTY JW_RUN_RECEIPT)
   string(JSON id GET "${receipt}" run_id)
   jw_check_run("${directory}/receipt.json" "${id}" discovery ctest)
+
+  # Trailing whitespace keeps the JSON valid, so only the size changes.
+  file(READ "${directory}/receipt.json" valid)
+  string(LENGTH "${valid}" valid_length)
+  math(EXPR padding "131072-${valid_length}")
+  string(REPEAT " " ${padding} spaces)
+  file(WRITE "${directory}/at-bound.json" "${valid}${spaces}")
+  # Not JSON: reading any field first would report a field, not the size.
+  string(REPEAT x 131073 oversized)
+  file(WRITE "${directory}/over-bound.json" "${oversized}")
+  foreach(probe at-bound over-bound)
+    execute_process(COMMAND "${CMAKE_COMMAND}" -DJW_CHECK_RUN_ONLY=ON "-DJW_RUN_FILE=${directory}/${probe}.json"
+      "-DJW_EXPECTED_RUN=${id}" -P "${CMAKE_CURRENT_LIST_DIR}/../cmake/VerificationRun.cmake"
+      RESULT_VARIABLE ${probe}_result ERROR_VARIABLE ${probe}_error TIMEOUT 3)
+  endforeach()
+  if(NOT at-bound_result STREQUAL "0")
+    message(FATAL_ERROR "Receipt at its size bound refused: ${at-bound_error}")
+  endif()
+  # CMake may wrap a long diagnostic across lines.
+  string(REGEX REPLACE "[ \t\r\n]+" " " over_error "${over-bound_error}")
+  if(NOT over-bound_result STREQUAL "1" OR
+     NOT over_error MATCHES "verification receipt: size 131073 bytes is outside 1..131072")
+    message(FATAL_ERROR "Oversized receipt not refused for its size: ${over-bound_result}: ${over-bound_error}")
+  endif()
 endif()

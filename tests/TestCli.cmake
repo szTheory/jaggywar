@@ -109,6 +109,7 @@ execute_process(COMMAND "${JW_CLI}" --help RESULT_VARIABLE result OUTPUT_VARIABL
 if(NOT result STREQUAL "0" OR NOT output MATCHES "usage:" OR
    NOT output MATCHES "profile 1: jaggywar-diagnostic-ntsc" OR
    NOT output MATCHES "profile 2: jaggywar-development-direct-load" OR
+   NOT output MATCHES "profile 3: jaggywar-development-direct-load-320x240 \\(maximum video: 320x240\\)" OR
    NOT output MATCHES "maximum video: 16x2")
   message(FATAL_ERROR "Missing usable help")
 endif()
@@ -131,8 +132,17 @@ if(NOT JW_PROGRESS AND NOT JW_FAILURES)
   field("${profile1_output}" name jaggywar-diagnostic-ntsc)
   field("${profile1_output}" max_video_width 16)
   field("${profile1_output}" max_video_height 2)
-  expect_json(4 unsupported_profile profile --profile 3)
-  expect_json(4 unsupported_profile admit --profile 3 --content "${valid}")
+  expect_json(4 unsupported_profile profile --profile 4)
+  expect_json(4 unsupported_profile admit --profile 4 --content "${valid}")
+  execute_process(COMMAND "${JW_CLI}" profile --profile 3
+    RESULT_VARIABLE profile3_result OUTPUT_VARIABLE profile3_output ERROR_VARIABLE profile3_errors TIMEOUT 5)
+  if(NOT profile3_result STREQUAL "0")
+    message(FATAL_ERROR "320x240 profile query failed: ${profile3_result}: ${profile3_output}${profile3_errors}")
+  endif()
+  field("${profile3_output}" profile_id 3)
+  field("${profile3_output}" name jaggywar-development-direct-load-320x240)
+  field("${profile3_output}" max_video_width 320)
+  field("${profile3_output}" max_video_height 240)
   execute_process(COMMAND "${JW_CLI}" profile --profile 2
     RESULT_VARIABLE profile2_result OUTPUT_VARIABLE profile2_output ERROR_VARIABLE profile2_errors TIMEOUT 5)
   if(NOT profile2_result STREQUAL "0")

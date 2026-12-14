@@ -96,20 +96,25 @@ static uint32_t rgb(uint16_t color)
 static int render_field(jw_machine *machine,jw_advance_result *out)
 {
     jw_state *s=&machine->state;
+    const jw_profile_desc *profile=jw_profile_lookup(machine->profile_id);
     uint32_t address=s->video_olp,data,height,x,y,i,staged[32]={0};
     uint64_t header,attrs,stop,new_header;
     if((address&15) || !extent(address,24))goto fail;
     header=phrase(machine->ram+address);attrs=phrase(machine->ram+address+8);stop=phrase(machine->ram+address+16);
     height=(uint32_t)((header>>14)&1023);data=(uint32_t)(header>>43)<<3;x=(uint32_t)(attrs&4095);
-    if(machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD) {
-        enum { field_width=160,field_height=120,field_pixels=field_width*field_height };
-        const int direct=attrs==UINT64_C(0x0000000280a0c000);
+    if(profile->development) {
+        const uint32_t field_pixels=profile->width*profile->height;
+        const int direct=attrs==profile->rgb16_attrs;
+        /* A zero table phrase means the shape is not offered, so a zero
+         * guest attribute phrase must not match it. */
+        const int indexed=profile->indexed_attrs && attrs==profile->indexed_attrs;
         const uint32_t source_bytes=direct ? 2*field_pixels : field_pixels;
-        if((header&UINT64_C(0x7ffffffffff))!=(((uint64_t)(address+16)/8)<<24|UINT64_C(120)<<14))goto fail;
+        if((header&UINT64_C(0x7ffffffffff))!=(((uint64_t)(address+16)/8)<<24|(uint64_t)profile->height<<14))goto fail;
         address+=8;
         /* Atari TRM rev. 8: contiguous depth 3 uses 20 phrases per row,
-         * depth 4 uses 40. The opaque RGB16 shape has no object flags set. */
-        if(!direct && attrs!=UINT64_C(0x000100014050b000))goto fail;
+         * depth 4 uses 40 at 160 pixels and 80 at 320. The opaque RGB16
+         * shape has no object flags set. */
+        if(!direct && !indexed)goto fail;
         address+=8;
         if(stop!=4)goto fail;
         address=data;
@@ -132,8 +137,8 @@ static int render_field(jw_machine *machine,jw_advance_result *out)
         new_header=(header&~((UINT64_C(0x1fffff)<<43)|(UINT64_C(0x3ff)<<14)))|((uint64_t)((data+source_bytes)>>3)<<43);
         put_phrase(machine->ram+s->video_olp,new_header);
         ++s->video_fields;s->video_phase=0;
-        out->video.pixels=machine->devices.pixels;out->video.width=field_width;out->video.height=field_height;
-        out->video.stride_pixels=field_width;out->video.valid=1;out->video.format=JW_PIXELS_XRGB8888;
+        out->video.pixels=machine->devices.pixels;out->video.width=profile->width;out->video.height=profile->height;
+        out->video.stride_pixels=profile->width;out->video.valid=1;out->video.format=JW_PIXELS_XRGB8888;
         out->video.field_index=s->video_fields-1;
         return 1;
     }

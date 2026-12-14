@@ -169,8 +169,8 @@ owner decision. External tool notices and obligations remain separate.
 `BuildDevelopmentGuest.cmake` accepts repository-owned `JW_GUEST_SPEC` and a
 built `JW_GUEST_CHECKER` executable. The checker receives `IMAGE --check` and
 `IMAGE --expect-wrong`; the latter must execute and reject a deliberately wrong
-expectation with a semantic marker. Metadata IDs are `timed`, `catch` or
-`colorcard`; source/hex names match the ID and use the existing `layout.ld`.
+expectation with a semantic marker. Metadata IDs are `timed`, `catch`,
+`colorcard` or `bitmap320`; source/hex names match the ID and use the existing `layout.ld`.
 Required keys cover source/layout/hex SHA256, raw/envelope lengths and SHA256,
 source/asset/image rights and independent oracle provenance. The recipe emits
 `ID.jgd` and `ID-guest-manifest.txt`, with fresh named build/log evidence, actual
@@ -178,6 +178,8 @@ tool identities, section/symbol disassembly and link maps. The minimal route
 retains its defaults and existing manifest keys. Spec files are trusted
 repository metadata, not admitted content. The wrapper accepts exact two-digit
 hex tokens and bounds payload and whitespace work before writing output.
+A spec may set `JW_GUEST_PROFILE` to `2` or `3`, which the recipe passes to the
+wrapper as `--profile`; a spec without it produces a profile-2 envelope.
 
 The software PIT period is `(255+1)*(511+1)=131072` ticks. At the nominal
 3072000 transport ticks/s this is23.4375 updates/s; this is not physical Jaguar
@@ -217,6 +219,55 @@ and accounts for remaining work across output yields. Fixed storage limits are
 rules, addresses, masks, renderer, expected output or oracle. Close a live capture
 before loading it again; overflow errors stop capture and never silently drop
 events. Physical presentation remains outside this software evidence.
+
+## 320×240 RGB16 guest
+
+[`bitmap320.s`](../fixtures/development/bitmap320.s) is an original assembly
+guest for profile 3, `jaggywar-development-direct-load-320x240`. It loads and
+enters at `0x1000` with supervisor stack `0x200000`. It fills a 153,600-byte
+RGB16 bitmap at `0x20000` in RAM, writes four corner words, points the object
+processor at its list at `0x1100`, enables video for one field, disables it and
+stops. It draws no imported asset and produces no audio.
+
+| Input or output | Identity |
+|---|---|
+| Assembly source | `bitmap320.s`, SHA256 `aa738e07ad43916909a874e6ab1739effb8ed9643cdadeec44a0d0a984947391` |
+| Linker layout | `layout.ld`, SHA256 `31d2d8128ed0623ed26f858d4c2d3f29bfafaf733456993c3b93a6265849a582` |
+| Readable payload | `bitmap320.hex`, SHA256 `a776a557fb9cacbd83c0a1a465f96a4a2f3ab8a9d0ad8729d924a92a6680ffba` |
+| Raw payload | 612 bytes, SHA256 `645afa354c569a738aa71d7a9dc2a58db8273c017e21ea0c4a6a926e56234bb1` |
+| Wrapped envelope | 644 bytes, SHA256 `8573a32f5023b07d86699bb7bae91f5fc3241e55997d9fed5a41dc8488ea5c8e` |
+
+The [spec](../fixtures/development/bitmap320.cmake) is the authoritative record.
+The oracle in `tests/test_bitmap320.c` computes every pixel from the source
+listing without reading renderer output. The word stored at (x, y) is
+`v = (7 * (320*y + x)) mod 65536`, except `0xf800` at (0,0), `0x003f` at
+(319,0), `0x07c0` at (0,239) and `0x8220` at (319,239). RGB16 holds red in bits
+15–11, blue in 10–6 and green in 5–0, so the published pixel is
+`((v>>11)&31)*8 << 16 | (v&63)*4 << 8 | ((v>>6)&31)*8`.
+
+One committed instruction is one software step. Four setup instructions, 240
+rows of 962 fill instructions, four corner writes, the object-list pointer write
+and the video enable make 230890 steps. The field follows 63 ticks after the
+enable, at step 230953. These are software units, not Jaguar timing.
+
+The recorded route checks the source, layout and hex identities and wraps the
+readable bytes without running an assembler:
+
+```sh
+cmake -S . -B build/guest-recorded -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON
+cmake --build build/guest-recorded
+ctest --test-dir build/guest-recorded --output-on-failure --no-tests=error \
+  -R '^jw_bitmap320_(guest_rebuild|guest|capture)$'
+```
+
+The actual route assembles and links the source twice with the same pinned tools
+as the other guests. Configure it with `-DJW_REBUILD_DEVELOPMENT_GUEST=ON` and
+`-DJW_GUEST_TOOLS_DIR` as in [rebuild routes](#rebuild-routes), then run the same
+tests. The POSIX capture test is not registered on Windows.
+
+The source, pattern and generated image are original project material for local
+development and testing. Their distribution license is pending an owner
+decision. External tool notices and obligations remain separate.
 
 ## Original catch game and packaged evidence
 

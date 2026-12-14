@@ -250,6 +250,9 @@ static int development_vectors(void)
     instruction(m,0x5088,31);m->state.a[0]=UINT32_MAX-6;CHECK(!one(m) && m->state.a[0]==1 && (m->state.sr&31)==31);
     instruction(m,0x5188,31);m->state.a[0]=7;CHECK(!one(m) && m->state.a[0]==UINT32_MAX && (m->state.sr&31)==31);
     CHECK(!signed_branches(m) && !signed_branch_guest(m));
+    /* The 320x240 profile has the same extended forms. */
+    m->profile_id=3;
+    CHECK(!signed_branches(m) && !signed_branch_guest(m));
     /* Newly accepted instructions are still refused by the old profile. */
     m->profile_id=1;
     {static const uint16_t added[]={0x1080,0x10c0,0x1210,0x1218,0x1200,0x123c,0x3080,0x30c0,0x3210,0x3218,0x3200,0x323c,0x2080,0x20c0,0x2210,0x2218,0x2200,0x223c,0x41f9,0x43e8,0x5340,0x5380,0x5288,0x5388,0x0240,0x51c8,0x6202,0x6302,0x6402,0x6502,0x6702};

@@ -248,6 +248,9 @@ same public behavior from a relocated install and extracted local artifact.
 
 ## Development profile2: authored guests and useful bitmap
 
+The 160×120 layouts below belong to profile 2. Profile 3 has its own
+[320×240 layout](#development-profile3-320240-rgb16-bitmap).
+
 Experimental API 2's development profile accepts one unscaled 160×120
 type-0 bitmap followed by a silent
 STOP4. Both supported layouts use X/Y=0, HEIGHT=120, PITCH=1 and VMODE=7.
@@ -348,3 +351,24 @@ These checks establish this selected deterministic software route. They do not
 qualify physical timing, retail/general Jaguar compatibility, hosted CI, a
 stable ABI or public redistribution. Phase7 retains native presentation and
 Phase8 retains final installed gameplay/extracted-game archive acceptance.
+
+## Development profile3: 320×240 RGB16 bitmap
+
+Profile 3 (`jaggywar-development-direct-load-320x240`) accepts one opaque,
+contiguous, unscaled type-0 bitmap at X/Y=0 with HEIGHT=240, followed by a
+silent STOP4, with PITCH=1 and VMODE=7. It offers RGB16 only.
+
+| Source | DEPTH | IWIDTH/DWIDTH (phrases) | RELEASE | Source bytes |
+|--------|-------|-------------------------|---------|--------------|
+| RGB16 | 4 | 80 | 0 | 153,600 |
+
+The attribute phrase is `0x000000050140c000` and every other bitmap flag is
+zero. Source data must be phrase aligned and end inside the 2 MiB arena, so the
+last legal data address is `0x1DA800`. The published field is progressive
+XRGB8888, 320×240 with a stride of 320 pixels. Pixel conversion, list and source
+preflight, header writeback and output yield follow the profile2 RGB16 rules above.
+The source is larger than the 65,536-byte payload limit, so a guest generates it
+in RAM.
+
+This is a software field layout. PWIDTH and hardware scanout are not modeled,
+and it is not evidence of Jaguar frame timing or game compatibility.
