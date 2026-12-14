@@ -55,6 +55,19 @@ explains the independently built relocated consumer, exact local archive,
 fresh run receipts, bounded host samples and failure controls. Software semantics
 and repeatability remain distinct from physical accuracy and gameplay.
 
+## 320×240 headless bitmap
+
+Profile 3 is an explicit native opt-in for a 320×240 RGB16 field. Query it, then
+capture the authored guest's full field that the canonical command builds:
+
+```sh
+build/verify-debug/jaggywar-headless profile --profile 3
+build/verify-debug/jaggywar-headless capture --profile 3 --content build/verify-debug/bitmap320.jgd --steps 1000000 --pad0 0 --pad1 0
+```
+
+The [native contract](docs/native-contract.md#320240-profile) describes
+selection and output. The SDL host and libretro core do not offer this profile.
+
 ## Linux libretro play
 
 The optional Linux x86-64 [libretro core](docs/libretro.md) runs the original

@@ -1,14 +1,14 @@
 # Experimental native contract
 
-Jaggywar provides two experimental software profiles through API version 2: a
-diagnostic fixture and an authored direct-load guest profile. Both execute only
-the declared narrow 68000 subset. Neither boots firmware. Selected OP video and
+Jaggywar provides three experimental software profiles through API version 2: a
+diagnostic fixture and two authored direct-load guest profiles, at 160×120 and
+320×240. All execute only the declared narrow 68000 subset. None boots firmware. Selected OP video and
 JERRY serial raw audio are available. The diagnostic profile's NTSC-oriented
 name is a development target, not board, clock, raster or retail compatibility
 evidence. No stable ABI or project distribution license is selected.
 
 Use the installed `jaggywar/jaggywar.h` with the static `jaggywar` library.
-`jw_config` must specify `JW_API_VERSION` (2) and either profile 1 or profile 2.
+`jw_config` must specify `JW_API_VERSION` (2) and profile 1, 2 or 3.
 API version 1 and unknown versions return `JW_UNSUPPORTED` and clear the machine
 output to NULL. Config is borrowed for creation and never retained. All objects and byte spans must be live, sized
 and readable/writable as appropriate; output storage must not alias input spans,
@@ -39,7 +39,7 @@ Profile 2 is `jaggywar-development-direct-load`. It uses the same currently
 implemented arena, payload, envelope and work bounds, logical input, selected
 video/audio capability and unavailable media/snapshot policy. Profile 2 returns
 `JW_STOP_OUTPUT` after the first complete field or stereo pair, after the entire
-committed PIT → video → serial tick. Each result contains at most one field and
+committed PIT → video → serial tick. Profile 3 follows the same rule. Each result contains at most one field and
 one pair; simultaneous events order video before audio. A same-tick fault takes
 precedence over output: a video fault prevents serial work that tick, while a
 serial fault retains any completed field. Even at the exact budget boundary,
@@ -50,17 +50,52 @@ same input. Buffers expire on the next committed work, reset or successful load;
 zero/refused work produces no output and preserves input and backing storage.
 Profile 1 keeps latest-field and accumulated-pair behavior. Profile1 reports
 16×2 pixels. Profile 2 reports 160×120 with a bounded unscaled indexed or
-RGB16 bitmap followed by a silent STOP4. Both query the actual per-instance allocation, including
-19200-pixel backing storage. These are maximum
+RGB16 bitmap followed by a silent STOP4. Profile 3 reports 320×240. Every
+instance of every profile holds the same 76800-pixel backing storage; read
+`allocation_bytes` from the query and assume no particular number. These are maximum
 currently implemented output, not a retail raster or a promise that every guest
-produces a field. Profile 2 admits only a matching JGD1 envelope; it does not
-identify or special-case a particular guest. Its original assembly, actual
+produces a field. Profiles 2 and 3 admit only a matching JGD1 envelope; neither
+identifies or special-case a particular guest. Its original assembly, actual
 toolchain rebuild, semantic checkpoint and separate provenance are documented
 in the [development guest guide](development-guest.md).
 
 The public state exposes `a[0..6]` for A0–A6, initialized and reset to zero.
-Supported profile-2 address-register instructions update these slots. The
+Supported profile-2 and profile-3 address-register instructions update these slots. The
 existing `sp` field is the sole representation of A7, with no duplicate slot.
+
+## 320×240 profile
+
+Select 320×240 by setting `jw_config.profile_id` to
+`JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_320X240` (3) before `jw_machine_create`.
+Discover it with `jw_profile_query`, which returns the name
+`jaggywar-development-direct-load-320x240` and the 320×240 maxima. Profile 2
+still reports 160×120. The profile is fixed for the life of an instance and there
+is no mode setter.
+
+The [envelope](direct-load.md) must name profile 3. A profile-2 instance refuses
+a profile-3 envelope with `unsupported_profile`, and a profile-3 instance refuses
+envelopes for the other profiles the same way. Profile 3 uses the arena, work
+bounds, input, audio and output-stop rules of profile 2. Its video is the
+[RGB16 layout](av-diagnostic.md#development-profile3-320240-rgb16-bitmap) only.
+
+The field is progressive native `uint32_t` `0x00RRGGBB` with a stride of 320
+pixels, and the low bits of each component are zero. The pixel pointer is
+borrowed, so copy the field before further work. The machine writes the consumed
+bitmap header back with HEIGHT 0, so the guest must disable video or rewrite the
+descriptor before the next field.
+
+The native API and `jaggywar-headless` offer 320×240. The SDL host and the
+libretro core create profile 2.
+
+```sh
+build/verify-debug/jaggywar-headless profile --profile 3
+build/verify-debug/jaggywar-headless capture --profile 3 --content build/verify-debug/bitmap320.jgd --steps 1000000 --pad0 0 --pad1 0
+```
+
+The capture stops at the first field, 230953 steps into the
+[authored guest](development-guest.md#320240-rgb16-guest). Its `pixels` array
+holds 76800 decimal values in row order, with `video_width` 320, `video_height`
+240 and `video_stride` 320.
 
 ## Operation postconditions
 
@@ -111,7 +146,7 @@ addressing modes or instructions are implied. RTE and the selected TOM timer IRQ
 unsupported status changes fault. Architectural semantics follow the linked
 [Motorola reference](https://www.nxp.com/docs/en/reference-manual/M68000PRM.pdf).
 
-Profile 2 additionally accepts MOVE.B/W/L Dn to Dn, immediate to Dn, Dn to
+Profiles 2 and 3 additionally accept MOVE.B/W/L Dn to Dn, immediate to Dn, Dn to
 `(An)`/`(An)+`, and `(An)`/`(An)+` to Dn; LEA abs.L and signed d16(An);
 SUBQ.W/L Dn; ADDQ/SUBQ.L An; ANDI.W immediate to Dn; DBRA word displacement;
 and BHI/BLS/BCC/BCS/BEQ/BGE/BLT/BGT/BLE byte/word displacement. New address modes use A0–A6
@@ -164,7 +199,8 @@ validity. These are C element layouts, not serialized host-independent byte
 formats. Profile1's selected OP path produces complete new16×2 fields as described in the
 [A/V contract](av-diagnostic.md#implemented-op-video-subset); serial audio follows the exact software cadence in the same contract.
 Profile 2's [160×120 indexed and RGB16 layouts](av-diagnostic.md#development-profile2-authored-guests-and-useful-bitmap)
-share the output format. The source-driven schedule is documented in the
+share the output format, as does profile 3's [320×240 RGB16
+layout](av-diagnostic.md#development-profile3-320240-rgb16-bitmap). The source-driven schedule is documented in the
 [development guest contract](development-guest.md#useful-timed-source-guest).
 Borrowed buffers last until the instance's next committed step (including partial
 fault), reset, accepted replacement or destruction. Copy before further work.

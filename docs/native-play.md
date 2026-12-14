@@ -3,6 +3,7 @@
 The optional C11 host runs the original catch guest through experimental API 2,
 development profile 2. The qualified host scope is Darwin arm64 with the external
 shared SDL3 3.4.10 SDK/runtime and a GUI-capable desktop/WindowServer session.
+The host creates profile 2 at 160×120 and does not offer the 320×240 profile.
 SDL remains outside the deterministic core. No runtime, firmware, game from
 another project, toolchain, or SDL library is bundled or fetched.
 
