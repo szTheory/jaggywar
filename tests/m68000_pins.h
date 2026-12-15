@@ -330,4 +330,14 @@ static const slice_rule slice_table[] = {
 };
 #define SLICES PIN_COUNT(slice_table)
 
+/* The compared cases of each slice, pinned per pass. The first pass replays every slice on
+ * its own profile (the exceptions slice on profile 4, the others on profile 2); the second
+ * replays the profile 2 slices again on profile 4 with the same forced supervisor mode,
+ * where no exception occurs, so its totals equal the first pass's for those slices. A
+ * lower count fails. */
+static const uint32_t pass_totals[2][SLICES] = {
+    {6658, 400, 3600, 2600, 2400, 4800, 1600},
+    {6658, 400, 3600, 2600, 2400, 4800, 0}
+};
+
 #endif

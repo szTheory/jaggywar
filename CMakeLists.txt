@@ -543,6 +543,8 @@ rejected(--misclassify class_mismatch ${index})
   # The breadth form rows are matched by the pairs of slices 1 to 5; the pairs of the
   # exceptions slice are matched by the exception rows in the breadth audit.
   set(jw_breadth_slice_last 5)
+  # The profile 4 pass over the profile 2 slices has its own deliberately wrong expectation.
+  string(APPEND jw_slice_control_calls "rejected(--p4-wrong-pass wrong_expectation 0)\n")
   set(jw_drop_form_calls "")
   if(jw_breadth_slice_last GREATER 0)
     foreach(index RANGE 1 ${jw_breadth_slice_last})

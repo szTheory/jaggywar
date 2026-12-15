@@ -8,16 +8,18 @@
  * usage: jw-test-m68000 SLICE... [--only NAME[,NAME...]] [--slice N]
  *        [--structure-only N[,N...]]
  *        [--expect-wrong | --raise-floor | --truncate | --wrong-pair | --repeat-case
- *         | --unused-case | --wrong-family | --drop-form | --misclassify]
+ *         | --unused-case | --wrong-family | --drop-form | --misclassify | --p4-wrong-pass]
  * The slices are bound by order to the tables in m68000_pins.h and their number
- * must equal the table length. The last nine are controls that must make the
+ * must equal the table length. The last ten are controls that must make the
  * comparison fail; --slice N aims a control at slice N (default 0, and 1 for
  * --drop-form, which needs a slice that replays on profile 2). A structure-only
  * slice takes every structural step but is not replayed through the machine.
  * A slice whose table row names profile 4 replays on the exceptions profile with the
  * status register and both stack pointers of each case as recorded, so a case that
  * ends in an exception frame is compared with the frame bytes; the other slices
- * replay on profile 2 with the supervisor mode forced. */
+ * replay on profile 2 with the supervisor mode forced and then again on profile 4
+ * with the same forcing, where no exception occurs and the result must be the same;
+ * --p4-wrong-pass inverts the first expected D0 of that second pass. */
 #include "cpu.h"
 #include "opcode_classes.h"
 #include <stdio.h>
@@ -336,6 +338,7 @@ typedef struct {
     unsigned damage_slice;
     int damage;
     int invert_first;
+    int p4_wrong;   /* --p4-wrong-pass: the profile 4 pass of the aimed slice has its first D0 inverted */
 } plan;
 
 /* With a null machine, check the whole slice. With a machine, also run the
@@ -511,7 +514,25 @@ static int names_unique(void)
                     }
     return 1;
 }
-static void report(family_counts counts[SLICES][MAX_FAMILIES], const plan *p)
+/* Every slice of a pass compared exactly its pinned total. Skipped when a family list
+ * narrowed the run. */
+static int check_totals(const family_counts counts[SLICES][MAX_FAMILIES], const plan *p, unsigned pass, int only)
+{
+    unsigned s, i;
+    for (s = 0; !only && s < SLICES; ++s) {
+        uint32_t total = 0;
+        if (p->structure_only[s] || (pass && slice_table[s].profile == 4)) continue;
+        for (i = 0; i < slice_table[s].count; ++i) total += counts[s][i].compared;
+        if (total != pass_totals[pass][s]) {
+            fprintf(stderr, "pass_total: pass=%s slice=%u compared %lu, pinned %lu\n", pass ? "profile4" : "native", s,
+                    (unsigned long)total, (unsigned long)pass_totals[pass][s]);
+            return 0;
+        }
+    }
+    return 1;
+}
+static void report(family_counts counts[SLICES][MAX_FAMILIES], family_counts counts4[SLICES][MAX_FAMILIES],
+                   const plan *p)
 {
     unsigned s, i, total = 0;
     for (s = 0; s < SLICES; ++s) {
@@ -537,6 +558,15 @@ static void report(family_counts counts[SLICES][MAX_FAMILIES], const plan *p)
         if (p->structure_only[s]) printf("%s%u", i++ ? "," : "", s);
     printf("%s\n", i ? "" : "none");
     printf("total_compared=%u\n", total);
+    total = 0;
+    for (s = 0; s < SLICES; ++s) {
+        unsigned slice_total = 0;
+        if (p->structure_only[s] || slice_table[s].profile == 4) continue;
+        for (i = 0; i < slice_table[s].count; ++i) slice_total += counts4[s][i].compared;
+        total += slice_total;
+        printf("pass=profile4 slice=%u compared=%u\n", s, slice_total);
+    }
+    printf("total_compared_profile4=%u\n", total);
 }
 static int select_families(const char *list, plan *p)
 {
@@ -587,7 +617,7 @@ int main(int argc, char **argv)
 {
     const jw_config config = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD};
     const jw_config config4 = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_EXCEPTIONS};
-    static family_counts counts[SLICES][MAX_FAMILIES];
+    static family_counts counts[SLICES][MAX_FAMILIES], counts4[SLICES][MAX_FAMILIES];
     static plan p;
     uint32_t pinned[SLICES][MAX_FAMILIES];
     uint8_t *slices[SLICES] = {0};
@@ -620,6 +650,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--wrong-family")) p.damage = WRONG_FAMILY;
         else if (!strcmp(argv[i], "--drop-form")) drop_form = 1;
         else if (!strcmp(argv[i], "--misclassify")) misclassify = 1;
+        else if (!strcmp(argv[i], "--p4-wrong-pass")) p.p4_wrong = 1;
         else usage = 1;
     }
     if (drop_form && !slice_given) p.damage_slice = 1;
@@ -627,7 +658,7 @@ int main(int argc, char **argv)
     if (usage) {
         fprintf(stderr, "usage: jw-test-m68000 SLICE... [--only NAME[,NAME...]] [--slice N] "
                         "[--structure-only N[,N...]] [--expect-wrong | --raise-floor | --truncate | --wrong-pair "
-                        "| --repeat-case | --unused-case | --wrong-family | --drop-form | --misclassify]\n"
+                        "| --repeat-case | --unused-case | --wrong-family | --drop-form | --misclassify | --p4-wrong-pass]\n"
                         "the number of slices must be %u\n", (unsigned)SLICES);
         return 2;
     }
@@ -638,6 +669,10 @@ int main(int argc, char **argv)
         }
     for (i = 0; raise_floor && i < slice_table[p.damage_slice].count; ++i)
         if (p.wanted[p.damage_slice][i]) { ++pinned[p.damage_slice][i]; break; }
+    if (p.p4_wrong && (p.structure_only[p.damage_slice] || slice_table[p.damage_slice].profile == 4)) {
+        fprintf(stderr, "usage: --p4-wrong-pass needs a slice that replays on profile 2\n");
+        return 2;
+    }
     if (p.invert_first && p.structure_only[p.damage_slice]) {
         fprintf(stderr, "usage: --expect-wrong needs a replayed slice, slice %u is structure-only\n",
                 p.damage_slice);
@@ -674,7 +709,15 @@ int main(int argc, char **argv)
                             UNDAMAGED, REPLAY_P4_EXACT)
                      : walk(s, slices[s], sizes[s], m, &p, counts[s], s == p.damage_slice ? p.invert_first : 0,
                             UNDAMAGED, REPLAY_P2);
-    if (ok) report(counts, &p);
+    ok = ok && check_totals(counts, &p, 0, only);
+    /* The profile 2 slices again on profile 4, same forced supervisor mode: no exception
+     * occurs in them, so every compared case must give the profile 2 result. */
+    for (s = 0; ok && s < SLICES; ++s)
+        if (!p.structure_only[s] && slice_table[s].profile != 4)
+            ok = walk(s, slices[s], sizes[s], m4, &p, counts4[s], s == p.damage_slice ? p.p4_wrong : 0, UNDAMAGED,
+                      REPLAY_P4_FORCED);
+    ok = ok && check_totals(counts4, &p, 1, only);
+    if (ok) report(counts, counts4, &p);
 done:
     if (m) jw_machine_destroy(m);
     if (m4) jw_machine_destroy(m4);

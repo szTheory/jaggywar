@@ -518,7 +518,11 @@ and unused bits in the initial SR. Upstream PC values are four bytes past the
 instruction address, except that the final PC of STOP is already the next
 instruction address. These rules apply to the slices that replay on profile 2.
 The exceptions slice replays on profile 4 and keeps the initial status register,
-so S and the stack pointer in use come from the case. Instruction bytes and RAM are used as recorded. It runs through a flat 24-bit memory that exists only in a test build
+so S and the stack pointer in use come from the case. The slices that replay on
+profile 2 are replayed a second time on profile 4 with the same forced supervisor
+mode and the same pinned counts: their cases hold no exception, so profile 4 must
+give the result profile 2 gives, and it does for all 20,458 compared cases (the
+second pass compares both stack pointers as well). Instruction bytes and RAM are used as recorded. It runs through a flat 24-bit memory that exists only in a test build
 and is not in the shipped library. To regenerate the slice, download the listed
 files into a new directory outside the repository and run
 
