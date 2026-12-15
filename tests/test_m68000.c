@@ -6,8 +6,9 @@
  * tools/make_m68000_slice.py.
  *
  * usage: jw-test-m68000 SLICE [--only NAME[,NAME...]]
- *        [--expect-wrong | --raise-floor | --truncate | --wrong-pair | --repeat-case]
- * The last five are controls that must make the comparison fail. */
+ *        [--expect-wrong | --raise-floor | --truncate | --wrong-pair | --repeat-case
+ *         | --unused-case]
+ * The last six are controls that must make the comparison fail. */
 #include "cpu.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -88,7 +89,7 @@ static const family_rule families[FAMILIES] = {
     {"TST.w", 200, 4, 0, {{0xfff8,0x4a40,200}}}
 };
 enum { MODE_NOT_LISTED, PRIVILEGE, ADDRESS_ERROR, UNSUPPORTED_STATUS, DIVIDE_BY_ZERO, REASONS };
-enum { UNDAMAGED, WRONG_PAIR, REPEAT_CASE };
+enum { UNDAMAGED, WRONG_PAIR, REPEAT_CASE, UNUSED_CASE };
 typedef struct {
     uint32_t total, filtered[REASONS], kept, selected, compared;
 } family_counts;
@@ -368,6 +369,9 @@ static int walk(const uint8_t *bytes, size_t size, jw_machine *m, const int *wan
         for (i = 0; i < REASONS; ++i) f->filtered[i] = read_number(&r, 4);
         f->kept = read_number(&r, 4);
         f->selected = read_number(&r, 4);
+        /* One more usable case than the slice took: a short family no longer
+         * selects every one. */
+        if (damage == UNUSED_CASE) { ++f->total; ++f->kept; }
         if (r.bad || f->total > 100000 || f->kept > f->total || f->selected > f->kept)
             return malformed("family counts");
         accounted = f->kept;
@@ -490,11 +494,13 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--truncate")) truncate = 1;
         else if (!strcmp(argv[i], "--wrong-pair")) damage = WRONG_PAIR;
         else if (!strcmp(argv[i], "--repeat-case")) damage = REPEAT_CASE;
+        else if (!strcmp(argv[i], "--unused-case")) damage = UNUSED_CASE;
         else usage = 1;
     }
     if (usage) {
         fprintf(stderr, "usage: jw-test-m68000 SLICE [--only NAME[,NAME...]] "
-                        "[--expect-wrong | --raise-floor | --truncate | --wrong-pair | --repeat-case]\n");
+                        "[--expect-wrong | --raise-floor | --truncate | --wrong-pair | --repeat-case "
+                        "| --unused-case]\n");
         return 2;
     }
     for (i = 0; i < FAMILIES; ++i) {
