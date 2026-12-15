@@ -2,7 +2,7 @@
  * recorded hello.c. Expected values come only from that host run and the
  * program's own header comment, never from the emulator.
  *
- * usage: jw-test-compiled IMAGE BOUND [--expect-wrong]
+ * usage: jw-test-compiled IMAGE BOUND [--expect-wrong | --expect-wrong-result]
  */
 #include "jaggywar/jaggywar.h"
 #include <stdio.h>
@@ -119,7 +119,14 @@ int main(int argc, char **argv)
     char *end = NULL;
     size_t size;
     FILE *input;
-    if ((argc != 3 && argc != 4) || (argc == 4 && strcmp(argv[3], "--expect-wrong"))) return 2;
+    /* Each control alters one expected byte: the first ball or the return value. */
+    size_t wrong = CHECKED_BYTES;
+    if (argc != 3 && argc != 4) return 2;
+    if (argc == 4) {
+        if (!strcmp(argv[3], "--expect-wrong")) wrong = RESULT_BYTES;
+        else if (!strcmp(argv[3], "--expect-wrong-result")) wrong = 7;
+        else return 2;
+    }
     bound = strtoul(argv[2], &end, 10);
     if (!bound || bound > JW_MAX_WORK_STEPS || *end) return 2;
     input = fopen(argv[1], "rb");
@@ -133,6 +140,6 @@ int main(int argc, char **argv)
         return 1;
     }
     if (!expected_bytes(expected)) return 1;
-    if (argc == 4) expected[RESULT_BYTES] ^= 1;
+    if (wrong < CHECKED_BYTES) expected[wrong] ^= 1;
     return check(image, size, (uint32_t)bound, expected) ? 0 : 1;
 }

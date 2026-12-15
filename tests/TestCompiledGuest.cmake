@@ -86,6 +86,16 @@ if(JW_MODE STREQUAL "headless")
     message(FATAL_ERROR "Compiled guest run failed: ${result}\n${output}${errors}")
   endif()
   message(STATUS "${output}")
+  # Control: a wrong run count must complete and then fail the expectation.
+  string(REGEX REPLACE "1$" "2" wrong "${JW_COMPILED_RESULT_HEX}")
+  execute_process(COMMAND "${JW_CLI}" run --profile 2 --content "${image}"
+    --steps ${JW_COMPILED_STEP_BOUND} --pad0 0 --pad1 0
+    --observe ${JW_COMPILED_RESULT_ADDRESS}:16 --expect ${wrong}
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE errors TIMEOUT 5)
+  if(wrong STREQUAL JW_COMPILED_RESULT_HEX OR NOT result STREQUAL "6" OR
+     NOT output MATCHES "\"completed\":true" OR NOT output MATCHES "\"expectation_match\":false")
+    message(FATAL_ERROR "Wrong expectation was not refused: ${result}\n${output}${errors}")
+  endif()
   return()
 endif()
 
@@ -133,6 +143,8 @@ require_failure(recorded-digest "JW_GUEST_DIGEST_MISMATCH:"
   "-DJW_TEST_DIR=${JW_TEST_DIR}/digest" -P "${CMAKE_CURRENT_LIST_FILE}")
 require_failure(wrong-expectation "JW_GUEST_SEMANTIC_MISMATCH: balls"
   "${JW_CHECKER}" "${image}" ${JW_COMPILED_STEP_BOUND} --expect-wrong)
+require_failure(wrong-result "JW_GUEST_SEMANTIC_MISMATCH: result"
+  "${JW_CHECKER}" "${image}" ${JW_COMPILED_STEP_BOUND} --expect-wrong-result)
 require_failure(step-bound "JW_GUEST_SEMANTIC_MISMATCH: step bound"
   "${JW_CHECKER}" "${image}" 1000)
 
