@@ -762,11 +762,10 @@ static int compare_names(const void *a, const void *b)
 
 /* The block for docs/supported.md. Every figure comes from the tables and the
  * measured accepted set. */
-static void print_summary(unsigned accepted1, unsigned accepted2, unsigned privileged, unsigned unimplemented,
-                          const uint8_t *accepted)
+/* The sorted names of the legal or privileged words a set does not accept. */
+static unsigned unimplemented_names(const uint8_t *accepted, const char **names)
 {
-    const char *names[512];
-    unsigned name_count = 0, i, flagged_rows = 0, corpus = 0, vector = 0, other = 0;
+    unsigned name_count = 0, i;
     uint32_t word;
     for (word = 0; word < 65536u; ++word) {
         jw_opcode_class c = jw_classify_opcode((uint16_t)word);
@@ -777,6 +776,22 @@ static void print_summary(unsigned accepted1, unsigned accepted2, unsigned privi
         if (i == name_count && name_count < 512u) names[name_count++] = name;
     }
     qsort(names, name_count, sizeof(names[0]), compare_names);
+    return name_count;
+}
+
+static void print_summary(unsigned accepted1, unsigned accepted2, unsigned privileged, unsigned unimplemented,
+                          const uint8_t *accepted, const uint8_t *accepted4)
+{
+    const char *names[512], *names4[512];
+    unsigned name_count = unimplemented_names(accepted, names), name_count4 = unimplemented_names(accepted4, names4);
+    unsigned i, flagged_rows = 0, corpus = 0, vector = 0, other = 0, count4 = 0, privileged4 = 0, unimplemented4 = 0;
+    uint32_t word;
+    for (word = 0; word < 65536u; ++word) {
+        const jw_opcode_class c = jw_classify_opcode((uint16_t)word);
+        count4 += accepted4[word];
+        privileged4 += accepted4[word] && c == JW_CLASS_PRIVILEGED;
+        unimplemented4 += (c == JW_CLASS_LEGAL || c == JW_CLASS_PRIVILEGED) && !accepted4[word];
+    }
     for (i = 0; i < evidence_count; ++i)
         if (evidence_rows[i].kind != KIND_PAIR) {
             ++other;
@@ -784,20 +799,33 @@ static void print_summary(unsigned accepted1, unsigned accepted2, unsigned privi
             if (evidence_rows[i].flags & FORM_VECTOR) ++vector;
         }
     flagged_rows = other;
-    printf("The partial CPU decoder accepts %s of the %s opcode words on profiles 2 and 3 (%s legal and %s privileged) and %s on profile 1.\n",
+    /* grouped() rotates eight buffers: no more than eight calls per printf. */
+    printf("The partial CPU decoder accepts %s of the %s opcode words on profiles 2 and 3 (%s legal and %s privileged), %s on profile 1",
            grouped(accepted2), grouped(65536u), grouped(accepted2 - privileged), grouped(privileged), grouped(accepted1));
-    printf("The Programmer's Reference Manual defines %s further legal or privileged words for the plain MC68000 that no profile accepts; they are unimplemented and fault.\n",
-           grouped(unimplemented));
-    printf("The other %s words are illegal (%s), line-A (%s) or line-F (%s) and fault too.\n",
+    printf(" and %s on profile 4 (%s legal and %s privileged), which is %s more than profiles 2 and 3.\n",
+           grouped(count4), grouped(count4 - privileged4), grouped(privileged4), grouped(count4 - accepted2));
+    printf("The Programmer's Reference Manual defines %s further legal or privileged words for the plain MC68000 that profiles 2 and 3 do not accept; they are unimplemented and fault there, and profile 4 implements %s of them.\n",
+           grouped(unimplemented), grouped(count4 - accepted2));
+    printf("The other %s words are illegal (%s), line-A (%s) or line-F (%s) and fault too on profiles 1 to 3.\n",
            grouped(class_counts[JW_CLASS_ILLEGAL] + class_counts[JW_CLASS_LINE_A] + class_counts[JW_CLASS_LINE_F]),
            grouped(class_counts[JW_CLASS_ILLEGAL]), grouped(class_counts[JW_CLASS_LINE_A]),
            grouped(class_counts[JW_CLASS_LINE_F]));
-    printf("Every word that is not accepted faults with `JW_FAULT_UNSUPPORTED_OPCODE` and changes nothing but the fault record.\n\n");
+    printf("On profiles 1 to 3 every word that is not accepted faults with `JW_FAULT_UNSUPPORTED_OPCODE` and changes nothing but the fault record.\n\n");
+    printf("On profile 4 the %s illegal words raise vector 4, the %s line-A words vector 10 and the %s line-F words vector 11, and in user mode each of the %s privileged words raises vector 8.\n",
+           grouped(class_counts[JW_CLASS_ILLEGAL]), grouped(class_counts[JW_CLASS_LINE_A]),
+           grouped(class_counts[JW_CLASS_LINE_F]), grouped(class_counts[JW_CLASS_PRIVILEGED]));
+    printf("The %s legal or privileged words it does not accept in supervisor mode, RESET among them, still fault with `JW_FAULT_UNSUPPORTED_OPCODE` and change nothing but the fault record.\n",
+           grouped(unimplemented4));
+    printf("The %s words it adds are covered by %s form rows of `tests/cpu_exceptions.h` besides %s rows for the exception classes, and each added word matches exactly one form row.\n\n",
+           grouped(count4 - accepted2), grouped(P4_ADDED_ROWS), grouped(P4_CLASS_ROWS));
     printf("The accepted set is covered by %s form rows: %s pairs of `tests/cpu_pairs.h` and %s further rows, of which %s carry a pinned corpus case and %s a hand-derived vector.\n",
            grouped(evidence_count), grouped((unsigned)PAIRS), grouped(flagged_rows), grouped(corpus), grouped(vector));
     printf("Every accepted word matches a row, every row matches an accepted word, and the classification is the manual-derived table described under Opcode classification in the native contract.\n\n");
     printf("Not-implemented instructions, meaning manual instruction names with at least one legal or privileged word that is not accepted (an instruction listed here may still be partly implemented): ");
     for (i = 0; i < name_count; ++i) printf("%s%s", i ? ", " : "", names[i]);
+    printf(".\n\n");
+    printf("Not-implemented instructions on profile 4, by the same definition: ");
+    for (i = 0; i < name_count4; ++i) printf("%s%s", i ? ", " : "", names4[i]);
     printf(".\n");
 }
 
@@ -805,11 +833,14 @@ static void print_summary(unsigned accepted1, unsigned accepted2, unsigned privi
  * distinct operand forms in order of first appearance. */
 static void print_forms(void)
 {
-    const char *leads[MAX_EVIDENCE];
-    char names[MAX_EVIDENCE][48];
-    unsigned lead_count = 0, i, j, k;
-    for (i = 0; i < evidence_count; ++i) {
-        const char *name = evidence_rows[i].name, *space = strchr(name, ' ');
+    const char *leads[MAX_EVIDENCE + 64], *row_names[MAX_EVIDENCE + 64];
+    char names[MAX_EVIDENCE + 64][48];
+    unsigned lead_count = 0, i, j, k, row_count = 0;
+    /* The forms of profiles 2 and 3 come first; the forms only profile 4 takes follow. */
+    for (i = 0; i < evidence_count; ++i) row_names[row_count++] = evidence_rows[i].name;
+    for (i = 0; i < P4_ADDED_ROWS; ++i) row_names[row_count++] = p4_added_rows[i].name;
+    for (i = 0; i < row_count; ++i) {
+        const char *name = row_names[i], *space = strchr(name, ' ');
         size_t length = space ? (size_t)(space - name) : strlen(name);
         char lead[48];
         if (length >= sizeof(lead)) length = sizeof(lead) - 1;
@@ -824,10 +855,10 @@ static void print_forms(void)
     }
     for (j = 0; j < lead_count; ++j) {
         unsigned printed = 0;
-        const char *seen[MAX_EVIDENCE];
+        const char *seen[MAX_EVIDENCE + 64];
         printf("- `%s`", leads[j]);
-        for (i = 0; i < evidence_count; ++i) {
-            const char *name = evidence_rows[i].name, *space = strchr(name, ' ');
+        for (i = 0; i < row_count; ++i) {
+            const char *name = row_names[i], *space = strchr(name, ' ');
             size_t length = space ? (size_t)(space - name) : strlen(name);
             if (strlen(leads[j]) != length || strncmp(name, leads[j], length) || !space) continue;
             for (k = 0; k < printed; ++k) if (!strcmp(seen[k], space + 1)) break;
@@ -837,6 +868,22 @@ static void print_forms(void)
         }
         printf("\n");
     }
+}
+
+/* The set of words profile 4 accepts in supervisor mode, without the checks and
+ * the report of run_profile4 (the generated statements print only the statement). */
+static int p4_accepted_set(jw_machine *m, jw_machine *snapshot, jw_machine *before, uint8_t *accepted)
+{
+    uint32_t word;
+    memset(&p4, 0, sizeof(p4));
+    p4_modes = 1;
+    if (run_mode4(m, snapshot, before, 0)) return 1;
+    for (word = 0; word < 65536u; ++word) {
+        const jw_opcode_class c = jw_classify_opcode((uint16_t)word);
+        accepted[word] = (uint8_t)((c == JW_CLASS_LEGAL || c == JW_CLASS_PRIVILEGED) &&
+                                   p4.outcome[0][word] != OUT_UNSUPPORTED);
+    }
+    return 0;
 }
 
 /* ---- Agreement -------------------------------------------------------- */
@@ -950,7 +997,11 @@ static int run_agreement(int drop_evidence, int misclassify, int grow_profile1, 
     }
     (void)covered_total;
     if (statement) {
-        if (!strcmp(statement, "summary")) print_summary(accepted1, accepted2, privileged_accepted, unimplemented, results[2].accepted);
+        if (!strcmp(statement, "summary")) {
+            static uint8_t accepted4[65536];
+            if (p4_accepted_set(m, snapshot, before, accepted4)) return 1;
+            print_summary(accepted1, accepted2, privileged_accepted, unimplemented, results[2].accepted, accepted4);
+        }
         else print_forms();
         jw_machine_destroy(m);
         free(snapshot);

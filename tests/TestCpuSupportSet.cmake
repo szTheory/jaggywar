@@ -92,6 +92,48 @@ function(check_blocks root)
   endif()
 endfunction()
 
+# 24428 prints as 24,428 (counts here have at most six digits).
+function(grouped value out)
+  string(REGEX REPLACE "^([0-9]+)([0-9][0-9][0-9])$" "\\1,\\2" text "${value}")
+  set(${out} "${text}" PARENT_SCOPE)
+endfunction()
+
+# The profile 4 accepted count the test program reports on its default run. The
+# full mode measures it once and hands it to the check-mode runs of the controls.
+function(p4_count out)
+  execute_process(COMMAND "${JW_CLASSES}" RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 120)
+  string(REGEX MATCH "accepted4: profile4=([0-9]+)" matched "${output}")
+  if(NOT result STREQUAL "0" OR "${matched}" STREQUAL "")
+    message(FATAL_ERROR "JW_CPU_DOCS: jw-test-opcode-classes did not report the profile 4 accepted count (${result}): ${error}")
+  endif()
+  set(${out} "${CMAKE_MATCH_1}" PARENT_SCOPE)
+endfunction()
+
+# The CPU section names profile 4, and the profile 4 count of the summary block is
+# the count the test program measures.
+function(check_profile4 root)
+  read_doc("${root}" docs/supported.md page)
+  string(FIND "${page}" "\n## The 68000 CPU\n" at)
+  if(at EQUAL -1)
+    message(FATAL_ERROR "JW_CPU_DOCS: docs/supported.md has no '## The 68000 CPU' section")
+  endif()
+  string(SUBSTRING "${page}" ${at} -1 section)
+  string(FIND "${section}" "On profile 4 the supported set also includes" named)
+  if(named EQUAL -1)
+    message(FATAL_ERROR "JW_CPU_DOCS: the 68000 CPU section of docs/supported.md does not name profile 4")
+  endif()
+  if(DEFINED JW_P4_ACCEPTED)
+    set(count "${JW_P4_ACCEPTED}")
+  else()
+    p4_count(count)
+  endif()
+  grouped("${count}" shown)
+  string(FIND "${section}" "and ${shown} on profile 4" found)
+  if(found EQUAL -1)
+    message(FATAL_ERROR "JW_CPU_DOCS: docs/supported.md does not state ${shown} words accepted on profile 4")
+  endif()
+endfunction()
+
 function(check_partial root)
   foreach(document IN LISTS JW_CPU_DOCUMENTS)
     read_doc("${root}" "${document}" text)
@@ -166,6 +208,7 @@ function(check_private root)
 endfunction()
 
 function(run_checks root)
+  check_profile4("${root}")
   check_blocks("${root}")
   check_partial("${root}")
   check_coverage("${root}")
@@ -178,6 +221,7 @@ if(JW_MODE STREQUAL "check")
   return()
 endif()
 
+p4_count(JW_P4_ACCEPTED)
 run_checks("${JW_SOURCE_DIR}")
 
 set(control_count 0)
@@ -200,7 +244,7 @@ function(control name file find replace expected)
     endif()
     file(WRITE "${root}/${file}" "${after}")
   endif()
-  execute_process(COMMAND "${CMAKE_COMMAND}" -DJW_SOURCE_DIR=${JW_SOURCE_DIR} -DJW_CLASSES=${JW_CLASSES}
+  execute_process(COMMAND "${CMAKE_COMMAND}" -DJW_SOURCE_DIR=${JW_SOURCE_DIR} -DJW_CLASSES=${JW_CLASSES} -DJW_P4_ACCEPTED=${JW_P4_ACCEPTED}
       -DJW_MODE=check -DJW_DOC_ROOT=${root} -P "${CMAKE_CURRENT_LIST_FILE}"
     RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE errors)
   if(NOT result STREQUAL "1")
@@ -225,6 +269,8 @@ endif()
 string(REPLACE "decoder accepts " "decoder accepts 9" mutated_count "${first_count}")
 # One line of the forms block: the NOP line.
 control(summary-digit docs/supported.md "${first_count}" "${mutated_count}" "jw:cpu-summary block of docs/supported.md differs")
+control(no-profile4-sentence docs/supported.md "On profile 4 the supported set also includes" "On profile four the supported set also includes" "does not name profile 4")
+control(profile4-count docs/supported.md "and 24,428 on profile 4" "and 24,429 on profile 4" "does not state 24,428 words accepted on profile 4")
 control(forms-line docs/native-contract.md "- `nop`\n" "" "jw:cpu-forms block of docs/native-contract.md differs")
 control(no-partial-readme README.md "partial" "limited" "README.md describes the CPU and does not say it is partial")
 control(no-slice-digest docs/native-contract.md "64d4024b373e9c9cadeb1cb6b3d4009d88e908722cf6ef0fe86343cf449a83f7" "digest-removed" "does not record the SHA-256 of tests/data/m68000-breadth-1.bin")
