@@ -169,6 +169,100 @@ static const row rows[] = {
     {.name = "pea abs.l", .mask = 0xffff, .match = 0x4879, .diagnostic = OPCODE,
      .words = {0x4879, 0x0000, 0x62fc}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1006,
      .regs_after = {{A7, 0x7ffc}}, .ram_after = {{0x7ffc, 4, 0x62fc}}},
+    /* MOVEM.L, PRM section 4 "MOVEM". To -(An) the mask runs from A7 (bit 0) to
+     * D0 (bit 15), each store predecrements, and a listed base register stores
+     * its initial value. From (An)+ the mask runs from D0 to A7 upward, and the
+     * base register ends at the final address. No condition codes. */
+    {.name = "movem.l D2-D3/A2-A6,-(A7)", .mask = 0xfff8, .match = 0x48e0, .diagnostic = OPCODE,
+     .words = {0x48e7, 0x303e}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1004,
+     .regs_after = {{A7, 0x7fe4}},
+     .ram_after = {{0x7ffc, 4, 0x1e00}, {0x7ff8, 4, 0x1d00}, {0x7ff4, 4, 0x1c00}, {0x7ff0, 4, 0x1b00},
+                   {0x7fec, 4, 0x1a00}, {0x7fe8, 4, 0x00000003}, {0x7fe4, 4, 0x99aabbcc}}},
+    {.name = "movem.l A1/A7,-(A7) stores the initial A7", .mask = 0xfff8, .match = 0x48e0, .diagnostic = OPCODE,
+     .words = {0x48e7, 0x0041}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1004,
+     .regs_after = {{A7, 0x7ff8}}, .ram_after = {{0x7ffc, 4, 0x8000}, {0x7ff8, 4, 0x1900}}},
+    {.name = "movem.l D0/A0,-(A0) stores the initial A0", .mask = 0xfff8, .match = 0x48e0, .diagnostic = OPCODE,
+     .words = {0x48e0, 0x8080}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1004,
+     .regs_after = {{A0, 0x17f8}}, .ram_after = {{0x17fc, 4, 0x1800}, {0x17f8, 4, 0x11223344}}},
+    {.name = "movem.l all sixteen,-(A7)", .mask = 0xfff8, .match = 0x48e0, .diagnostic = OPCODE,
+     .words = {0x48e7, 0xffff}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1004,
+     .regs_after = {{A7, 0x7fc0}},
+     .ram_after = {{0x7ffc, 4, 0x8000}, {0x7ff8, 4, 0x1e00}, {0x7ff4, 4, 0x1d00}, {0x7ff0, 4, 0x1c00},
+                   {0x7fec, 4, 0x1b00}, {0x7fe8, 4, 0x1a00}, {0x7fe4, 4, 0x1900}, {0x7fe0, 4, 0x1800},
+                   {0x7fdc, 4, 0x00008000}, {0x7fd8, 4, 0x80000000}, {0x7fd4, 4, 0x0000fffe},
+                   {0x7fd0, 4, 0xddeeff00}, {0x7fcc, 4, 0x00000003}, {0x7fc8, 4, 0x99aabbcc},
+                   {0x7fc4, 4, 0x55667788}, {0x7fc0, 4, 0x11223344}}},
+    {.name = "movem.l empty mask,-(A7)", .mask = 0xfff8, .match = 0x48e0, .diagnostic = OPCODE,
+     .words = {0x48e7, 0x0000}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1004},
+    {.name = "movem.l (A7)+,D2-D3/A2-A6", .mask = 0xfff8, .match = 0x4cd8, .diagnostic = OPCODE,
+     .words = {0x4cdf, 0x7c0c}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1004,
+     .ram = {{0x8000, 4, 0x80000001}, {0x8004, 4, 2}, {0x8008, 4, 3}, {0x800c, 4, 4}, {0x8010, 4, 5},
+             {0x8014, 4, 6}, {0x8018, 4, 7}},
+     .regs_after = {{D2, 0x80000001}, {D3, 2}, {A2, 3}, {A3, 4}, {A4, 5}, {A5, 6}, {A6, 7}, {A7, 0x801c}}},
+    {.name = "movem.l (A7)+,D0/A7 keeps the final A7", .mask = 0xfff8, .match = 0x4cd8, .diagnostic = OPCODE,
+     .words = {0x4cdf, 0x8001}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1004,
+     .ram = {{0x8000, 4, 0xaaaaaaaa}, {0x8004, 4, 0x1234}},
+     .regs_after = {{D0, 0xaaaaaaaa}, {A7, 0x8008}}},
+    {.name = "movem.l (A0)+,A0-A1", .mask = 0xfff8, .match = 0x4cd8, .diagnostic = OPCODE,
+     .words = {0x4cd8, 0x0300}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1004,
+     .ram = {{0x1800, 4, 0x1111}, {0x1804, 4, 0x2222}}, .regs_after = {{A0, 0x1808}, {A1, 0x2222}}},
+    /* JSR and RTS, PRM section 4: the return address is the following
+     * instruction; (A7) is read before the push. No condition codes. */
+    {.name = "jsr (A6)", .mask = 0xfff8, .match = 0x4e90, .diagnostic = OPCODE,
+     .words = {0x4e96}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1e00,
+     .regs_after = {{A7, 0x7ffc}}, .ram_after = {{0x7ffc, 4, 0x1002}}},
+    {.name = "jsr (A7)", .mask = 0xfff8, .match = 0x4e90, .diagnostic = OPCODE,
+     .words = {0x4e97}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x8000,
+     .regs_after = {{A7, 0x7ffc}}, .ram_after = {{0x7ffc, 4, 0x1002}}},
+    {.name = "jsr abs.l", .mask = 0xffff, .match = 0x4eb9, .diagnostic = OPCODE,
+     .words = {0x4eb9, 0x0000, 0x419e}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x419e,
+     .regs_after = {{A7, 0x7ffc}}, .ram_after = {{0x7ffc, 4, 0x1006}}},
+    {.name = "rts", .mask = 0xffff, .match = 0x4e75, .diagnostic = OPCODE,
+     .words = {0x4e75}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x2000,
+     .ram = {{0x8000, 4, 0x2000}}, .regs_after = {{A7, 0x8004}}},
+    /* Bcc and BRA, PRM section 4 and table 3-19: the displacement is relative to
+     * the opcode address plus two. */
+    {.name = "bcc.s taken", .mask = 0xff00, .match = 0x6400, .diagnostic = OPCODE,
+     .words = {0x6408}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x100a},
+    {.name = "bcs.s taken", .mask = 0xff00, .match = 0x6500, .diagnostic = OPCODE,
+     .words = {0x6506}, .sr = 0x2701, .sr_after = 0x2701, .pc_after = 0x1008},
+    {.name = "bgt.s taken", .mask = 0xff00, .match = 0x6e00, .diagnostic = OPCODE,
+     .words = {0x6e1c}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x101e},
+    {.name = "bls.s taken", .mask = 0xff00, .match = 0x6300, .diagnostic = OPCODE,
+     .words = {0x6302}, .sr = 0x2704, .sr_after = 0x2704, .pc_after = 0x1004},
+    {.name = "bne.s backward", .mask = 0xff00, .match = 0x6600, .diagnostic = SAME,
+     .words = {0x66b4}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x0fb6},
+    {.name = "bpl.s taken", .mask = 0xff00, .match = 0x6a00, .diagnostic = OPCODE,
+     .words = {0x6a0c}, .sr = 0x2717, .sr_after = 0x2717, .pc_after = 0x100e},
+    {.name = "bpl.s not taken", .mask = 0xff00, .match = 0x6a00, .diagnostic = OPCODE,
+     .words = {0x6a0c}, .sr = 0x2708, .sr_after = 0x2708, .pc_after = 0x1002},
+    {.name = "bra.s backward", .mask = 0xff00, .match = 0x6000, .diagnostic = SAME,
+     .words = {0x60fa}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x0ffc},
+    {.name = "bra.w", .mask = 0xffff, .match = 0x6000, .diagnostic = SAME,
+     .words = {0x6000, 0x000a}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x100c},
+    /* DBF, PRM section 4 "DBcc": the low word counts down and -1 falls through. */
+    {.name = "dbf D0 branches", .mask = 0xfff8, .match = 0x51c8, .diagnostic = OPCODE,
+     .words = {0x51c8, 0xfffe}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1000,
+     .regs_after = {{D0, 0x11223343}}},
+    {.name = "dbf D1 expires", .mask = 0xfff8, .match = 0x51c8, .diagnostic = OPCODE,
+     .words = {0x51c9, 0xfffe}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1004,
+     .regs = {{D1, 0xabcd0000}}, .regs_after = {{D1, 0xabcdffff}}},
+    {.name = "nop", .mask = 0xffff, .match = 0x4e71, .diagnostic = SAME,
+     .words = {0x4e71}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1002},
+    /* STOP and MOVE to SR, PRM section 6. The implemented bits are T, S, the
+     * interrupt mask and CCR ($A71F); the others read as zero. */
+    {.name = "stop #$2000", .mask = 0xffff, .match = 0x4e72, .diagnostic = SAME,
+     .words = {0x4e72, 0x2000}, .sr = 0x271f, .sr_after = 0x2000, .pc_after = 0x1004},
+    {.name = "stop #$7fff drops unused bits", .mask = 0xffff, .match = 0x4e72, .diagnostic = STATUS,
+     .words = {0x4e72, 0x7fff}, .sr = 0x2700, .sr_after = 0x271f, .pc_after = 0x1004},
+    {.name = "stop #$78e0 drops unused bits", .mask = 0xffff, .match = 0x4e72, .diagnostic = STATUS,
+     .words = {0x4e72, 0x78e0}, .sr = 0x271f, .sr_after = 0x2000, .pc_after = 0x1004},
+    {.name = "move #$2700,SR", .mask = 0xffff, .match = 0x46fc, .diagnostic = OPCODE,
+     .words = {0x46fc, 0x2700}, .sr = 0x201f, .sr_after = 0x2700, .pc_after = 0x1004},
+    {.name = "move #$7fff,SR drops unused bits", .mask = 0xffff, .match = 0x46fc, .diagnostic = OPCODE,
+     .words = {0x46fc, 0x7fff}, .sr = 0x2700, .sr_after = 0x271f, .pc_after = 0x1004},
+    {.name = "move #$78e0,SR drops unused bits", .mask = 0xffff, .match = 0x46fc, .diagnostic = OPCODE,
+     .words = {0x46fc, 0x78e0}, .sr = 0x271f, .sr_after = 0x2000, .pc_after = 0x1004},
 };
 
 /* Near misses of the listed pairs. Each must fault in every profile. */
@@ -178,6 +272,53 @@ static const uint16_t unlisted[] = {
     0x3008, 0x2038, 0x2090, 0x3048, 0x207c, 0x2050, 0x31c0, 0x21c0,
     0x43f8, 0x41fa, 0x4ffa,         /* LEA abs.W and d16(PC) */
     0x4250, 0x4280,                 /* CLR.W (An), CLR.L Dn */
+    0x4890, 0x48a0, 0x48d0, 0x4ce8, /* MOVEM.W and unlisted MOVEM.L modes */
+    0x4ea8, 0x4eb8, 0x4ed0,         /* JSR d16(An) and abs.W, JMP */
+    0x6100, 0x6a00, 0x6b02,         /* BSR, BPL.W, BMI */
+    0x46c0, 0x40c0,                 /* other status-register moves */
+};
+
+/* Faults of the new forms. A part-way failure commits nothing and reports the
+ * first failing address. */
+typedef struct {
+    const char *name;
+    uint16_t words[3];
+    reg_value regs[2];
+    ram_value ram[1];
+    uint32_t pc;                   /* zero means $1000 */
+    jw_fault fault;
+    uint32_t address;
+} failure;
+static const failure failures[] = {
+    {.name = "movem push below address zero", .words = {0x48e7, 0xe000}, .regs = {{A7, 8}},
+     .fault = JW_FAULT_ADDRESS, .address = 0xfffffffc},
+    {.name = "movem pop past the end of RAM", .words = {0x4cd8, 0x0007}, .regs = {{A0, 0x1ffff8}},
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "movem push into a device", .words = {0x48e0, 0x8000}, .regs = {{A0, 0xf00404}},
+     .fault = JW_FAULT_ADDRESS, .address = 0xf00400},
+    {.name = "movem pop from a device", .words = {0x4cd8, 0x0001}, .regs = {{A0, 0xf00400}},
+     .fault = JW_FAULT_ADDRESS, .address = 0xf00400},
+    {.name = "movem push with an odd base", .words = {0x48e0, 0x8000}, .regs = {{A0, 0x1801}},
+     .fault = JW_FAULT_ADDRESS, .address = 0x17fd},
+    {.name = "clr.l into a device", .words = {0x42a0}, .regs = {{A0, 0xf00404}},
+     .fault = JW_FAULT_ADDRESS, .address = 0xf00400},
+    {.name = "clr.l whose successor is outside RAM", .words = {0x42a7}, .pc = 0x1ffffe,
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "jsr to an odd target", .words = {0x4e90}, .regs = {{A0, 0x1001}},
+     .fault = JW_FAULT_ADDRESS, .address = 0x1001},
+    {.name = "jsr outside RAM", .words = {0x4eb9, 0x0020, 0x0000},
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "jsr with no stack room", .words = {0x4e90}, .regs = {{A7, 2}},
+     .fault = JW_FAULT_ADDRESS, .address = 0xfffffffe},
+    {.name = "rts to an odd target", .words = {0x4e75}, .ram = {{0x8000, 4, 0x1001}},
+     .fault = JW_FAULT_ADDRESS, .address = 0x1001},
+    {.name = "rts past the end of RAM", .words = {0x4e75}, .regs = {{A7, 0x1ffffe}},
+     .fault = JW_FAULT_ADDRESS, .address = 0x1ffffe},
+    {.name = "stop with trace set", .words = {0x4e72, 0xf8e0}, .fault = JW_FAULT_STATUS, .address = 0x1002},
+    {.name = "stop with supervisor clear", .words = {0x4e72, 0x58e0}, .fault = JW_FAULT_STATUS, .address = 0x1002},
+    {.name = "move to SR with trace set", .words = {0x46fc, 0xf8e0}, .fault = JW_FAULT_STATUS, .address = 0x1002},
+    {.name = "move to SR with supervisor clear", .words = {0x46fc, 0x58e0},
+     .fault = JW_FAULT_STATUS, .address = 0x1002},
 };
 
 static uint32_t *register_field(jw_state *s, unsigned reg)
@@ -246,6 +387,51 @@ static int run_row(jw_machine *m, jw_machine *expected, const row *r, uint32_t p
     return 0;
 }
 
+static int run_failure(jw_machine *m, jw_machine *before, const failure *f, uint32_t profile)
+{
+    unsigned i;
+    set_up(m, profile, f->words, 3, 0x271f);
+    for (i = 0; i < 2 && f->regs[i].reg; ++i) *register_field(&m->state, f->regs[i].reg) = f->regs[i].value;
+    if (f->ram[0].width) store(m, f->ram[0].address, f->ram[0].width, f->ram[0].value);
+    if (f->pc) {
+        m->state.pc = f->pc;
+        store(m, f->pc, 2, f->words[0]);
+    }
+    CHECK(!refused(m, before, f->fault));
+    CHECK(m->state.fault_address == f->address);
+    return 0;
+}
+/* MOVE to SR lowers the mask; a pending TOM interrupt then pushes the stored
+ * value and RTE accepts it. */
+static int interrupt_after_move_to_status(jw_machine *m, uint32_t profile)
+{
+    static const uint16_t words[] = {0x46fc, 0x78e0};
+    static const uint8_t frame[] = {0x20, 0x00, 0x00, 0x00, 0x10, 0x04};
+    jw_advance_result r;
+    set_up(m, profile, words, 2, 0x2700);
+    m->state.tom.enabled = m->state.tom.pending = 1;
+    store(m, 0x100, 4, 0x2000);
+    store(m, 0x2000, 2, 0x4e73);
+    CHECK(jw_machine_advance(m, 1, &pressed, &r) == JW_OK && r.retired_instructions == 1);
+    CHECK(m->state.sr == 0x2000 && !m->state.interrupt_entries);
+    CHECK(jw_machine_advance(m, 1, &pressed, &r) == JW_OK && r.interrupt_entries == 1);
+    CHECK(m->state.pc == 0x2000 && m->state.sp == 0x7ffa && !memcmp(m->ram+0x7ffa, frame, sizeof(frame)));
+    m->state.tom.pending = 0;
+    CHECK(jw_machine_advance(m, 1, &pressed, &r) == JW_OK && r.retired_instructions == 1);
+    CHECK(m->state.sr == 0x2000 && m->state.pc == 0x1004 && m->state.sp == 0x8000);
+    return 0;
+}
+/* A frame written by the guest with an unused bit is still refused. */
+static int rte_refuses_unused_bit(jw_machine *m, jw_machine *before, uint32_t profile)
+{
+    static const uint16_t words[] = {0x4e73};
+    set_up(m, profile, words, 1, 0x2700);
+    store(m, 0x8000, 2, 0x2800);
+    store(m, 0x8002, 4, 0x2000);
+    CHECK(!refused(m, before, JW_FAULT_STATUS));
+    return 0;
+}
+
 int main(void)
 {
     const jw_config config = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD};
@@ -272,6 +458,18 @@ int main(void)
                 return 1;
             }
         }
+    for (profile = 1; profile <= 3; ++profile) {
+        CHECK(!rte_refuses_unused_bit(m, other, profile));
+        if (profile == JW_PROFILE_DIAGNOSTIC_NTSC) continue;
+        CHECK(!interrupt_after_move_to_status(m, profile));
+        for (i = 0; i < sizeof(failures)/sizeof(failures[0]); ++i)
+            if (run_failure(m, other, &failures[i], profile)) {
+                fprintf(stderr, "failure \"%s\" profile %lu: fault=%lu at %08lx\n", failures[i].name,
+                        (unsigned long)profile, (unsigned long)m->state.fault,
+                        (unsigned long)m->state.fault_address);
+                return 1;
+            }
+    }
     jw_machine_destroy(m);
     free(other);
     return 0;
