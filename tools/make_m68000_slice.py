@@ -170,7 +170,43 @@ TRACER = [
     ("EXT.l", "8aa149103720d7cdfd17ce1646ab381e0bf0baa41039c20e153851ff8d46b4af", [(0xFFF8, 0x48C0)]),
 ]
 
-SETS = {"base": BASE, "tracer": TRACER}
+def rx(name, digest, base):
+    """A two-pair family: the Dn,Dn form and the -(An),-(An) form."""
+    return (name, digest, [(0xF1F8, base), (0xF1F8, base | 8)])
+
+
+STACK = [
+    rx("ADDX.b", "c58e24dcb3e5ea07788d9ee98bde51305c3fd3ebdf18979b7dc95ed279fe8cea", 0xD100),
+    rx("ADDX.w", "f3d1f3a1f255452fcb0b83479510b006bc777d0a7fd1092a12942b3ff4af1785", 0xD140),
+    rx("ADDX.l", "9fcaee5fe1c5f3c601ba68e21f77f7f73cda56c304a990991448854e290aab2e", 0xD180),
+    rx("SUBX.b", "d9a014be40dbf81806cecd5368dd36d3f1754ec722a26530bb4bf230b86d2cc6", 0x9100),
+    rx("SUBX.w", "1dcd356421bb89060f77f39168c13e9ca3449154b02988b1e1f252bb16526c61", 0x9140),
+    rx("SUBX.l", "a54c7d57e876476db168e6da544da6455788158cba5f5468227ec78bca0872c9", 0x9180),
+    rx("ABCD", "8d84455744247f93c3127efdd13ec706296dc9e85b8bd66ef04b60a2c5a14a1d", 0xC100),
+    rx("SBCD", "09954ec662dfded16bdd367792ce120b83659213a3a41ebd0b9caafdcb36fa46", 0x8100),
+    ("EXG", "6d1990dc8615dd2e0cb7193255e537827902f863ba09414c5e6091287b41de87",
+     [(0xF1F8, 0xC140), (0xF1F8, 0xC148), (0xF1F8, 0xC188)]),
+    ("MOVEP.w", "56e94fc662c68e7657c61d09849c8b20c986987be133b3f871aeab8956623d4c",
+     [(0xF1F8, 0x0108), (0xF1F8, 0x0188)]),
+    ("MOVEP.l", "3af21c3ebb5fb4c142df3c2dbce25a5fb651c4a804d3691ca3f3a06c6365b16a",
+     [(0xF1F8, 0x0148), (0xF1F8, 0x01C8)]),
+    ("LINK", "cb1ab4e4f812c11eef19b980e52401c0ce2ea82551be26fadb9406daa2e6d550",
+     [(0xFFF8, 0x4E50)]),
+    ("UNLINK", "ed9327770747232b80cec2c1b0c8fabdfef2f1067af78a6b21f7c20b407d78e4",
+     [(0xFFF8, 0x4E58)]),
+    ("BSR", "5e071f3914e0495a22e7e7d61848c3193e9c3b8f27a70bfa35d083f1e66b458f",
+     [bcc(0x61), (0xFFFF, 0x6100)]),
+    ("RTR", "05f83705c724ca94f9af80b9afab3800fee92c94c9a398a8fd774c9604727f6c",
+     [(0xFFFF, 0x4E77)]),
+    ("ANDItoCCR", "22e73b8f5c22b375d23f901856f13a9fbe463e4ae1f8a88a12dc640bc8bd878d",
+     [(0xFFFF, 0x023C)]),
+    ("ORItoCCR", "34a23aee7ddcfdf113e988ab71d8f093512193d421b17f3abfdf356ff3663c92",
+     [(0xFFFF, 0x003C)]),
+    ("EORItoCCR", "9874e4db5b0dc5b6f68b8d8de947a1a80b50ca5d9fe0fd1faf5946112d2ca91f",
+     [(0xFFFF, 0x0A3C)]),
+]
+
+SETS = {"base": BASE, "tracer": TRACER, "stack": STACK}
 
 
 def normalise(entry):

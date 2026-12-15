@@ -300,6 +300,18 @@ same upstream commit. It holds two families, EXT.w and EXT.l, with 200 compared
 cases each. The slice is written by the same script with `--set tracer`; the
 harness binds each slice to its own pinned table by order.
 
+The second addition is `tests/data/m68000-breadth-2.bin` (SHA-256
+`be98d72a41ccc2da89a7f4c114d0773b59c103999831512311b7252bc3f74e22`) from the
+same upstream commit, written with `--set stack`. It holds 18 families with 200
+compared cases each, 3,600 in all: ADDX and SUBX in byte, word and long size
+(register and predecrement pairs), ABCD, SBCD, EXG, MOVEP in word and long
+size, LINK, UNLK (file name UNLINK), BSR, RTR and ANDI, ORI and EORI to CCR.
+The only case left out is a raised address error: ADDX.w 817, ADDX.l 829,
+SUBX.w 854, SUBX.l 827, UNLINK 1,115, BSR 1,271 and RTR 1,215 cases; every
+other reason (addressing mode not listed, privilege, written status, divide by
+zero) removes none in these families. The cases are MAME-generated and
+MIT-licensed (`tests/SingleStepTests-MIT.txt`) like the other slices.
+
 The check pins the compared count of each listed instruction pair, checks every
 opcode against its recorded pair and rejects a repeated case. Some pairs have
 little or no corpus evidence: `BRA.W` has no case in the slice, so only its
@@ -315,6 +327,7 @@ files into a new directory outside the repository and run
 ```sh
 python3 -I tools/make_m68000_slice.py CORPUS_DIRECTORY tests/data/m68000-slice.bin
 python3 -I tools/make_m68000_slice.py --set tracer CORPUS_DIRECTORY tests/data/m68000-breadth-1.bin
+python3 -I tools/make_m68000_slice.py --set stack CORPUS_DIRECTORY tests/data/m68000-breadth-2.bin
 ```
 
 The script lists the files a set needs with `--list-sources SET`.

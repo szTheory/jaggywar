@@ -78,10 +78,33 @@ static const family_rule tracer_families[] = {
     {"EXT.l", 200, 4, 0, {{0xfff8,0x48c0,200}}}
 };
 
+/* Slice 2: tests/data/m68000-breadth-2.bin (set stack). */
+static const family_rule stack_families[] = {
+    {"ADDX.b", 200, 4, 0, {{0xf1f8,0xd100,100}, {0xf1f8,0xd108,100}}},
+    {"ADDX.w", 200, 4, 0, {{0xf1f8,0xd140,100}, {0xf1f8,0xd148,100}}},
+    {"ADDX.l", 200, 4, 0, {{0xf1f8,0xd180,100}, {0xf1f8,0xd188,100}}},
+    {"SUBX.b", 200, 4, 0, {{0xf1f8,0x9100,100}, {0xf1f8,0x9108,100}}},
+    {"SUBX.w", 200, 4, 0, {{0xf1f8,0x9140,100}, {0xf1f8,0x9148,100}}},
+    {"SUBX.l", 200, 4, 0, {{0xf1f8,0x9180,100}, {0xf1f8,0x9188,100}}},
+    {"ABCD", 200, 4, 0, {{0xf1f8,0xc100,100}, {0xf1f8,0xc108,100}}},
+    {"SBCD", 200, 4, 0, {{0xf1f8,0x8100,100}, {0xf1f8,0x8108,100}}},
+    {"EXG", 200, 4, 0, {{0xf1f8,0xc140,67}, {0xf1f8,0xc148,67}, {0xf1f8,0xc188,66}}},
+    {"MOVEP.w", 200, 4, 0, {{0xf1f8,0x0108,100}, {0xf1f8,0x0188,100}}},
+    {"MOVEP.l", 200, 4, 0, {{0xf1f8,0x0148,100}, {0xf1f8,0x01c8,100}}},
+    {"LINK", 200, 4, 0, {{0xfff8,0x4e50,200}}},
+    {"UNLINK", 200, 4, 0, {{0xfff8,0x4e58,200}}},
+    {"BSR", 200, 4, 0, {{0xff00,0x6100,194}, {0xffff,0x6100,6}}},
+    {"RTR", 200, 4, 0, {{0xffff,0x4e77,200}}},
+    {"ANDItoCCR", 200, 4, 0, {{0xffff,0x023c,200}}},
+    {"ORItoCCR", 200, 4, 0, {{0xffff,0x003c,200}}},
+    {"EORItoCCR", 200, 4, 0, {{0xffff,0x0a3c,200}}}
+};
+
 #define PIN_COUNT(table) ((unsigned)(sizeof(table)/sizeof((table)[0])))
 static const slice_rule slice_table[] = {
     {base_families, PIN_COUNT(base_families)},
-    {tracer_families, PIN_COUNT(tracer_families)}
+    {tracer_families, PIN_COUNT(tracer_families)},
+    {stack_families, PIN_COUNT(stack_families)}
 };
 #define SLICES PIN_COUNT(slice_table)
 
