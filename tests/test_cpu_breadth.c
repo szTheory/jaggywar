@@ -11,7 +11,8 @@
  *                             --partial-commit]
  *        jw-test-cpu-breadth --audit [--source-dir DIR] [--build-dir DIR]
  *                            [--drop-flag | --duplicate-row | --hide-vector | --drop-digest |
- *                             --wrong-figure | --structure-only | --leave-pending]
+ *                             --wrong-figure | --structure-only | --leave-pending |
+ *                             --drop-class-row | --drop-p4-flag]
  * Every flag but --audit alone is a negative control and must exit 1. The audit
  * checks the evidence of every form row, over the final tables only. */
 #include "cpu_rows.h"
@@ -1859,7 +1860,8 @@ static int partial_commit(jw_machine *m, jw_machine *before)
 #define AUDIT_MAX_TEXT (4u << 20)
 
 enum { AUDIT_NONE, AUDIT_DROP_FLAG, AUDIT_DUPLICATE_ROW, AUDIT_HIDE_VECTOR, AUDIT_DROP_DIGEST,
-       AUDIT_WRONG_FIGURE, AUDIT_STRUCTURE_ONLY, AUDIT_LEAVE_PENDING, AUDIT_DROP_CLASS_ROW };
+       AUDIT_WRONG_FIGURE, AUDIT_STRUCTURE_ONLY, AUDIT_LEAVE_PENDING, AUDIT_DROP_CLASS_ROW,
+       AUDIT_DROP_P4_FLAG };
 
 /* The whole of a text file below a directory, or NULL. */
 static char *audit_read(const char *directory, const char *name)
@@ -2273,6 +2275,7 @@ static int audit(int argc, char **argv)
         else if (control == AUDIT_NONE && !strcmp(argv[i], "--structure-only")) control = AUDIT_STRUCTURE_ONLY;
         else if (control == AUDIT_NONE && !strcmp(argv[i], "--leave-pending")) control = AUDIT_LEAVE_PENDING;
         else if (control == AUDIT_NONE && !strcmp(argv[i], "--drop-class-row")) control = AUDIT_DROP_CLASS_ROW;
+        else if (control == AUDIT_NONE && !strcmp(argv[i], "--drop-p4-flag")) control = AUDIT_DROP_P4_FLAG;
         else return audit_fail("audit_usage", "unknown argument");
     }
     (void)&pair_matches; /* the pair table's helper is unused here; its header stays unchanged */
@@ -2322,9 +2325,19 @@ static int audit(int argc, char **argv)
         free(copy);
         CHECK(command_script);
     }
+    if (control == AUDIT_DROP_CLASS_ROW || control == AUDIT_DROP_P4_FLAG) {
+        /* These two controls change only the profile 4 rows: run only the audit that reads them. */
+        status = audit_b_profile4(control == AUDIT_DROP_CLASS_ROW ? 0 : -1, control == AUDIT_DROP_P4_FLAG ? 0 : -1);
+        free(contract);
+        free(page);
+        free(command_script);
+        jw_machine_destroy(m);
+        free(other);
+        return status ? 1 : 0;
+    }
     status |= audit_a(forms, count);
     status |= audit_b(forms, count);
-    status |= audit_b_profile4(control == AUDIT_DROP_CLASS_ROW ? 0 : -1, -1);
+    status |= audit_b_profile4(-1, -1);
     status |= audit_c(m, other, forms, count, hidden);
     status |= audit_d(contract, command_script);
     status |= audit_e(page, forms, count);

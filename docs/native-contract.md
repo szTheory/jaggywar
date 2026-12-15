@@ -457,6 +457,10 @@ divide frames. Only one RTE case that executes survives the status filter,
 because the upstream draws random restored status registers; the RTE evidence of
 this slice is therefore almost entirely the privilege violation. The slice is
 sampling evidence from one emulator and is not independent silicon evidence.
+It covers privilege and frame mechanics for the exception kinds named above;
+it holds no trace, address-error or bus-error frame (the address-error cases are
+left out and the trace bit is refused by the machine), no zero-divide frame (the
+upstream has none) and no plain illegal-word frame beyond the line families.
 Its TRAPV cases in particular are sampling only, because the upstream says its
 TRAPV cases are not verified; the manual-derived vectors stay the primary
 evidence for TRAPV.

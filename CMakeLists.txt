@@ -964,7 +964,7 @@ endif()
   jw_c_target(jw-test-cpu-breadth)
   add_test(NAME jw_cpu_breadth COMMAND jw-test-cpu-breadth)
   set_tests_properties(jw_cpu_breadth PROPERTIES TIMEOUT 20)
-  # The final evidence audit and its eight negative controls. The bare executable
+  # The final evidence audit and its nine negative controls. The bare executable
   # reads the documents and the generated corpus script from the paths compiled in.
   target_compile_definitions(jw-test-cpu-breadth PRIVATE
     JW_AUDIT_SOURCE_DIR="${CMAKE_SOURCE_DIR}" JW_AUDIT_BUILD_DIR="${CMAKE_BINARY_DIR}")
@@ -989,6 +989,7 @@ audit_run(--wrong-figure 1 audit_e)
 audit_run(--structure-only 1 audit_f)
 audit_run(--leave-pending 1 audit_g)
 audit_run(--drop-class-row 1 \"audit_b: slice 6 family ILLEGAL_LINEA.p4 pair f000/a000 equals 0 corpus rows\")
+audit_run(--drop-p4-flag 1 \"audit_b: slice 6 family TRAP.p4 pair fff0/4e40 equals 0 corpus rows\")
 ")
   add_test(NAME jw_cpu_breadth_audit COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_BINARY_DIR}/CpuBreadthAudit.cmake")
   set_tests_properties(jw_cpu_breadth_audit PROPERTIES TIMEOUT 120)
