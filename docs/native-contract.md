@@ -142,16 +142,40 @@ D0–D7 start zero, SR is 0x2700, PC/SP come from the direct-load envelope. Supp
 forms are NOP, MOVEQ, MOVE.W/L immediate to abs.l, MOVE.W/L abs.l to Dn, MOVE.L Dn
 to abs.l, ADDQ.W/L Dn, CMPI.W/L Dn, BRA/BNE byte/word and supervisor STOP. No other
 addressing modes or instructions are implied. RTE and the selected TOM timer IRQ are available; see the
-[precise register/frame/tick policy](diagnostic.md#tom-timer-interrupt-and-return-variant). Status must remain supervisor, non-trace, with only mask/CCR bits;
-unsupported status changes fault. Architectural semantics follow the linked
+[precise register/frame/tick policy](diagnostic.md#tom-timer-interrupt-and-return-variant). Status must remain supervisor, non-trace.
+In profiles 2 and 3, STOP and MOVE to SR ignore the unused SR bits and store
+them as zero, as the 68000 does; a value that sets T or clears S faults with
+`JW_FAULT_STATUS`. The diagnostic profile still faults on unused SR bits in
+STOP. RTE refuses a restored value with T, a clear S or an unused bit in every
+profile. Architectural semantics follow the linked
 [Motorola reference](https://www.nxp.com/docs/en/reference-manual/M68000PRM.pdf).
 
-Profiles 2 and 3 additionally accept MOVE.B/W/L Dn to Dn, immediate to Dn, Dn to
-`(An)`/`(An)+`, and `(An)`/`(An)+` to Dn; LEA abs.L and signed d16(An);
-SUBQ.W/L Dn; ADDQ/SUBQ.L An; ANDI.W immediate to Dn; DBRA word displacement;
-and BHI/BLS/BCC/BCS/BEQ/BGE/BLT/BGT/BLE byte/word displacement. New address modes use A0–A6
-only; `sp` is the sole A7 representation. Other shapes, including memory to
-memory, predecrement, indexed modes and byte MMIO, remain unsupported.
+Profiles 2 and 3 implement a partial 68000. In addition to the forms above they
+accept only these, and every other encoding faults with
+`JW_FAULT_UNSUPPORTED_OPCODE`. `#` is an immediate, `abs` an absolute address,
+`d16` a signed displacement and `(d8,An,Xn)` the indexed mode.
+
+| Group | Accepted forms |
+|---|---|
+| MOVE.B | Dn, `(An)`, `(An)+` or # to Dn; Dn to `(An)` or `(An)+`; `d16(An)` to `(An)+` |
+| MOVE.W | Dn, `(An)`, `(An)+`, `d16(An)` or # to Dn; Dn to `(An)`, `(An)+` or abs.L |
+| MOVE.L | Dn, An, `(An)`, `(An)+`, `d16(An)` or # to Dn; Dn or An to `(An)+`, `-(An)` or `d16(An)`; Dn to `(An)` or abs.L; # to abs.L |
+| MOVEA | MOVEA.L Dn or An to An; MOVEA.W # to An |
+| Address and stack | LEA abs.L, `d16(An)`, `(d8,An,Xn)`; PEA abs.W, abs.L |
+| Multiple registers | MOVEM.L registers to `-(An)`; `(An)+` to registers |
+| Add and subtract | ADD.W Dn to Dn; ADD.L Dn, An, `(An)` or `d16(An)` to Dn; ADDA.L and SUBA.L Dn or An to An; SUB.L Dn or An to Dn; ADDI.W/L # to Dn; ADDQ.W/L # to Dn; SUBQ.W/L # to Dn; ADDQ.L and SUBQ.L # to An; ADDQ.L # to abs.L; NEG.B/L Dn |
+| Compare and test | CMP.L An or `d16(An)` to Dn; CMPA.L An to An; CMPI.W/L # to Dn; TST.B/W Dn; BTST # in Dn |
+| Logic | AND.L Dn or `d16(An)` to Dn; ANDI.W/L # to Dn; NOT.B Dn; CLR.W Dn; CLR.L `-(An)`; SWAP Dn |
+| Shifts | ASR.L, LSR.L and LSL.L by # on Dn |
+| Multiply and divide | MULU.W Dn or `d16(An)` to Dn; DIVU.W Dn to Dn |
+| Control flow | BRA byte/word; BNE, BHI, BLS, BCC, BCS, BEQ, BGE, BLT, BGT and BLE byte/word; BPL byte; DBF (DBRA); JSR `(An)` and abs.L; RTS |
+| Status | MOVE # to SR; STOP, RTE and NOP as above |
+
+A7 is an ordinary operand wherever An appears in the LEA, MOVEA, MOVEM, JSR,
+CLR.L, add, subtract and compare forms above, in `d16(An)` to `(An)+` (MOVE.B),
+in `d16(An)` to Dn and Dn to `(An)+` (MOVE.W), and in every MOVE.L form except
+Dn to `(An)+`. Its value lives in `sp`, and a byte step on A7 is two. The other
+older MOVE forms stay limited to A0 through A6. Byte MMIO remains unsupported.
 
 The signed branches use N, Z and V and preserve the condition codes. The
 required CPU check exercises both displacement widths and directions using
@@ -166,16 +190,58 @@ zero-based record index. The MIT notice is in `tests/SingleStepTests-MIT.txt`.
 These are MAME-generated comparisons of instruction semantics. They do not
 qualify physical CPU, prefetch or Jaguar bus timing.
 
-Byte RAM may be odd. MOVE and ANDI preserve X and upper Dn bits outside their
-size, set N/Z from that size and clear V/C. SUBQ updates X from borrow; CMP
-preserves X. LEA computes a wrapping 32-bit address without dereferencing it
-or changing flags; an inaccessible result faults only on later access.
-Address-register quick operations preserve CCR. DBRA preserves all flags and
-upper Dn, decrements its low word and branches unless that word becomes FFFF;
-its signed displacement is relative to opcode+2. All additions validate complete
-extensions, operand accesses and the successor PC before committing the candidate
-state and at most one write. Failed instructions also preserve input, EA increments,
-device state and work counters; only documented fault metadata changes.
+Byte RAM may be odd. Data-register results keep the bits outside the operation
+size. MOVE, AND, ANDI, NOT, CLR, SWAP, TST, MULU and DIVU preserve X, set N/Z
+from the operand or result (the quotient for DIVU) and clear V/C. ADD, ADDI,
+ADDQ, SUB, SUBQ and NEG set X from carry or borrow; CMP, CMPA and CMPI preserve
+X. Shifts put the last bit shifted out in C and X and clear V. BTST changes only
+Z. LEA computes a wrapping 32-bit address without dereferencing it or changing
+flags; an inaccessible result faults only on later access. MOVEA, ADDA, SUBA and
+ADDQ/SUBQ to An preserve CCR. DBRA preserves all flags and upper Dn, decrements
+its low word and branches unless that word becomes FFFF; its signed displacement
+is relative to opcode+2.
+
+DIVU.W with a zero divisor faults with `JW_FAULT_DIVIDE_BY_ZERO`. No state
+changes, the fault address is the instruction address and no 68000 exception is
+taken. A quotient above FFFF leaves the destination unchanged, sets N and V,
+clears Z and C and keeps X. Motorola leaves N and Z undefined there; they
+follow the corpus described below.
+
+The forms added for profiles 2 and 3 validate complete extensions, operand
+accesses and the successor PC before committing the candidate state and a bounded list of up to
+16 writes, applied together. Multiple-register transfers, PEA, JSR, RTS, CLR.L
+and ADDQ.L to abs.L reach RAM only. Failed instructions also preserve input, EA
+increments, device state and work counters; only documented fault metadata
+changes.
+
+The CPU check compares single instructions with a committed slice,
+`tests/data/m68000-slice.bin` (SHA-256
+`ceed8abf62bb5d4cc68058e2145e1250d7f0f4f2efc6687a3154eb7032596d01`), extracted
+from the
+[SingleStepTests m68000 corpus](https://github.com/SingleStepTests/m68000/tree/64b253116a3de04aaac4346c43680960dc9b67e5/v1)
+at commit `64b253116a3de04aaac4346c43680960dc9b67e5`. It holds 39 families and
+6658 compared cases: 200 per family, except where fewer are usable: ADD.w 132,
+BTST 40, CMP.w 28, DBcc 72, MOVE.b 51, MOVE.w 113, MOVEA.w 34, MOVEtoSR 6 and
+PEA 182. Cases are left out when their addressing mode is not listed, when STOP
+or MOVE to SR starts in user mode (privilege), when they raise an address error,
+when the written status sets T or clears S, or when they divide by zero.
+
+The harness takes A7 from SSP or USP by the initial S bit, forces S and clears T
+and unused bits in the initial SR. Upstream PC values are four bytes past the
+instruction address, except that the final PC of STOP is already the next
+instruction address. Instruction bytes and RAM are used as recorded. It runs through a flat 24-bit memory that exists only in a test build
+and is not in the shipped library. To regenerate the slice, download the listed
+files into a new directory outside the repository and run
+
+```sh
+python3 -I tools/make_m68000_slice.py CORPUS_DIRECTORY tests/data/m68000-slice.bin
+```
+
+The script checks a pinned digest for every source file. The upstream MIT notice
+is in `tests/SingleStepTests-MIT.txt`. These are MAME-generated comparisons of
+instruction semantics. They are not hardware, prefetch or bus-timing evidence.
+Separate hand-derived vectors from the Motorola manual cover each listed
+instruction and addressing-mode pair and the refusal cases.
 
 Instruction and word/long accesses are explicit big-endian RAM accesses, even aligned and completely
 inside 0..0x1fffff. Addresses above the 24-bit space are rejected, not masked.
