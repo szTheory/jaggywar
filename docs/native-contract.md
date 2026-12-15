@@ -41,7 +41,7 @@ Profile 2 is `jaggywar-development-direct-load`. It uses the same currently
 implemented arena, payload, envelope and work bounds, logical input, selected
 video/audio capability and unavailable media/snapshot policy. Profile 2 returns
 `JW_STOP_OUTPUT` after the first complete field or stereo pair, after the entire
-committed PIT → video → serial tick. Profile 3 follows the same rule. Each result contains at most one field and
+committed PIT → video → serial tick. Profiles 3 and 4 follow the same rule. Each result contains at most one field and
 one pair; simultaneous events order video before audio. A same-tick fault takes
 precedence over output: a video fault prevents serial work that tick, while a
 serial fault retains any completed field. Even at the exact budget boundary,
@@ -56,13 +56,13 @@ RGB16 bitmap followed by a silent STOP4. Profile 3 reports 320×240. Every
 instance of every profile holds the same 76800-pixel backing storage; read
 `allocation_bytes` from the query and assume no particular number. These are maximum
 currently implemented output, not a retail raster or a promise that every guest
-produces a field. Profiles 2 and 3 admit only a matching JGD1 envelope; neither
-identifies nor special-cases a particular guest. Its original assembly, actual
+produces a field. Profiles 2, 3 and 4 admit only a matching JGD1 envelope; none
+identifies or special-cases a particular guest. Its original assembly, actual
 toolchain rebuild, semantic checkpoint and separate provenance are documented
 in the [development guest guide](development-guest.md).
 
 The public state exposes `a[0..6]` for A0–A6, initialized and reset to zero.
-Supported profile-2 and profile-3 address-register instructions update these slots. The
+Supported profile-2, profile-3 and profile-4 address-register instructions update these slots. The
 existing `sp` field is the sole representation of A7, with no duplicate slot.
 
 ## 320×240 profile
@@ -302,8 +302,9 @@ addressing modes or instructions are implied. RTE and the selected TOM timer IRQ
 In profiles 2 and 3, STOP and MOVE to SR ignore the unused SR bits and store
 them as zero, as the 68000 does; a value that sets T or clears S faults with
 `JW_FAULT_STATUS`. The diagnostic profile still faults on unused SR bits in
-STOP. RTE refuses a restored value with T, a clear S or an unused bit in every
-profile. Architectural semantics follow the linked
+STOP. RTE refuses a restored value with T or an unused bit in every profile, and
+with a clear S in profiles 1 to 3. Profile 4 has a user mode, so a clear S is
+valid there and T still faults. Architectural semantics follow the linked
 [Motorola reference](https://www.nxp.com/docs/en/reference-manual/M68000PRM.pdf).
 
 Profiles 2 and 3 implement a partial 68000. In addition to the forms above they
@@ -707,7 +708,7 @@ instruction and addressing-mode pair and the refusal cases.
 Instruction and word/long accesses are explicit big-endian RAM accesses, even aligned and completely
 inside 0..0x1fffff. Addresses above the 24-bit space are rejected, not masked.
 Selected TOM timer/interrupt, controller, OP video and serial-audio word-registers
-are additionally mapped. Profiles 2 and 3 also accept a 16-bit write of any value
+are additionally mapped. Profiles 2, 3 and 4 also accept a 16-bit write of any value
 to 0xF00058 (BG) and a 32-bit write of zero to 0xF02114 (G_CTRL) and 0xF1A114
 (D_CTRL). The values are discarded. Other widths and values, reads and the
 diagnostic profile fault, and no background color, GPU or DSP behavior is

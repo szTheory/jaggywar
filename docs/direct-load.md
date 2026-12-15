@@ -1,9 +1,12 @@
 # Jaggywar direct-load envelope v1
 
 JGD1 is Jaggywar's bounded software direct-load envelope. Development profile 2
-(`jaggywar-development-direct-load`, 160×120) and profile 3
-(`jaggywar-development-direct-load-320x240`, 320×240) each accept only envelopes
-that name their own ID; the diagnostic fixture uses profile 1. It bypasses retail reset vectors, ROM/security
+(`jaggywar-development-direct-load`, 160×120), profile 3
+(`jaggywar-development-direct-load-320x240`, 320×240) and profile 4
+(`jaggywar-development-direct-load-exceptions`, 160×120, guest-visible
+exceptions) each accept only envelopes that name their own ID; a profile 4
+instance refuses an envelope for profile 2 or 3 and the reverse, with
+`unsupported_profile`. The diagnostic fixture uses profile 1. It bypasses retail reset vectors, ROM/security
 firmware, cartridge decoding and boot. It is not a historical Jaguar `.jag`,
 COFF or ELF format. File extensions never select byte order or behavior. All
 numbers below are unsigned **big-endian**.
@@ -13,7 +16,7 @@ numbers below are unsigned **big-endian**.
 | 0 | 4 | ASCII JGD1 |
 | 4 | 2 | Version 1 |
 | 6 | 2 | Header size 32 |
-| 8 | 4 | Profile 1 diagnostic, 2 development 160×120 or 3 development 320×240; must match the machine instance exactly |
+| 8 | 4 | Profile 1 diagnostic, 2 development 160×120, 3 development 320×240 or 4 development 160×120 with exceptions; must match the machine instance exactly |
 | 12 | 4 | Even load address, at least 0x1000 |
 | 16 | 4 | Even entry, with a complete two-byte word inside payload |
 | 20 | 4 | Even initial supervisor stack, 0x1004 through 0x200000 inclusive |

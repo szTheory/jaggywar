@@ -61,13 +61,13 @@ endfunction()
 function(check_support_page root)
   read_doc("${root}" docs/supported.md page)
   set(sections
-    "Boot and content|development direct load|retail boot"
+    "Boot and content|development direct load|retail boot|profile 4"
     "Video standard|PAL|NTSC"
     "Cartridge and EEPROM|cartridge|EEPROM|JW_UNSUPPORTED"
     "Controls|logical"
     "Accessories and expansions|Jaguar CD"
     "Graphics and audio hardware|JERRY"
-    "The 68000 CPU|partial|JW_FAULT_UNSUPPORTED_OPCODE|native-contract.md#work-input-and-output"
+    "The 68000 CPU|partial|JW_FAULT_UNSUPPORTED_OPCODE|native-contract.md#work-input-and-output|profile 4|native-contract.md#profile-4-guest-visible-exceptions"
     "Hosts and platforms|macOS|Linux|Windows")
   foreach(entry IN LISTS sections)
     string(REPLACE "|" ";" words "${entry}")
@@ -84,6 +84,9 @@ function(check_support_page root)
   read_doc("${root}" README.md readme)
   require_term("${readme}" "docs/supported.md" README.md)
   require_term("${readme}" "gameplay-support-reference" README.md)
+  require_term("${readme}" "profile --profile 4" README.md)
+  read_doc("${root}" docs/direct-load.md direct_load)
+  require_term("${direct_load}" "profile 4" docs/direct-load.md)
   read_doc("${root}" docs/native-contract.md contract)
   require_term("${contract}" "supported.md" docs/native-contract.md)
   foreach(term "## Profile 4: guest-visible exceptions" jaggywar-development-direct-load-exceptions
@@ -258,6 +261,9 @@ control(no-sed-edit docs/development-guest.md "-e 's/;/|/g' " "" "Build and link
 control(no-intro-exception docs/development-guest.md "Runtime Library Exception" "Exception" "intro does not contain 'Runtime Library Exception'")
 control(script-flag-drift tools/rebuild-compiled-guest.sh "-ffreestanding" "-ffreestanding -fwrapv" "does not contain '-fwrapv'")
 control(no-minimal-guest docs/development-guest.md "this minimal guest" "this guest" "does not contain 'this minimal guest'")
+control(no-profile4-support docs/supported.md "profile 4" "profile four" "section 'Boot and content' does not contain 'profile 4'")
+control(no-profile4-readme README.md "profile --profile 4" "profile --profile 5" "README.md does not contain 'profile --profile 4'")
+control(no-profile4-direct-load docs/direct-load.md "profile 4" "profile four" "docs/direct-load.md does not contain 'profile 4'")
 control(no-profile4-section docs/native-contract.md "## Profile 4: guest-visible exceptions" "## Profile four" "does not contain '## Profile 4: guest-visible exceptions'")
 control(no-inactive-sp docs/native-contract.md "inactive_sp" "other_sp" "does not contain 'inactive_sp'")
 control(no-delivery-fault docs/native-contract.md "JW_FAULT_EXCEPTION_DELIVERY" "JW_FAULT_OTHER" "does not contain 'JW_FAULT_EXCEPTION_DELIVERY'")

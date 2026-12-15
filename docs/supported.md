@@ -8,11 +8,14 @@ linked documents, and a statement here is no wider than those documents.
 
 **Supported:** development direct load. A JGD1 envelope ([format](direct-load.md))
 is admitted through the native API into profile 1 (diagnostic), profile 2
-(160×120) or profile 3 (320×240), with the entry address and the initial
-supervisor stack taken from the envelope. The authored assembly guests and the
-compiled C guest all run this way.
+(160×120), profile 3 (320×240) or profile 4 (160×120 with guest-visible
+exceptions), with the entry address and the initial supervisor stack taken from
+the envelope. The authored assembly guests and the compiled C guest all run this
+way. Profile 4 is a development profile for guests that take 68000 exceptions and
+use user mode; the native API, `jaggywar-headless`, the guest wrapper and the
+compiled-guest recipe offer it, and the SDL host and libretro core do not.
 
-**Not supported:** retail boot, reset vectors, ROM or security firmware, any
+**Not supported:** retail boot (profile 4 included), reset vectors, ROM or security firmware, any
 firmware or BIOS image, cartridge decoding, and loading historical .jag, COFF or
 ELF files. No firmware, retail game, save or vendor SDK material is bundled or
 needed. The compiled C guest does ship third-party MIT-0 sources; the
@@ -21,8 +24,8 @@ needed. The compiled C guest does ship third-party MIT-0 sources; the
 ## Video standard
 
 **Supported:** raw software output fields from the selected Object Processor
-bitmap subset: 16×2 on profile 1, 160×120 indexed or RGB16 on profile 2 and
-320×240 RGB16 on profile 3.
+bitmap subset: 16×2 on profile 1, 160×120 indexed or RGB16 on profiles 2 and 4
+and 320×240 RGB16 on profile 3.
 
 **Not supported:** no PAL or NTSC raster, clock, refresh rate or interlace
 behavior is modeled or claimed. The NTSC in profile 1's name is a development
@@ -63,7 +66,7 @@ four is a target of the current profiles.
 ## Graphics and audio hardware
 
 **Supported:** the selected Object Processor video subset, the selected JERRY
-serial raw audio, and the TOM timer with its interrupt. On profiles 2 and 3 a
+serial raw audio, and the TOM timer with its interrupt. On profiles 2, 3 and 4 a
 16-bit write to the background register and 32-bit zero writes to the GPU and
 DSP control registers are accepted and discarded.
 
@@ -91,10 +94,22 @@ Not-implemented instructions, meaning manual instruction names with at least one
 accept the list there; profile 1 accepts a narrower diagnostic subset), plus
 STOP, RTE and the TOM timer interrupt entry.
 
-**Not supported:** every other encoding faults with
+On profile 4 the supported set also includes guest-visible exceptions: TRAP
+#0 to #15, TRAPV, CHK.W and divide by zero, illegal, line-A and line-F words and the
+privilege violation, each delivered through the vector table with the manual's
+six-byte frame, in supervisor and user mode with banked stack pointers, plus the
+supervisor forms that go with them (MOVE to and from SR, MOVE USP, ORI, ANDI and
+EORI to SR) and RTE. The [profile 4 section](native-contract.md#profile-4-guest-visible-exceptions)
+gives the vectors, the frame, the failed-delivery fault and the choices made where
+the manual is silent.
+
+**Not supported:** on profiles 1 to 3 every encoding outside the list faults with
 `JW_FAULT_UNSUPPORTED_OPCODE`, changes nothing but the fault record, and is not
-taken as a 68000 exception. The full instruction set, user mode, trace, TRAP and
-other exception vectors, and cycle or bus timing are not supported. A public
+taken as a 68000 exception; user mode, trace, TRAP and the other exception vectors
+are not supported there. On profile 4 the legal or privileged words it does not
+accept (RESET among them) fault the same way. Address-error and bus-error frames,
+trace, interrupt priority changes, the full instruction set and cycle or bus
+timing are not supported on any profile. A public
 test, `tests/test_compiled_image.c`, decodes the recorded compiled C image and
 requires each of its instructions to match a listed instruction and
 addressing-mode pair.
