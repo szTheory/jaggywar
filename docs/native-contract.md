@@ -5,7 +5,8 @@ diagnostic fixture and two authored direct-load guest profiles, at 160×120 and
 320×240. All execute only the declared narrow 68000 subset. None boots firmware. Selected OP video and
 JERRY serial raw audio are available. The diagnostic profile's NTSC-oriented
 name is a development target, not board, clock, raster or retail compatibility
-evidence. No stable ABI is selected. The project is licensed under Apache-2.0.
+evidence. No stable ABI is selected. The project is licensed under Apache-2.0. The [support page](supported.md)
+states what is and is not supported.
 
 Use the installed `jaggywar/jaggywar.h` with the static `jaggywar` library.
 `jw_config` must specify `JW_API_VERSION` (2) and profile 1, 2 or 3.

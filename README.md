@@ -7,7 +7,8 @@ guest-owned rules, pixels and finite cues through experimental API 2/profile 2.
 The independent public replay checks the entire declared software output; the
 selected macOS host adds bounded shown-window presentation. Full CPU/device
 coverage, physical timing/playback, retail boot and general game compatibility
-remain unqualified.
+remain unqualified. The [support page](docs/supported.md) states what is and is
+not supported.
 
 Core prerequisites: a C11 compiler and CMake 3.20 or newer; no SDL, firmware,
 retail game or downloaded toolchain. Selected native-host qualification also
