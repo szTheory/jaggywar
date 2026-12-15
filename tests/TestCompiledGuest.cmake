@@ -54,7 +54,7 @@ function(check_recorded_files)
 endfunction()
 
 function(wrap hex image)
-  execute_process(COMMAND "${JW_WRAP_GUEST}" --emit-hex "${hex}" "${image}"
+  execute_process(COMMAND "${JW_WRAP_GUEST}" --emit-hex "${hex}" "${image}" "${image}.raw"
     --load ${JW_COMPILED_LOAD} --entry ${JW_COMPILED_ENTRY}
     RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE errors TIMEOUT 5)
   if(NOT result STREQUAL "0")
@@ -72,6 +72,8 @@ file(MAKE_DIRECTORY "${JW_TEST_DIR}")
 set(image "${JW_TEST_DIR}/hello.jgd")
 check_recorded_files()
 wrap("${fixtures}/hello.hex" "${image}")
+# The rebuild script compares with these two pins; keep them true to hello.hex.
+check_digest("${image}.raw" ${JW_COMPILED_RAW_BYTES} ${JW_COMPILED_RAW_SHA256})
 check_digest("${image}" ${JW_COMPILED_ENVELOPE_BYTES} ${JW_COMPILED_ENVELOPE_SHA256})
 
 if(JW_MODE STREQUAL "headless")
