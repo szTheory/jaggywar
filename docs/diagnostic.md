@@ -34,9 +34,9 @@ bounds and output failures return nonzero.
 
 | Artifact | Origin and revision evidence | Local use and distribution status |
 |---|---|---|
-| Encoder/program source | Original `fixtures/diagnostic.c`; Git revision plus separate SHA256 in build manifest | Authored for requested local project/testing; project distribution license remains owner decision |
+| Encoder/program source | Original `fixtures/diagnostic.c`; Git revision plus separate SHA256 in build manifest | Authored for requested local project/testing; Apache-2.0 |
 | Build tools | Existing local C compiler and CMake; actual identities recorded by each build | No toolchain downloaded or bundled; their own licenses remain separate |
-| Generated CPU image | Exact 58-byte JGD1 envelope/image; SHA256 and size in `diagnostic-manifest.txt` | Derived from original encoder, no embedded third-party content; redistribution license pending |
+| Generated CPU image | Exact 58-byte JGD1 envelope/image; SHA256 and size in `diagnostic-manifest.txt` | Derived from original encoder, no embedded third-party content; Apache-2.0 |
 | Assets | None | No asset rights imported |
 | Notices/imported code | None | No third-party source or notice copied |
 | Expected results | Original arithmetic/encoding trace above; Motorola manual is the architectural reference | No imported vector suite or emulator-derived oracle |
@@ -96,7 +96,7 @@ long MMIO, odd/unmapped addresses, invalid vector/frame/return and unsupported
 SR changes fault before instruction/entry writes commit. Max divisors yield
 exact period 4294967296 in uint64_t. All timer/counter/input/fault state resets
 on reset/load. The timer image has its own digest in the build manifest and the
-same original-source/no-assets/no-imports/local-use/license-pending ledger.
+same original-source/no-assets/no-imports/local-use/Apache-2.0 ledger.
 
 The changed timer variant uses divisor 5: period 12, marker $1234567A,
 11 idle ticks, 12 retired instructions plus one IRQ and 24 total steps. The

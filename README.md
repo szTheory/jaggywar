@@ -107,3 +107,10 @@ freeze a mutable build path or archive digest.
 The API is experimental with no stable ABI. See the
 [planning setup](PLANNING.md) for optional OpenGSD access and where
 to keep local inputs and evidence. The public build and tests are self-contained.
+
+## License
+
+Jaggywar is licensed under the [Apache License 2.0](LICENSE). Third-party files
+keep their own terms: the libretro API header
+(`src/libretro/libretro.h`, MIT) and the SingleStepTests notice in
+`tests/SingleStepTests-MIT.txt`. External tools and runtimes are not bundled.

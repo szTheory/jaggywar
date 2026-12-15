@@ -64,7 +64,13 @@ diminishing returns. For verification, CI and release/CD work, follow its
 automation and efficiency policy; automate useful checks early and hand off
 only conditions that require human judgment or access.
 
-Keep a rolling product roadmap, source-backed lessons and concise state.
+Keep a rolling product roadmap with immediate, near-, mid- and long-term
+priorities, source-backed lessons and concise state. At each milestone boundary,
+refresh the roadmap from actual results and owner feedback. Fan out on the
+remaining high-value options, run an adversarial pass, and scope the strongest
+next milestone with its tradeoffs, evidence and selection conditions. Save the
+recommendation and rationale before handing off so a fresh session can use them.
+Keep proposed next-milestone scope subject to the owner's selection.
 Distinguish owner decisions, primary-document facts, code observations,
 historical reports, measured results, inference and recommendations. Keep one
 canonical local verification command aligned with required CI; inspect measured

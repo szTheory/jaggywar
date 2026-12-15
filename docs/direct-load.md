@@ -81,4 +81,4 @@ a qualified host route. The native byte-span API has no filesystem dependency.
 This example is the original C-emitted diagnostic fixture. The separately
 assembled profile-2 guest, its tool identities, image digest, independent oracle
 and rights notes are recorded in the [development guest guide](development-guest.md).
-Neither format nor fixture establishes a project distribution license.
+Both fixtures are covered by the project's Apache-2.0 license.

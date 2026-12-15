@@ -3,8 +3,8 @@
 This document separates implemented behavior, public-source facts and software
 policy. The selected input, OP, serial and combined fixture/host capture paths are
 implemented and checked locally. It does not qualify physical controllers, a retail board, raster,
-DAC, host playback or full Jaguar device coverage. No distribution license is
-selected and no firmware, SDK, game or imported asset is needed.
+DAC, host playback or full Jaguar device coverage. The project is licensed under
+Apache-2.0 and no firmware, SDK, game or imported asset is needed.
 
 ## Standard digital matrix
 
@@ -232,9 +232,9 @@ each ignored build's av-evidence directory; nothing missing/skipped is a pass.
 
 | Class | Origin and exact evidence | Local use / redistribution |
 |---|---|---|
-| Encoder and guest program | Original fixtures/av.c; actual source SHA256 and Git revision | Requested local implementation/testing; project distribution license pending |
+| Encoder and guest program | Original fixtures/av.c; actual source SHA256 and Git revision | Requested local implementation/testing; Apache-2.0 |
 | Embedded bitmap and palette | Original literal index rows and RGB values authored in that source | Separate original embedded-asset row; no third-party image/palette imported |
-| Generated default/changed/fault images | Actual per-image SHA256,826-byte default size and profile in per-build av-manifest.txt | Derived from original source/assets; redistribution decision remains open |
+| Generated default/changed/fault images | Actual per-image SHA256,826-byte default size and profile in per-build av-manifest.txt | Derived from original source/assets; Apache-2.0 |
 | Compiler/build tools | Existing compiler ID/version and CMake version recorded in manifest | No toolchain downloaded or bundled; their own terms are separate |
 | Notices/imported material | None | No firmware/game/SDK/vector-suite/manual content bundled |
 | Expected results | Hand trace and literal arrays/signed values above; revised manuals identify architectural facts | Authored expected-result provenance independent of implementation output |

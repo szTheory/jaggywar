@@ -258,9 +258,9 @@ arbitrary external-archive import service.
 The portable manifest separately records original source/guest, original embedded
 bitmap/palette, generated image, generated binaries, compiler/tools and notices.
 No protected SDK, firmware, retail game or imported asset is included. Project
-license and binary redistribution review remain pending owner selection; public
+material is licensed under Apache-2.0 and binary redistribution review remains pending; public
 availability of reference documents supplies no redistribution permission.
-No license, visibility, remote, publication or release channel is chosen here.
+No publication or release channel is chosen here.
 
 ## Prepared CI and unrun scope
 
@@ -391,7 +391,7 @@ The small structured support contract below is checked against these marked
 commands/paths, the actual manifest, external runtime policy and rights records.
 It authorizes only local owner delivery. Source, original art/cues, generated
 image, compiler, external Binutils, generated binaries and external SDL have
-separate provenance categories; license/binary redistribution review remains
+separate provenance categories; project material is Apache-2.0 and binary redistribution review remains
 pending. Public reference availability grants no redistribution rights.
 
 <!-- gameplay-support-v1 -->
@@ -421,7 +421,7 @@ pending. Public reference availability grants no redistribution rights.
     "hosted_ci": false, "physical_jaguar": false
   },
   "rights": {
-    "local_delivery_only": true, "publication_authorized": false, "license": "pending owner selection",
+    "local_delivery_only": true, "publication_authorized": false, "license": "Apache-2.0",
     "provenance_categories": ["source", "art", "generated_image", "compiler", "toolchain", "binaries", "external_runtime"]
   },
   "unqualified": ["hosted_ci", "physical_jaguar", "physical_keyboard", "heard_sound", "scanout", "subjective_feel", "retail_boot", "general_compatibility", "other_hosts"]

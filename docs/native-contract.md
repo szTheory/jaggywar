@@ -5,7 +5,7 @@ diagnostic fixture and two authored direct-load guest profiles, at 160×120 and
 320×240. All execute only the declared narrow 68000 subset. None boots firmware. Selected OP video and
 JERRY serial raw audio are available. The diagnostic profile's NTSC-oriented
 name is a development target, not board, clock, raster or retail compatibility
-evidence. No stable ABI or project distribution license is selected.
+evidence. No stable ABI is selected. The project is licensed under Apache-2.0.
 
 Use the installed `jaggywar/jaggywar.h` with the static `jaggywar` library.
 `jw_config` must specify `JW_API_VERSION` (2) and profile 1, 2 or 3.
@@ -121,7 +121,7 @@ claimed size. Accepted payload bytes are copied, never borrowed after return.
 An allocation-failure seam exists only in a separate test library; production has
 no mutable global machine state, fault switches or public allocator injection.
 
-License, visibility, publication, protected content, paid services and physical
+Visibility, publication, protected content, paid services and physical
 testing retain the project owner's existing decision boundaries.
 
 ## Work, input and output

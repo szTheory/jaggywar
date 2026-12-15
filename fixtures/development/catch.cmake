@@ -11,7 +11,7 @@ set(JW_GUEST_LAYOUT_SHA256 "31d2d8128ed0623ed26f858d4c2d3f29bfafaf733456993c3b93
 set(JW_GUEST_HEX_SHA256 "b03055ef2b9e92d3707bba1438e02f4c66b0759142ad8fa30b1446b371fb874e")
 set(JW_GUEST_SOURCE_RIGHTS "Original project-authored assembly for local development and testing")
 set(JW_GUEST_ASSET_RIGHTS "Original geometric art glyph masks and literal stereo cues - no imported assets")
-set(JW_GUEST_IMAGE_RIGHTS "Original instructions data bitmap and JGD1 header - distribution license pending owner decision")
+set(JW_GUEST_IMAGE_RIGHTS "Original instructions data bitmap and JGD1 header - Apache-2.0")
 set(JW_GUEST_ORACLE "Independent C rules geometry glyph literals audio tables and source-counted software paths")
 
 # Independent instruction arithmetic, not emulator observations. Enable counts
