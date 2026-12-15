@@ -5,10 +5,15 @@
  * SingleStepTests-MIT.txt. The cases are read from the slice written by
  * tools/make_m68000_slice.py.
  *
- * usage: jw-test-m68000 SLICE [--only NAME[,NAME...]]
+ * usage: jw-test-m68000 SLICE... [--only NAME[,NAME...]] [--slice N]
+ *        [--structure-only N[,N...]]
  *        [--expect-wrong | --raise-floor | --truncate | --wrong-pair | --repeat-case
- *         | --unused-case]
- * The last six are controls that must make the comparison fail. */
+ *         | --unused-case | --wrong-family | --drop-form]
+ * The slices are bound by order to the tables in m68000_pins.h and their number
+ * must equal the table length. The last eight are controls that must make the
+ * comparison fail; --slice N aims a control at slice N (default 0, and 1 for
+ * --drop-form). A structure-only slice takes every structural step but is not
+ * replayed through the machine. */
 #include "cpu.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,78 +23,17 @@
 #define MAX_WORDS 64u
 #define MAX_STORES 256u
 #define MAX_SLICE_BYTES (4u*1024u*1024u)
-#define FAMILIES 39u
-#define MAX_PAIRS 14u
+#define MAX_FAMILIES 64u
 #define SELECTED_MAXIMUM 200u
 #define UPSTREAM_COMMIT "64b253116a3de04aaac4346c43680960dc9b67e5"
 
 enum { REG_D0, REG_A0 = 8, REG_USP = 15, REG_SSP, REG_SR, REG_PC, REGISTERS };
 
 typedef struct { uint32_t address, word; } ram_word;
-/* One listed instruction pair: a mask and value on the opcode word and its exact
- * compared count. Mask FF00 is a byte displacement, so the low byte is nonzero. */
-typedef struct { uint16_t mask, value, cases; } pair_rule;
-/* The compared count of each family and pair lives here, never in the data, so
- * regenerating the slice cannot lower it. `bias` turns the upstream next
- * prefetch address into the next instruction address; `exact_status` compares
- * SR as written by the instruction. */
-typedef struct {
-    const char *name;
-    uint32_t pinned, bias;
-    int exact_status;
-    pair_rule pairs[MAX_PAIRS];
-} family_rule;
-static const family_rule families[FAMILIES] = {
-    {"ADDA.l", 200, 4, 0, {{0xf1f8,0xd1c8,100}, {0xf1f8,0xd1c0,100}}},
-    {"ADD.l", 200, 4, 0, {
-        {0xfff8,0x0680,10}, {0xf1f8,0xd090,37}, {0xf1f8,0xd088,37}, {0xf1f8,0xd080,37},
-        {0xf1f8,0xd0a8,37}, {0xf1f8,0x5088,36}, {0xf1ff,0x50b9,6}}},
-    {"ADD.w", 132, 4, 0, {{0xfff8,0x0640,12}, {0xf1f8,0xd040,120}}},
-    {"AND.l", 200, 4, 0, {{0xfff8,0x0280,19}, {0xf1f8,0xc080,91}, {0xf1f8,0xc0a8,90}}},
-    {"ASR.l", 200, 4, 0, {{0xf1f8,0xe080,200}}},
-    {"Bcc", 200, 4, 0, {
-        {0xff00,0x6400,29}, {0xff00,0x6500,29}, {0xff00,0x6e00,29}, {0xff00,0x6300,29},
-        {0xff00,0x6600,28}, {0xff00,0x6a00,28}, {0xff00,0x6000,28}, {0xffff,0x6000,0}}},
-    {"BTST", 40, 4, 0, {{0xfff8,0x0800,40}}},
-    {"CLR.l", 200, 4, 0, {{0xfff8,0x42a0,200}}},
-    {"CLR.w", 200, 4, 0, {{0xfff8,0x4240,200}}},
-    {"CMPA.l", 200, 4, 0, {{0xf1f8,0xb1c8,200}}},
-    {"CMP.l", 200, 4, 0, {{0xfff8,0x0c80,30}, {0xf1f8,0xb088,85}, {0xf1f8,0xb0a8,85}}},
-    {"CMP.w", 28, 4, 0, {{0xfff8,0x0c40,28}}},
-    {"DBcc", 72, 4, 0, {{0xfff8,0x51c8,72}}},
-    {"DIVU", 200, 4, 0, {{0xf1f8,0x80c0,200}}},
-    {"JSR", 200, 4, 0, {{0xfff8,0x4e90,160}, {0xffff,0x4eb9,40}}},
-    {"LEA", 200, 4, 0, {{0xf1ff,0x41f9,67}, {0xf1f8,0x41e8,67}, {0xf1f8,0x41f0,66}}},
-    {"LSL.l", 200, 4, 0, {{0xf1f8,0xe188,200}}},
-    {"LSR.l", 200, 4, 0, {{0xf1f8,0xe088,200}}},
-    {"MOVEA.l", 200, 4, 0, {{0xf1f8,0x2048,100}, {0xf1f8,0x2040,100}}},
-    {"MOVEA.w", 34, 4, 0, {{0xf1ff,0x307c,34}}},
-    {"MOVE.b", 51, 4, 0, {{0xf1f8,0x10e8,51}}},
-    {"MOVE.l", 200, 4, 0, {
-        {0xf1ff,0x203c,8}, {0xffff,0x23fc,1}, {0xf1f8,0x2018,17}, {0xf1f8,0x2010,17},
-        {0xf1f8,0x20c8,17}, {0xf1f8,0x2108,17}, {0xf1f8,0x2008,17}, {0xf1f8,0x2148,17},
-        {0xf1f8,0x2080,17}, {0xf1f8,0x2100,17}, {0xf1f8,0x2000,17}, {0xfff8,0x23c0,5},
-        {0xf1f8,0x2140,17}, {0xf1f8,0x2028,16}}},
-    {"MOVE.w", 113, 4, 0, {{0xf1f8,0x30c0,29}, {0xf1f8,0x3000,53}, {0xfff8,0x33c0,6}, {0xf1f8,0x3028,25}}},
-    {"MOVEM.l", 200, 4, 0, {{0xfff8,0x4cd8,100}, {0xfff8,0x48e0,100}}},
-    {"MOVE.q", 200, 4, 0, {{0xf100,0x7000,200}}},
-    {"MOVEtoSR", 6, 4, 1, {{0xffff,0x46fc,6}}},
-    {"MULU", 200, 4, 0, {{0xf1f8,0xc0c0,100}, {0xf1f8,0xc0e8,100}}},
-    {"NEG.b", 200, 4, 0, {{0xfff8,0x4400,200}}},
-    {"NEG.l", 200, 4, 0, {{0xfff8,0x4480,200}}},
-    {"NOP", 200, 4, 0, {{0xffff,0x4e71,200}}},
-    {"NOT.b", 200, 4, 0, {{0xfff8,0x4600,200}}},
-    {"PEA", 182, 4, 0, {{0xffff,0x4878,109}, {0xffff,0x4879,73}}},
-    {"RTS", 200, 4, 0, {{0xffff,0x4e75,200}}},
-    {"STOP", 200, 0, 1, {{0xffff,0x4e72,200}}},
-    {"SUBA.l", 200, 4, 0, {{0xf1f8,0x91c8,100}, {0xf1f8,0x91c0,100}}},
-    {"SUB.l", 200, 4, 0, {{0xf1f8,0x9088,50}, {0xf1f8,0x9080,50}, {0xf1f8,0x5188,50}, {0xf1f8,0x5180,50}}},
-    {"SWAP", 200, 4, 0, {{0xfff8,0x4840,200}}},
-    {"TST.b", 200, 4, 0, {{0xfff8,0x4a00,200}}},
-    {"TST.w", 200, 4, 0, {{0xfff8,0x4a40,200}}}
-};
+#include "m68000_pins.h"
+#include "cpu_breadth.h"
 enum { MODE_NOT_LISTED, PRIVILEGE, ADDRESS_ERROR, UNSUPPORTED_STATUS, DIVIDE_BY_ZERO, REASONS };
-enum { UNDAMAGED, WRONG_PAIR, REPEAT_CASE, UNUSED_CASE };
+enum { UNDAMAGED, WRONG_PAIR, REPEAT_CASE, UNUSED_CASE, WRONG_FAMILY };
 typedef struct {
     uint32_t total, filtered[REASONS], kept, selected, compared;
 } family_counts;
@@ -105,6 +49,7 @@ typedef struct {
     ram_word initial_ram[MAX_WORDS], written[MAX_WORDS];
 } corpus_case;
 
+static unsigned current_slice;
 static uint8_t *flat;
 static uint32_t stores[MAX_STORES];
 static unsigned store_count;
@@ -129,7 +74,8 @@ static uint32_t get_word(uint32_t address)
 static int mismatch(const corpus_case *c, const char *field, uint32_t expected, uint32_t actual)
 {
     if (c->inverted && !strcmp(field, "d0")) fprintf(stderr, "wrong_expectation: ");
-    fprintf(stderr, "mismatch family=%s source=%lu field=%s expected=%08lx actual=%08lx\n", c->family->name,
+    fprintf(stderr, "mismatch slice=%u family=%s source=%lu field=%s expected=%08lx actual=%08lx\n", current_slice,
+            c->family->name,
             (unsigned long)c->index, field, (unsigned long)expected, (unsigned long)actual);
     return 0;
 }
@@ -301,22 +247,38 @@ static void read_case(reader *r, corpus_case *c)
     read_words(r, c->initial_ram, &c->initial_count);
     read_words(r, c->written, &c->written_count);
 }
-static int family_index(const uint8_t *name, size_t length)
+static int family_index(unsigned slice, const uint8_t *name, size_t length)
 {
     unsigned i;
-    for (i = 0; i < FAMILIES; ++i)
-        if (strlen(families[i].name) == length && !memcmp(families[i].name, name, length)) return (int)i;
+    for (i = 0; i < slice_table[slice].count; ++i) {
+        const char *known = slice_table[slice].families[i].name;
+        if (strlen(known) == length && !memcmp(known, name, length)) return (int)i;
+    }
+    return -1;
+}
+/* Find a family name in any slice. */
+static int find_family(const uint8_t *name, size_t length, unsigned *slice)
+{
+    unsigned s;
+    for (s = 0; s < SLICES; ++s) {
+        const int found = family_index(s, name, length);
+        if (found >= 0) {
+            *slice = s;
+            return found;
+        }
+    }
     return -1;
 }
 
 static int malformed(const char *what)
 {
-    fprintf(stderr, "slice_malformed: %s\n", what);
+    fprintf(stderr, "slice_malformed: slice=%u: %s\n", current_slice, what);
     return 0;
 }
 static int rejected_case(const corpus_case *c, const char *why)
 {
-    fprintf(stderr, "%s: family=%s source=%lu pair=%u\n", why, c->family->name, (unsigned long)c->index, c->pair);
+    fprintf(stderr, "%s: slice=%u family=%s source=%lu pair=%u\n", why, current_slice, c->family->name,
+            (unsigned long)c->index, c->pair);
     return 0;
 }
 /* The opcode must belong to the recorded pair and source indices must rise
@@ -336,31 +298,50 @@ static int check_case(const corpus_case *c, uint32_t *next_index, uint32_t *tall
     return 1;
 }
 
+typedef struct {
+    int wanted[SLICES][MAX_FAMILIES];
+    int structure_only[SLICES];
+    unsigned damage_slice;
+    int damage;
+    int invert_first;
+} plan;
+
 /* With a null machine, check the whole slice. With a machine, also run the
  * selected families of an already checked slice. */
-static int walk(const uint8_t *bytes, size_t size, jw_machine *m, const int *wanted, family_counts *counts,
-                int invert_first, int damage)
+static int walk(unsigned slice, const uint8_t *bytes, size_t size, jw_machine *m, const plan *p,
+                family_counts *counts, int invert_first, int damage)
 {
+    const slice_rule *table = &slice_table[slice];
     reader r = {bytes, size, 0, 0};
-    int seen[FAMILIES] = {0};
+    int seen[MAX_FAMILIES] = {0};
     const uint8_t *magic = take(&r, 4), *commit;
     uint32_t version, family_count, n;
 
+    current_slice = slice;
     version = read_number(&r, 2);
     commit = take(&r, strlen(UPSTREAM_COMMIT));
     family_count = read_number(&r, 2);
     if (r.bad || memcmp(magic, "JWSS", 4) || version != 1 ||
-        memcmp(commit, UPSTREAM_COMMIT, strlen(UPSTREAM_COMMIT)) || family_count != FAMILIES)
+        memcmp(commit, UPSTREAM_COMMIT, strlen(UPSTREAM_COMMIT)) || family_count != table->count)
         return malformed("header");
-    for (n = 0; n < FAMILIES; ++n) {
+    for (n = 0; n < table->count; ++n) {
         const uint32_t length = read_number(&r, 1);
         const uint8_t *name = take(&r, length);
-        const int found = name ? family_index(name, length) : -1;
+        size_t name_length = length;
+        int found;
         family_counts *f;
         uint32_t i, accounted, next_index[MAX_PAIRS] = {0}, tally[MAX_PAIRS] = {0};
         size_t first;
         corpus_case c;
 
+        /* --wrong-family: the first family of the slice claims the name of a family
+         * that another slice owns. */
+        if (damage == WRONG_FAMILY && !n) {
+            const slice_rule *other = &slice_table[(slice+1) % SLICES];
+            name = (const uint8_t *)other->families[0].name;
+            name_length = strlen(other->families[0].name);
+        }
+        found = name ? family_index(slice, name, name_length) : -1;
         if (found < 0 || seen[found]) return malformed("unknown or repeated family");
         seen[found] = 1;
         f = &counts[found];
@@ -369,9 +350,12 @@ static int walk(const uint8_t *bytes, size_t size, jw_machine *m, const int *wan
         for (i = 0; i < REASONS; ++i) f->filtered[i] = read_number(&r, 4);
         f->kept = read_number(&r, 4);
         f->selected = read_number(&r, 4);
-        /* One more usable case than the slice took: a short family no longer
-         * selects every one. */
-        if (damage == UNUSED_CASE) { ++f->total; ++f->kept; }
+        /* A usable case the slice did not take: a short family gains one more usable
+         * case than it selected, a full family selects one fewer than the maximum. */
+        if (damage == UNUSED_CASE) {
+            if (f->kept < SELECTED_MAXIMUM) { ++f->total; ++f->kept; }
+            else if (f->selected) --f->selected;
+        }
         if (r.bad || f->total > 100000 || f->kept > f->total || f->selected > f->kept)
             return malformed("family counts");
         accounted = f->kept;
@@ -383,7 +367,7 @@ static int walk(const uint8_t *bytes, size_t size, jw_machine *m, const int *wan
         if (f->selected != (f->kept < SELECTED_MAXIMUM ? f->kept : SELECTED_MAXIMUM))
             return malformed("selected is not every usable case up to the maximum");
         memset(&c, 0, sizeof(c));
-        c.family = &families[found];
+        c.family = &table->families[found];
         first = r.position;
         for (i = 0; i < f->selected; ++i) {
             if (damage == REPEAT_CASE && i == 1) r.position = first;
@@ -391,7 +375,7 @@ static int walk(const uint8_t *bytes, size_t size, jw_machine *m, const int *wan
             if (r.bad) return malformed("case");
             if (damage == WRONG_PAIR && !i) c.pair ^= 1;
             if (!check_case(&c, next_index, tally)) return 0;
-            if (m && wanted[found]) {
+            if (m && p->wanted[slice][found]) {
                 c.inverted = invert_first;
                 if (invert_first) c.final[REG_D0] ^= 1;
                 invert_first = 0;
@@ -400,58 +384,145 @@ static int walk(const uint8_t *bytes, size_t size, jw_machine *m, const int *wan
             }
         }
         for (i = 0; i < MAX_PAIRS; ++i)
-            if (tally[i] != families[found].pairs[i].cases) {
-                fprintf(stderr, "pair_count: %s pair %lu has %lu cases, pinned %u\n", families[found].name,
-                        (unsigned long)i, (unsigned long)tally[i], (unsigned)families[found].pairs[i].cases);
+            if (tally[i] != c.family->pairs[i].cases) {
+                fprintf(stderr, "pair_count: slice=%u %s pair %lu has %lu cases, pinned %u\n", slice,
+                        c.family->name, (unsigned long)i, (unsigned long)tally[i],
+                        (unsigned)c.family->pairs[i].cases);
                 return 0;
             }
     }
     if (r.position != r.size) return malformed("trailing bytes");
     return 1;
 }
-static int check_floors(const family_counts *counts, const uint32_t *pinned)
+static int check_floors(unsigned slice, const family_counts *counts, const uint32_t *pinned)
 {
     unsigned i;
-    for (i = 0; i < FAMILIES; ++i) {
+    for (i = 0; i < slice_table[slice].count; ++i) {
+        const char *name = slice_table[slice].families[i].name;
         if (counts[i].selected < pinned[i]) {
-            fprintf(stderr, "below_floor: %s has %lu cases, pinned %lu\n", families[i].name,
+            fprintf(stderr, "below_floor: slice=%u %s has %lu cases, pinned %lu\n", slice, name,
                     (unsigned long)counts[i].selected, (unsigned long)pinned[i]);
             return 0;
         }
         if (counts[i].selected != pinned[i]) {
-            fprintf(stderr, "above_pinned: %s has %lu cases, pinned %lu\n", families[i].name,
+            fprintf(stderr, "above_pinned: slice=%u %s has %lu cases, pinned %lu\n", slice, name,
                     (unsigned long)counts[i].selected, (unsigned long)pinned[i]);
             return 0;
         }
     }
     return 1;
 }
-static void report(const family_counts *counts)
+/* Every pair of a slice after the first equals one corpus form row, and every
+ * corpus row is matched by a pair with a pinned count above zero. `hidden` is
+ * the row --drop-form removes from the first direction's search. */
+static int check_forms(int hidden)
 {
-    unsigned i;
-    for (i = 0; i < FAMILIES; ++i) {
-        const family_counts *f = &counts[i];
-        printf("%s compared=%lu selected=%lu kept=%lu total=%lu mode_not_listed=%lu privilege=%lu "
-               "address_error=%lu unsupported_status=%lu divide_by_zero=%lu\n",
-               families[i].name, (unsigned long)f->compared, (unsigned long)f->selected,
-               (unsigned long)f->kept, (unsigned long)f->total,
-               (unsigned long)f->filtered[MODE_NOT_LISTED], (unsigned long)f->filtered[PRIVILEGE],
-               (unsigned long)f->filtered[ADDRESS_ERROR], (unsigned long)f->filtered[UNSUPPORTED_STATUS],
-               (unsigned long)f->filtered[DIVIDE_BY_ZERO]);
+    unsigned s, f, i, k;
+    for (s = 1; s < SLICES; ++s)
+        for (f = 0; f < slice_table[s].count; ++f) {
+            const family_rule *family = &slice_table[s].families[f];
+            for (i = 0; i < MAX_PAIRS && family->pairs[i].mask; ++i) {
+                int matched = 0;
+                for (k = 0; k < BREADTH_FORMS; ++k)
+                    if ((int)k != hidden && (breadth_forms[k].flags & FORM_CORPUS) &&
+                        breadth_forms[k].mask == family->pairs[i].mask &&
+                        breadth_forms[k].value == family->pairs[i].value) matched = 1;
+                if (!matched) {
+                    fprintf(stderr, "form_mismatch: slice=%u %s pair mask=%04x value=%04x has no form row\n", s,
+                            family->name, (unsigned)family->pairs[i].mask, (unsigned)family->pairs[i].value);
+                    return 0;
+                }
+            }
+        }
+    for (k = 0; k < BREADTH_FORMS; ++k) {
+        int matched = 0;
+        if (!(breadth_forms[k].flags & FORM_CORPUS)) continue;
+        for (s = 1; s < SLICES; ++s)
+            for (f = 0; f < slice_table[s].count; ++f)
+                for (i = 0; i < MAX_PAIRS && slice_table[s].families[f].pairs[i].mask; ++i) {
+                    const pair_rule *pair = &slice_table[s].families[f].pairs[i];
+                    if (pair->cases && pair->mask == breadth_forms[k].mask && pair->value == breadth_forms[k].value)
+                        matched = 1;
+                }
+        if (!matched) {
+            fprintf(stderr, "form_mismatch: form %s has no pinned corpus pair\n", breadth_forms[k].name);
+            return 0;
+        }
     }
+    return 1;
 }
-static int select_families(const char *list, int *wanted)
+/* The first form row that a pair of the chosen slice equals. */
+static int first_form_of_slice(unsigned slice)
+{
+    unsigned k, f, i;
+    for (k = 0; k < BREADTH_FORMS; ++k)
+        for (f = 0; f < slice_table[slice].count; ++f)
+            for (i = 0; i < MAX_PAIRS && slice_table[slice].families[f].pairs[i].mask; ++i)
+                if (slice_table[slice].families[f].pairs[i].mask == breadth_forms[k].mask &&
+                    slice_table[slice].families[f].pairs[i].value == breadth_forms[k].value)
+                    return (int)k;
+    return -1;
+}
+static int names_unique(void)
+{
+    unsigned a, b, i, k;
+    for (a = 0; a < SLICES; ++a)
+        for (i = 0; i < slice_table[a].count; ++i)
+            for (b = a; b < SLICES; ++b)
+                for (k = (a == b) ? i+1 : 0; k < slice_table[b].count; ++k)
+                    if (!strcmp(slice_table[a].families[i].name, slice_table[b].families[k].name)) {
+                        fprintf(stderr, "slice_malformed: family %s is in two slices or twice\n",
+                                slice_table[a].families[i].name);
+                        return 0;
+                    }
+    return 1;
+}
+static void report(family_counts counts[SLICES][MAX_FAMILIES], const plan *p)
+{
+    unsigned s, i, total = 0;
+    for (s = 0; s < SLICES; ++s)
+        for (i = 0; i < slice_table[s].count; ++i) {
+            const family_counts *f = &counts[s][i];
+            total += f->compared;
+            printf("slice=%u %s compared=%lu selected=%lu kept=%lu total=%lu mode_not_listed=%lu privilege=%lu "
+                   "address_error=%lu unsupported_status=%lu divide_by_zero=%lu%s\n",
+                   s, slice_table[s].families[i].name, (unsigned long)f->compared, (unsigned long)f->selected,
+                   (unsigned long)f->kept, (unsigned long)f->total,
+                   (unsigned long)f->filtered[MODE_NOT_LISTED], (unsigned long)f->filtered[PRIVILEGE],
+                   (unsigned long)f->filtered[ADDRESS_ERROR], (unsigned long)f->filtered[UNSUPPORTED_STATUS],
+                   (unsigned long)f->filtered[DIVIDE_BY_ZERO], p->structure_only[s] ? "" : " executed");
+        }
+    printf("structure_only=");
+    for (s = 0, i = 0; s < SLICES; ++s)
+        if (p->structure_only[s]) printf("%s%u", i++ ? "," : "", s);
+    printf("%s\n", i ? "" : "none");
+    printf("total_compared=%u\n", total);
+}
+static int select_families(const char *list, plan *p)
 {
     while (*list) {
         const size_t length = strcspn(list, ",");
-        const int found = family_index((const uint8_t *)list, length);
+        unsigned slice = 0;
+        const int found = find_family((const uint8_t *)list, length, &slice);
         if (found < 0) {
             fprintf(stderr, "unknown family: %.*s\n", (int)length, list);
             return 0;
         }
-        wanted[found] = 1;
+        p->wanted[slice][found] = 1;
         list += length;
         if (*list == ',') ++list;
+    }
+    return 1;
+}
+/* A comma list of slice numbers, each below the slice count. */
+static int select_slices(const char *list, int *flags)
+{
+    while (*list) {
+        char *end;
+        const unsigned long n = strtoul(list, &end, 10);
+        if (end == list || n >= SLICES || (*end && *end != ',')) return 0;
+        flags[n] = 1;
+        list = *end ? end+1 : end;
     }
     return 1;
 }
@@ -475,55 +546,90 @@ static uint8_t *read_slice(const char *path, size_t *size)
 int main(int argc, char **argv)
 {
     const jw_config config = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD};
-    family_counts counts[FAMILIES];
-    uint32_t pinned[FAMILIES];
-    int wanted[FAMILIES] = {0};
-    int only = 0, invert = 0, raise_floor = 0, truncate = 0, damage = UNDAMAGED, usage = argc < 2;
+    static family_counts counts[SLICES][MAX_FAMILIES];
+    static plan p;
+    uint32_t pinned[SLICES][MAX_FAMILIES];
+    uint8_t *slices[SLICES] = {0};
+    size_t sizes[SLICES] = {0};
+    int only = 0, raise_floor = 0, truncate = 0, drop_form = 0, usage = argc < 2, slice_given = 0;
+    unsigned slice_count = 0, i, s;
     jw_machine *m = NULL;
-    uint8_t *slice;
-    size_t size = 0;
-    unsigned i;
-    int ok;
+    int ok = 0, hidden = -1, setup = 1;
 
-    for (i = 2; !usage && i < (unsigned)argc; ++i) {
+    for (i = 1; i < (unsigned)argc && argv[i][0] != '-'; ++i) ++slice_count;
+    if (slice_count != SLICES) usage = 1;
+    for (i = 1+slice_count; !usage && i < (unsigned)argc; ++i) {
         if (!strcmp(argv[i], "--only") && !only && i+1 < (unsigned)argc && *argv[i+1]) {
             only = 1;
-            usage = !select_families(argv[++i], wanted);
-        } else if (!strcmp(argv[i], "--expect-wrong")) invert = 1;
+            usage = !select_families(argv[++i], &p);
+        } else if (!strcmp(argv[i], "--slice") && !slice_given && i+1 < (unsigned)argc) {
+            char *end;
+            const unsigned long n = strtoul(argv[++i], &end, 10);
+            slice_given = 1;
+            if (!*argv[i] || *end || n >= SLICES) usage = 1;
+            else p.damage_slice = (unsigned)n;
+        } else if (!strcmp(argv[i], "--structure-only") && i+1 < (unsigned)argc) {
+            usage = !select_slices(argv[++i], p.structure_only);
+        } else if (!strcmp(argv[i], "--expect-wrong")) p.invert_first = 1;
         else if (!strcmp(argv[i], "--raise-floor")) raise_floor = 1;
         else if (!strcmp(argv[i], "--truncate")) truncate = 1;
-        else if (!strcmp(argv[i], "--wrong-pair")) damage = WRONG_PAIR;
-        else if (!strcmp(argv[i], "--repeat-case")) damage = REPEAT_CASE;
-        else if (!strcmp(argv[i], "--unused-case")) damage = UNUSED_CASE;
+        else if (!strcmp(argv[i], "--wrong-pair")) p.damage = WRONG_PAIR;
+        else if (!strcmp(argv[i], "--repeat-case")) p.damage = REPEAT_CASE;
+        else if (!strcmp(argv[i], "--unused-case")) p.damage = UNUSED_CASE;
+        else if (!strcmp(argv[i], "--wrong-family")) p.damage = WRONG_FAMILY;
+        else if (!strcmp(argv[i], "--drop-form")) drop_form = 1;
         else usage = 1;
     }
+    if (drop_form && !slice_given) p.damage_slice = 1;
+    if (!usage && drop_form && p.damage_slice < 1) usage = 1;
     if (usage) {
-        fprintf(stderr, "usage: jw-test-m68000 SLICE [--only NAME[,NAME...]] "
-                        "[--expect-wrong | --raise-floor | --truncate | --wrong-pair | --repeat-case "
-                        "| --unused-case]\n");
+        fprintf(stderr, "usage: jw-test-m68000 SLICE... [--only NAME[,NAME...]] [--slice N] "
+                        "[--structure-only N[,N...]] [--expect-wrong | --raise-floor | --truncate | --wrong-pair "
+                        "| --repeat-case | --unused-case | --wrong-family | --drop-form]\n"
+                        "the number of slices must be %u\n", (unsigned)SLICES);
         return 2;
     }
-    for (i = 0; i < FAMILIES; ++i) {
-        if (!only) wanted[i] = 1;
-        pinned[i] = families[i].pinned;
+    for (s = 0; s < SLICES; ++s)
+        for (i = 0; i < slice_table[s].count; ++i) {
+            if (!only) p.wanted[s][i] = 1;
+            pinned[s][i] = slice_table[s].families[i].pinned;
+        }
+    for (i = 0; raise_floor && i < slice_table[p.damage_slice].count; ++i)
+        if (p.wanted[p.damage_slice][i]) { ++pinned[p.damage_slice][i]; break; }
+    if (p.invert_first && p.structure_only[p.damage_slice]) {
+        fprintf(stderr, "usage: --expect-wrong needs a replayed slice, slice %u is structure-only\n",
+                p.damage_slice);
+        return 2;
     }
-    for (i = 0; raise_floor && i < FAMILIES; ++i)
-        if (wanted[i]) { ++pinned[i]; break; }
-    slice = read_slice(argv[1], &size);
+    for (s = 0; s < SLICES; ++s) {
+        slices[s] = read_slice(argv[1+s], &sizes[s]);
+        if (!slices[s] || !sizes[s]) setup = 0;
+    }
     flat = calloc(FLAT_BYTES, 1);
-    if (!slice || !size || !flat || jw_machine_create(&config, &m) != JW_OK) {
+    if (!setup || !flat || jw_machine_create(&config, &m) != JW_OK) {
         fprintf(stderr, "setup failed\n");
-        free(slice);
-        free(flat);
-        return 2;
+        goto done;
     }
-    if (truncate) --size;
-    memset(counts, 0, sizeof(counts));
-    ok = self_check(m) && walk(slice, size, NULL, wanted, counts, 0, damage) && check_floors(counts, pinned) &&
-         walk(slice, size, m, wanted, counts, invert, UNDAMAGED);
-    if (ok) report(counts);
-    jw_machine_destroy(m);
+    if (truncate) --sizes[p.damage_slice];
+    if (drop_form) {
+        hidden = first_form_of_slice(p.damage_slice);
+        if (hidden < 0) {
+            fprintf(stderr, "setup failed: slice %u has no form row\n", p.damage_slice);
+            setup = 0;
+            goto done;
+        }
+    }
+    ok = self_check(m) && names_unique() && check_forms(hidden);
+    for (s = 0; ok && s < SLICES; ++s)
+        ok = walk(s, slices[s], sizes[s], NULL, &p, counts[s], 0, s == p.damage_slice ? p.damage : UNDAMAGED) &&
+             check_floors(s, counts[s], pinned[s]);
+    for (s = 0; ok && s < SLICES; ++s)
+        if (!p.structure_only[s])
+            ok = walk(s, slices[s], sizes[s], m, &p, counts[s], s == p.damage_slice ? p.invert_first : 0, UNDAMAGED);
+    if (ok) report(counts, &p);
+done:
+    if (m) jw_machine_destroy(m);
     free(flat);
-    free(slice);
-    return ok ? 0 : 1;
+    for (s = 0; s < SLICES; ++s) free(slices[s]);
+    return ok ? 0 : (setup && m ? 1 : 2);
 }

@@ -474,13 +474,36 @@ if(BUILD_TESTING)
   target_include_directories(jw-test-m68000 PRIVATE src)
   target_link_libraries(jw-test-m68000 PRIVATE jaggywar-flat)
   jw_c_target(jw-test-m68000)
-  file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/CpuCorpus.cmake" CONTENT "cmake_minimum_required(VERSION 3.20)
-set(slice \"${CMAKE_SOURCE_DIR}/tests/data/m68000-slice.bin\")
-file(SHA256 \"\${slice}\" digest)
-if(NOT digest STREQUAL \"ceed8abf62bb5d4cc68058e2145e1250d7f0f4f2efc6687a3154eb7032596d01\")
-  message(FATAL_ERROR \"m68000 slice digest differs: \${digest}\")
+  # Corpus slices in table order (tests/m68000_pins.h): each file name with the
+  # SHA-256 of its committed bytes. Slices are additive and immutable.
+  set(JW_CPU_SLICE_FILES m68000-slice.bin m68000-breadth-1.bin)
+  set(JW_CPU_SLICE_DIGESTS
+    ceed8abf62bb5d4cc68058e2145e1250d7f0f4f2efc6687a3154eb7032596d01
+    64d4024b373e9c9cadeb1cb6b3d4009d88e908722cf6ef0fe86343cf449a83f7)
+  # Slices checked structurally but not replayed; a later plan lists a slice here
+  # in the task that adds it and removes it in the task that lands its decoder.
+  set(JW_CPU_STRUCTURE_ONLY_SLICES "")
+  set(jw_slice_checks "")
+  set(jw_slice_paths "")
+  list(LENGTH JW_CPU_SLICE_FILES jw_slice_total)
+  math(EXPR jw_slice_last "${jw_slice_total} - 1")
+  foreach(index RANGE ${jw_slice_last})
+    list(GET JW_CPU_SLICE_FILES ${index} jw_file)
+    list(GET JW_CPU_SLICE_DIGESTS ${index} jw_digest)
+    string(APPEND jw_slice_checks "file(SHA256 \"${CMAKE_SOURCE_DIR}/tests/data/${jw_file}\" digest)
+if(NOT digest STREQUAL \"${jw_digest}\")
+  message(FATAL_ERROR \"m68000 slice ${jw_file} digest differs: \${digest}\")
 endif()
-execute_process(COMMAND \"$<TARGET_FILE:jw-test-m68000>\" \"\${slice}\"
+")
+    string(APPEND jw_slice_paths " \"${CMAKE_SOURCE_DIR}/tests/data/${jw_file}\"")
+  endforeach()
+  set(jw_structure_args "")
+  if(JW_CPU_STRUCTURE_ONLY_SLICES)
+    string(REPLACE ";" "," jw_structure_list "${JW_CPU_STRUCTURE_ONLY_SLICES}")
+    set(jw_structure_args " --structure-only ${jw_structure_list}")
+  endif()
+  file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/CpuCorpus.cmake" CONTENT "cmake_minimum_required(VERSION 3.20)
+${jw_slice_checks}execute_process(COMMAND \"$<TARGET_FILE:jw-test-m68000>\"${jw_slice_paths}${jw_structure_args}
   RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 25)
 message(\"\${output}\${error}\")
 if(NOT result STREQUAL \"0\")
@@ -491,7 +514,7 @@ endif()
   set_tests_properties(jw_cpu_corpus PROPERTIES TIMEOUT 30)
   file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/CpuCorpusControls.cmake" CONTENT "cmake_minimum_required(VERSION 3.20)
 function(rejected flag marker)
-  execute_process(COMMAND \"$<TARGET_FILE:jw-test-m68000>\" \"${CMAKE_SOURCE_DIR}/tests/data/m68000-slice.bin\" \${flag}
+  execute_process(COMMAND \"$<TARGET_FILE:jw-test-m68000>\"${jw_slice_paths}${jw_structure_args} \${flag}
     RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 15)
   file(WRITE \"$<TARGET_FILE_DIR:jw-test-m68000>/corpus\${flag}.log\" \"exit=\${result}\\n\${output}\${error}\")
   if(NOT result STREQUAL \"1\" OR NOT error MATCHES \"\${marker}\")

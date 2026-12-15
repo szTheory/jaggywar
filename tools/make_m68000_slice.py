@@ -3,12 +3,37 @@
 
 Upstream: https://github.com/SingleStepTests/m68000 at commit
 64b253116a3de04aaac4346c43680960dc9b67e5, files v1/NAME.json.bin, MIT license
-(tests/SingleStepTests-MIT.txt). Download them into a new empty directory
-outside the repository and run
+(tests/SingleStepTests-MIT.txt). Slices are additive and immutable: the set
+named base wrote tests/data/m68000-slice.bin and later sets write further
+files, never changing an earlier one.
 
-    python3 -I tools/make_m68000_slice.py CORPUS_DIRECTORY OUTPUT
+Fetch recipe. Create a new empty directory outside the repository, list the
+sources of a set, download each one at the pinned commit and write it as
+CORPUS_DIRECTORY/NAME.json.bin:
 
-Every source file is checked against its pinned SHA-256 before parsing.
+    python3 -I tools/make_m68000_slice.py --list-sources SET
+    curl -sf --max-time 60 -o CORPUS_DIRECTORY/NAME.json.bin \\
+      https://raw.githubusercontent.com/SingleStepTests/m68000/COMMIT/v1/NAME.json.bin
+
+The downloads are untrusted data: they are only parsed, by `python3 -I`, never
+executed. Every source file is checked against its pinned SHA-256 before it is
+parsed. Then run
+
+    python3 -I tools/make_m68000_slice.py [--set SET] CORPUS_DIRECTORY OUTPUT
+    python3 -I tools/make_m68000_slice.py --emit-pins SET CORPUS_DIRECTORY
+    python3 -I tools/make_m68000_slice.py --self-test
+
+SET defaults to base. --emit-pins prints the C pin initializers from the actual
+per-pair selection, to be reviewed and copied into tests/m68000_pins.h.
+
+Exception rule. A case whose bus log holds an exception frame (three
+function-code-5 writes followed by two function-code-5 word reads at a and
+a+2, a below 0x400 and divisible by 4) is filtered. Other low-memory reads,
+such as an absolute-word source or the MOVEP source bytes, are ordinary data
+accesses and are kept. Only the divide-by-zero vector of DIVU and DIVS is
+tolerated. Transaction kinds follow the upstream decode.py: 0 idle, 1 write,
+2 read, 3 TAS, 4 read address error, 5 write address error.
+
 Standard library only. The output layout is read by tests/test_m68000.c.
 """
 import hashlib
@@ -25,6 +50,9 @@ MAX_TESTS = 100000
 MAX_NAME = 256
 MAX_WORDS = 64
 MAX_TRANSACTIONS = 4096
+SUPERVISOR_DATA = 5
+WRITE, READ = 1, 2
+TOLERATED_EXCEPTIONS = ("DIVU", "DIVS")
 
 
 def bcc(high):
@@ -32,8 +60,28 @@ def bcc(high):
     return ("byte", 0x6000 | (high << 8))
 
 
-# (family, source SHA-256, pairs). A pair is (mask, value) on the opcode word.
-FAMILIES = [
+def ea_pairs(value, modes, register_field=False):
+    """Expand one instruction form over effective-address modes into pairs.
+
+    Modes 0 to 6 give mask 0xFFF8 (0xF1F8 when bits 11-9 vary); the names
+    absw, absl, pcd16, pcidx and imm give the mode-7 forms with mask 0xFFFF
+    (0xF1FF)."""
+    mode7 = {"absw": 0, "absl": 1, "pcd16": 2, "pcidx": 3, "imm": 4}
+    pairs = []
+    for mode in modes:
+        if isinstance(mode, int):
+            require(0 <= mode <= 6, "mode out of range")
+            pairs.append((0xF1F8 if register_field else 0xFFF8, value | mode << 3))
+        else:
+            require(mode in mode7, "unknown mode " + mode)
+            pairs.append((0xF1FF if register_field else 0xFFFF, value | 0x38 | mode7[mode]))
+    return pairs
+
+
+# (family, source SHA-256, pairs), or (family, source file stem, SHA-256, pairs)
+# when the family name differs from its source file. A pair is (mask, value) on
+# the opcode word.
+BASE = [
     ("ADDA.l", "a68dc7807e3705d56c9fd0615316c9fd17aed120fce74ef26fe4b796dfd0b3b2",
      [(0xF1F8, 0xD1C8), (0xF1F8, 0xD1C0)]),
     ("ADD.l", "cc19a1d614a9ce4a68e3e85a108a3d88811348a748b38950372c09bd947e711e",
@@ -117,6 +165,21 @@ FAMILIES = [
      [(0xFFF8, 0x4A40)]),
 ]
 
+TRACER = [
+    ("EXT.w", "d7210993a82ca83ba10d34171558f6f3fa2539f02b7a6a3886b1f61d716c35e9", [(0xFFF8, 0x4880)]),
+    ("EXT.l", "8aa149103720d7cdfd17ce1646ab381e0bf0baa41039c20e153851ff8d46b4af", [(0xFFF8, 0x48C0)]),
+]
+
+SETS = {"base": BASE, "tracer": TRACER}
+
+
+def normalise(entry):
+    """Return (family, source stem, SHA-256, pairs)."""
+    if len(entry) == 3:
+        return (entry[0], entry[0], entry[1], entry[2])
+    require(len(entry) == 4, "family entry")
+    return entry
+
 FILTERS = ("mode_not_listed", "privilege", "address_error", "unsupported_status", "divide_by_zero")
 
 
@@ -167,7 +230,7 @@ def read_state(reader):
 
 
 def read_transactions(reader):
-    """Return the (kind, function code, address) of every bus transaction."""
+    """Return (kind, function code, address, width) of every bus transaction."""
     block = reader.block(0x456789AB)
     reader.take("<I")   # cycle count
     bus = []
@@ -175,8 +238,8 @@ def read_transactions(reader):
         kind, _cycles = reader.take("<BI")
         require(kind <= 5, "transaction kind")
         if kind:
-            function, address, _data, _upper, _lower = reader.take("<5I")
-            bus.append((kind, function, address))
+            function, address, _data, upper, lower = reader.take("<5I")
+            bus.append((kind, function, address, upper + lower))
     reader.end(block)
     return bus
 
@@ -208,18 +271,34 @@ def pair_index(pairs, opcode):
     return None
 
 
+def exception_vector(bus):
+    """Return the vector address read by an exception frame, or None.
+
+    A frame is three function-code-5 writes immediately followed by two
+    function-code-5 word reads at a and a+2, with a below 0x400 and a
+    divisible by 4. Idle cycles are not in the list."""
+    for start in range(len(bus) - 4):
+        window = bus[start:start + 5]
+        if not all(kind == WRITE and function == SUPERVISOR_DATA for kind, function, _a, _w in window[:3]):
+            continue
+        (kind_a, function_a, a, width_a), (kind_b, function_b, b, width_b) = window[3:]
+        if (kind_a == kind_b == READ and function_a == function_b == SUPERVISOR_DATA
+                and width_a == width_b == 2 and b == a + 2 and a < 0x400 and a % 4 == 0):
+            return a
+    return None
+
+
 def filter_reason(family, initial, bus):
     registers, prefetch, _ram = initial
     opcode = prefetch[0]
     writes_status = opcode in (0x4E72, 0x46FC)
     if writes_status and not registers[SR] & 0x2000:
         return "privilege"
-    if any(kind in (4, 5) for kind, _function, _address in bus):
+    if any(kind in (4, 5) for kind, _function, _address, _width in bus):
         return "address_error"
-    # A supervisor data read below 0x400 is an exception vector fetch.
-    vectors = [address for kind, function, address in bus if kind == 2 and function == 5 and address < 0x400]
-    if vectors:
-        require(family == "DIVU" and 0x14 in vectors, "unexpected exception in " + family)
+    vector = exception_vector(bus)
+    if vector is not None:
+        require(family in TOLERATED_EXCEPTIONS and vector == 0x14, "unexpected exception in " + family)
         return "divide_by_zero"
     if writes_status:
         status = prefetch[1] & 0xA71F
@@ -255,18 +334,19 @@ def select(survivors):
     return chosen
 
 
-def extract(directory, family, digest, pairs):
-    with open(os.path.join(directory, family + ".json.bin"), "rb") as source:
+def extract(directory, family, stem, digest, pairs):
+    """Return (bytes, per-pair selected counts) for one family."""
+    with open(os.path.join(directory, stem + ".json.bin"), "rb") as source:
         data = source.read(MAX_FILE_BYTES + 1)
-    require(len(data) <= MAX_FILE_BYTES, "oversized source " + family)
-    require(hashlib.sha256(data).hexdigest() == digest, "digest mismatch for " + family)
+    require(len(data) <= MAX_FILE_BYTES, "oversized source " + stem)
+    require(hashlib.sha256(data).hexdigest() == digest, "digest mismatch for " + stem)
     counts = dict.fromkeys(FILTERS, 0)
     survivors = [[] for _ in pairs]
     total = 0
     for index, (initial, final, bus) in enumerate(read_tests(data)):
         total += 1
         pair = pair_index(pairs, initial[1][0])
-        reason = "mode_not_listed" if pair is None else filter_reason(family, initial, bus)
+        reason = "mode_not_listed" if pair is None else filter_reason(stem, initial, bus)
         if reason:
             counts[reason] += 1
         else:
@@ -279,14 +359,72 @@ def extract(directory, family, digest, pairs):
     out.extend(pack_case(*case) for case in chosen)
     print("%-8s total=%d kept=%d selected=%d" % (family, total, sum(len(q) for q in survivors), len(chosen))
           + "".join(" %s=%d" % (reason, counts[reason]) for reason in FILTERS))
-    return b"".join(out)
+    per_pair = [sum(1 for case in chosen if case[1] == index) for index in range(len(pairs))]
+    return b"".join(out), per_pair
+
+
+def pin_fragment(family, selected, pairs, per_pair):
+    cells = ", ".join("{0x%04x,0x%04x,%d}" % (0xFF00 if mask == "byte" else mask, value, count)
+                      for (mask, value), count in zip(pairs, per_pair))
+    return '{"%s", %d, 4, 0, {%s}},' % (family, selected, cells)
+
+
+def named_set(name):
+    require(name in SETS, "unknown set " + name)
+    entries = [normalise(entry) for entry in SETS[name]]
+    require(len({entry[0] for entry in entries}) == len(entries), "repeated family name")
+    return entries
+
+
+def self_test():
+    def frame(a, width=2):
+        return [(WRITE, 5, 0x1000, 2), (WRITE, 5, 0x1002, 2), (WRITE, 5, 0x1004, 2),
+                (READ, 5, a, width), (READ, 5, a + 2, width)]
+    ordinary = [(READ, 6, 0x1000, 2), (READ, 5, 0x2000, 2)]
+    require(exception_vector(ordinary + frame(0x14)) == 0x14, "frame at 0x14")
+    require(exception_vector(frame(0x20)) == 0x20, "frame at 0x20")
+    require(exception_vector(ordinary + [(READ, 5, 0xC, 2)]) is None, "absolute word source")
+    require(exception_vector([(READ, 5, a, 2) for a in (0x1DE, 0x1E0, 0x1E2, 0x1E4)]) is None, "MOVEP source")
+    require(exception_vector(frame(0x16)) is None, "unaligned vector")
+    require(exception_vector(frame(0x15)) is None, "odd vector")
+    require(exception_vector(frame(0x400)) is None, "vector at 0x400")
+    require(exception_vector(frame(0x14, 1)) is None, "byte reads")
+    require(exception_vector(frame(0x14)[1:]) is None, "two writes only")
+    initial = ([0] * REGISTERS, (0x4E71, 0), {})
+    require(filter_reason("NOP", initial, [(4, 5, 0xC, 2)] + frame(0x14)) == "address_error", "bus error first")
+    require(filter_reason("DIVU", initial, frame(0x14)) == "divide_by_zero", "tolerated DIVU")
+    require(filter_reason("NOP", initial, [(READ, 5, 0xC, 2)]) is None, "kept low read")
+    require(sorted(ea_pairs(0x4000, [0, 3, "absw", "imm"])) == [
+        (0xFFF8, 0x4000), (0xFFF8, 0x4018), (0xFFFF, 0x4038), (0xFFFF, 0x403C)], "ea pairs")
+    require(ea_pairs(0xD000, ["absl"], True) == [(0xF1FF, 0xD039)], "ea pairs register field")
+    print("self-test ok")
 
 
 def main(arguments):
-    require(len(arguments) == 2, "usage: make_m68000_slice.py CORPUS_DIRECTORY OUTPUT")
+    if arguments == ["--self-test"]:
+        self_test()
+        return
+    if len(arguments) == 2 and arguments[0] == "--list-sources":
+        seen = {}
+        for _family, stem, digest, _pairs in named_set(arguments[1]):
+            require(seen.setdefault(stem, digest) == digest, "source with two digests")
+        for stem, digest in seen.items():
+            print(stem, digest)
+        return
+    if len(arguments) == 3 and arguments[0] == "--emit-pins":
+        for family, stem, digest, pairs in named_set(arguments[1]):
+            blob, per_pair = extract(arguments[2], family, stem, digest, pairs)
+            print(pin_fragment(family, sum(per_pair), pairs, per_pair))
+        return
+    selected = "base"
+    if len(arguments) == 4 and arguments[0] == "--set":
+        selected = arguments[1]
+        arguments = arguments[2:]
+    require(len(arguments) == 2, "usage: make_m68000_slice.py [--set SET] CORPUS_DIRECTORY OUTPUT")
     directory, output = arguments
-    blob = b"JWSS" + struct.pack(">H", 1) + COMMIT.encode("ascii") + struct.pack(">H", len(FAMILIES))
-    blob += b"".join(extract(directory, *family) for family in FAMILIES)
+    families = named_set(selected)
+    blob = b"JWSS" + struct.pack(">H", 1) + COMMIT.encode("ascii") + struct.pack(">H", len(families))
+    blob += b"".join(extract(directory, *family)[0] for family in families)
     with open(output, "wb") as target:
         target.write(blob)
     print("%s %d bytes sha256=%s" % (os.path.basename(output), len(blob), hashlib.sha256(blob).hexdigest()))

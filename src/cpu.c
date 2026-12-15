@@ -315,6 +315,17 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
         uint32_t v=(s->d[r]<<16)|(s->d[r]>>16);
         s->d[r]=v;
         jw_move_flags(s,v,UINT32_C(0x80000000));
+    } else if ((op&0xfff8)==0x4880 || (op&0xfff8)==0x48c0) {
+        /* EXT.W (0x4880) and EXT.L (0x48c0) on Dn only; every other mode of
+         * these opcodes is MOVEM and keeps faulting. */
+        if (op&0x40) {
+            s->d[r]=sign_extend_word(s->d[r]);
+            jw_move_flags(s,s->d[r],UINT32_C(0x80000000));
+        } else {
+            const uint32_t v=(s->d[r]&0x80u) ? (s->d[r]&0xffu)|0xff00u : s->d[r]&0xffu;
+            s->d[r]=(s->d[r]&UINT32_C(0xffff0000))|v;
+            jw_move_flags(s,v,0x8000);
+        }
     } else if ((op&0xf1f8)==0x5140 || (op&0xf1f8)==0x5180) {
         uint32_t q=n ? n : 8u,mask=(op&0x80) ? UINT32_MAX : 65535u;
         s->d[r]=(s->d[r]&~mask)|subtract_extend(s,s->d[r],q,mask);
