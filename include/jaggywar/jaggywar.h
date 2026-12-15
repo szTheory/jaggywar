@@ -74,7 +74,8 @@ typedef struct jw_profile {
 } jw_profile;
 
 typedef enum jw_fault {
-    JW_FAULT_NONE = 0, JW_FAULT_UNSUPPORTED_OPCODE, JW_FAULT_ADDRESS, JW_FAULT_STATUS, JW_FAULT_DEVICE
+    JW_FAULT_NONE = 0, JW_FAULT_UNSUPPORTED_OPCODE, JW_FAULT_ADDRESS, JW_FAULT_STATUS, JW_FAULT_DEVICE,
+    JW_FAULT_DIVIDE_BY_ZERO
 } jw_fault;
 
 typedef struct jw_tom_state {
