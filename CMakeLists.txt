@@ -936,7 +936,7 @@ endif()
   set_tests_properties(jw_exceptions_identity_control PROPERTIES TIMEOUT 120 FIXTURES_REQUIRED "jw_catch_image;jw_colorcard_image")
   # Each control runs a deliberately wrong expectation of the exception rows and
   # must exit 1 with its marker.
-  set(JW_EXCEPTION_CONTROLS "--expect-wrong|wrong_expectation" "--wrong-vector|wrong_expectation" "--wrong-chk-flags|wrong_expectation" "--partial-commit|not_atomic")
+  set(JW_EXCEPTION_CONTROLS "--expect-wrong|wrong_expectation" "--wrong-vector|wrong_expectation" "--wrong-chk-flags|wrong_expectation" "--wrong-refusal|wrong_expectation" "--partial-commit|not_atomic")
   set(JW_EXCEPTION_CONTROL_SCRIPT "cmake_minimum_required(VERSION 3.20)\n")
   foreach(control IN LISTS JW_EXCEPTION_CONTROLS)
     string(REPLACE "|" ";" control_parts "${control}")

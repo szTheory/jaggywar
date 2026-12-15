@@ -142,6 +142,10 @@ static const xrow xrows[] = {
      * instruction four bytes: stacked PC $1004. */
     {"divs #0", {0x87fc, 0x0000}, 0x2700, 0x8000, 0x14, 0x2500, {{0}}, {{0}},
      0x7ffa, {0x27, 0x00, 0x00, 0x00, 0x10, 0x04}, 0x2700, 0x2500, 0x7ffa, {{0}}},
+    /* DIVS.W D1,D0 ($81C1) with D1.W 0: vector 5, slot $14; condition codes and D0
+     * unchanged (the same corpus-following rule as DIVU); stacked PC $1002. */
+    {"divs by zero", {0x81c1}, 0x2700, 0x8000, 0x14, 0x2500, {{D1, 0}}, {{0}},
+     0x7ffa, {0x27, 0x00, 0x00, 0x00, 0x10, 0x02}, 0x2700, 0x2500, 0x7ffa, {{0}}},
     /* DIVS.W (A0)+,D3 ($87D8) with a zero word at $1800: the post-increment stays
      * applied (A0 = $1802) and the stacked PC is $1002. */
     {"divs (a0)+ zero", {0x87d8}, 0x2700, 0x8000, 0x14, 0x2500, {{0}}, {{0x1800, 2, 0}},
@@ -177,5 +181,73 @@ static const xfail xfails[] = {
     {"chk odd operand", {0x4190}, 0x2700, 0x8000, 0x18, 0x2400, {{A0, 0x1801}, {D0, 0xffff}}, {{0}},
      JW_FAULT_ADDRESS, 0x1801},
 };
+
+/* The same words on every profile. A profile 1 to 3 machine has no exceptions: a
+ * word that raises one on profile 4 faults as an unsupported opcode, or for a
+ * zero divisor on profiles 2 and 3 as a divide by zero, at the instruction
+ * address, with the machine otherwise unchanged. JW_FAULT_NONE means the word
+ * executes as the profile 4 row says (TRAPV with V clear is a no-operation on
+ * profiles 2 and 3). */
+typedef struct { const char *row; jw_fault profile1, profile23; } xrefusal;
+static const xrefusal xrefusals[] = {
+    {"trap #3", JW_FAULT_UNSUPPORTED_OPCODE, JW_FAULT_UNSUPPORTED_OPCODE},
+    {"trapv V set", JW_FAULT_UNSUPPORTED_OPCODE, JW_FAULT_UNSUPPORTED_OPCODE},
+    {"trapv V clear", JW_FAULT_UNSUPPORTED_OPCODE, JW_FAULT_NONE},
+    {"chk below zero", JW_FAULT_UNSUPPORTED_OPCODE, JW_FAULT_UNSUPPORTED_OPCODE},
+    {"divu by zero", JW_FAULT_UNSUPPORTED_OPCODE, JW_FAULT_DIVIDE_BY_ZERO},
+    {"divs by zero", JW_FAULT_UNSUPPORTED_OPCODE, JW_FAULT_DIVIDE_BY_ZERO},
+};
+/* The plain illegal word, a line-A word and a line-F word fault as unsupported
+ * on profiles 1 to 3; their profile 4 behavior is not asserted here. */
+static const uint16_t xillegal[] = {0x4afc, 0xa000, 0xf000};
+
+static inline const xrow *find_xrow(const char *name)
+{
+    size_t i;
+    for (i = 0; i < sizeof(xrows)/sizeof(xrows[0]); ++i)
+        if (!strcmp(xrows[i].name, name)) return &xrows[i];
+    return NULL;
+}
+
+/* The three behaviors of each word side by side: profile 1, profiles 2 and 3,
+ * and profile 4 (which must use the vector slot the row names). */
+static inline int run_refusals(jw_machine *m, jw_machine *other)
+{
+    size_t i;
+    uint32_t profile;
+    for (i = 0; i < sizeof(xrefusals)/sizeof(xrefusals[0]); ++i) {
+        const xrow *r = find_xrow(xrefusals[i].row);
+        CHECK(r);
+        for (profile = 1; profile <= 4; ++profile) {
+            const jw_fault fault = profile == 1 ? xrefusals[i].profile1 : xrefusals[i].profile23;
+            int failed;
+            if (profile == 4 || fault == JW_FAULT_NONE) failed = run_xrow(m, other, r, profile);
+            else {
+                xfail f = {0};
+                memcpy(f.words, r->words, sizeof(f.words));
+                f.name = r->name; f.sr = r->sr; f.a7 = r->a7; f.slot = r->slot; f.handler = r->handler;
+                memcpy(f.regs, r->regs, sizeof(f.regs));
+                memcpy(f.ram, r->ram, sizeof(f.ram));
+                f.fault = fault; f.address = 0x1000;
+                failed = run_xfail(m, other, &f, profile);
+            }
+            if (failed) {
+                fprintf(stderr, "refusal \"%s\" profile %lu\n", r->name, (unsigned long)profile);
+                return 1;
+            }
+        }
+    }
+    for (i = 0; i < sizeof(xillegal)/sizeof(xillegal[0]); ++i)
+        for (profile = 1; profile <= 3; ++profile) {
+            xfail f = {0};
+            f.name = "illegal word"; f.words[0] = xillegal[i]; f.sr = 0x2700; f.a7 = 0x8000;
+            f.fault = JW_FAULT_UNSUPPORTED_OPCODE; f.address = 0x1000;
+            if (run_xfail(m, other, &f, profile)) {
+                fprintf(stderr, "illegal word %04x profile %lu\n", (unsigned)xillegal[i], (unsigned long)profile);
+                return 1;
+            }
+        }
+    return 0;
+}
 
 #endif

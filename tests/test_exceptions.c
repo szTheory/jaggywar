@@ -5,7 +5,7 @@
  * Default mode (no arguments) checks the surface, the lifecycle, the
  * hand-derived exception rows and the delivery failures.
  * --expect-wrong, --wrong-vector and --partial-commit are negative controls of
- * the exception rows (also --wrong-chk-flags); each must exit 1 with its marker.
+ * the exception rows (also --wrong-chk-flags and --wrong-refusal); each must exit 1 with its marker.
  * --identity CATCH COLORCARD runs the differential over two guest envelopes.
  * --expect-wrong-identity CATCH COLORCARD corrupts the profile 4 copy and must
  * exit 1 with the marker identity_mismatch (a negative control). */
@@ -225,7 +225,7 @@ static int exception_rows(jw_machine *m, jw_machine *other)
         if (run_xrow(m, other, &xrows[i], 4)) { fprintf(stderr, "row \"%s\"\n", xrows[i].name); return 1; }
     for (i = 0; i < sizeof(xfails)/sizeof(xfails[0]); ++i)
         if (run_xfail(m, other, &xfails[i], 4)) { fprintf(stderr, "failure \"%s\"\n", xfails[i].name); return 1; }
-    return 0;
+    return run_refusals(m, other);
 }
 
 /* Negative controls. Each runs a deliberately wrong expectation through the same
@@ -244,6 +244,13 @@ static int control(const char *mode, jw_machine *m, jw_machine *other)
         for (i = 0; strcmp(xrows[i].name, "chk below zero"); ++i) CHECK(i < sizeof(xrows)/sizeof(xrows[0]));
         wrong = xrows[i];
         wrong.bytes[1] |= 4u;                 /* a Z flag the instruction must not set */
+    } else if (!strcmp(mode, "--wrong-refusal")) {
+        wrong.name = "trap #3 delivered on profile 2";
+        if (run_xrow(m, other, &wrong, 2)) {     /* profile 2 has no exceptions */
+            fprintf(stderr, "wrong_expectation\n");
+            return 1;
+        }
+        return 0;
     } else if (!strcmp(mode, "--partial-commit")) {
         /* A delivery that wrote its frame but left A7 unmoved must not compare
          * equal to the complete result, and a failed delivery that wrote its
@@ -280,7 +287,7 @@ int main(int argc, char **argv)
     else if (argc == 2 && (status = control(argv[1], m, other)) != 2) {
         /* a control: 1 when the wrong expectation was rejected */
     } else {
-        fprintf(stderr, "usage: jw-test-exceptions [--expect-wrong | --wrong-vector | --partial-commit | --wrong-chk-flags | --identity CATCH COLORCARD | --expect-wrong-identity CATCH COLORCARD]\n");
+        fprintf(stderr, "usage: jw-test-exceptions [--expect-wrong | --wrong-vector | --partial-commit | --wrong-chk-flags | --wrong-refusal | --identity CATCH COLORCARD | --expect-wrong-identity CATCH COLORCARD]\n");
         status = 2;
     }
     jw_machine_destroy(m);
