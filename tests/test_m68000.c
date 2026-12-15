@@ -5,7 +5,9 @@
  * SingleStepTests-MIT.txt. The cases are read from the slice written by
  * tools/make_m68000_slice.py.
  *
- * usage: jw-test-m68000 SLICE [--only NAME[,NAME...]] */
+ * usage: jw-test-m68000 SLICE [--only NAME[,NAME...]]
+ *        [--expect-wrong | --raise-floor | --truncate]
+ * The last three are controls that must make the comparison fail. */
 #include "cpu.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -51,6 +53,7 @@ typedef struct {
 typedef struct {
     const family_rule *family;
     uint32_t index;
+    int inverted;   /* --expect-wrong altered the expected D0 of this case. */
     uint32_t initial[REGISTERS], final[REGISTERS];
     unsigned initial_count, written_count;
     ram_word initial_ram[MAX_WORDS], written[MAX_WORDS];
@@ -79,6 +82,7 @@ static uint32_t get_word(uint32_t address)
 
 static int mismatch(const corpus_case *c, const char *field, uint32_t expected, uint32_t actual)
 {
+    if (c->inverted && !strcmp(field, "d0")) fprintf(stderr, "wrong_expectation: ");
     fprintf(stderr, "mismatch family=%s source=%lu field=%s expected=%08lx actual=%08lx\n", c->family->name,
             (unsigned long)c->index, field, (unsigned long)expected, (unsigned long)actual);
     return 0;
@@ -264,7 +268,8 @@ static int malformed(const char *what)
 }
 /* With a null machine, check the whole slice. With a machine, also run the
  * selected families of an already checked slice. */
-static int walk(const uint8_t *bytes, size_t size, jw_machine *m, const int *wanted, family_counts *counts)
+static int walk(const uint8_t *bytes, size_t size, jw_machine *m, const int *wanted, family_counts *counts,
+                int invert_first)
 {
     reader r = {bytes, size, 0, 0};
     int seen[FAMILIES] = {0};
@@ -307,6 +312,9 @@ static int walk(const uint8_t *bytes, size_t size, jw_machine *m, const int *wan
             read_case(&r, &c);
             if (r.bad) return malformed("case");
             if (m && wanted[found]) {
+                c.inverted = invert_first;
+                if (invert_first) c.final[REG_D0] ^= 1;
+                invert_first = 0;
                 if (!run_case(m, &c)) return 0;
                 ++f->compared;
             }
@@ -315,18 +323,18 @@ static int walk(const uint8_t *bytes, size_t size, jw_machine *m, const int *wan
     if (r.position != r.size) return malformed("trailing bytes");
     return 1;
 }
-static int check_floors(const family_counts *counts)
+static int check_floors(const family_counts *counts, const uint32_t *pinned)
 {
     unsigned i;
     for (i = 0; i < FAMILIES; ++i) {
-        if (counts[i].selected < families[i].pinned) {
+        if (counts[i].selected < pinned[i]) {
             fprintf(stderr, "below_floor: %s has %lu cases, pinned %lu\n", families[i].name,
-                    (unsigned long)counts[i].selected, (unsigned long)families[i].pinned);
+                    (unsigned long)counts[i].selected, (unsigned long)pinned[i]);
             return 0;
         }
-        if (counts[i].selected != families[i].pinned) {
+        if (counts[i].selected != pinned[i]) {
             fprintf(stderr, "above_pinned: %s has %lu cases, pinned %lu\n", families[i].name,
-                    (unsigned long)counts[i].selected, (unsigned long)families[i].pinned);
+                    (unsigned long)counts[i].selected, (unsigned long)pinned[i]);
             return 0;
         }
     }
@@ -382,30 +390,47 @@ int main(int argc, char **argv)
 {
     const jw_config config = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD};
     family_counts counts[FAMILIES];
+    uint32_t pinned[FAMILIES];
     int wanted[FAMILIES] = {0};
+    int only = 0, invert = 0, raise_floor = 0, truncate = 0, usage = argc < 2;
     jw_machine *m = NULL;
     uint8_t *slice;
     size_t size = 0;
     unsigned i;
     int ok;
 
-    if (argc == 2) {
-        for (i = 0; i < FAMILIES; ++i) wanted[i] = 1;
-    } else if (argc != 4 || strcmp(argv[2], "--only") || !*argv[3] || !select_families(argv[3], wanted)) {
-        fprintf(stderr, "usage: jw-test-m68000 SLICE [--only NAME[,NAME...]]\n");
+    for (i = 2; !usage && i < (unsigned)argc; ++i) {
+        if (!strcmp(argv[i], "--only") && !only && i+1 < (unsigned)argc && *argv[i+1]) {
+            only = 1;
+            usage = !select_families(argv[++i], wanted);
+        } else if (!strcmp(argv[i], "--expect-wrong")) invert = 1;
+        else if (!strcmp(argv[i], "--raise-floor")) raise_floor = 1;
+        else if (!strcmp(argv[i], "--truncate")) truncate = 1;
+        else usage = 1;
+    }
+    if (usage) {
+        fprintf(stderr, "usage: jw-test-m68000 SLICE [--only NAME[,NAME...]] "
+                        "[--expect-wrong | --raise-floor | --truncate]\n");
         return 2;
     }
+    for (i = 0; i < FAMILIES; ++i) {
+        if (!only) wanted[i] = 1;
+        pinned[i] = families[i].pinned;
+    }
+    for (i = 0; raise_floor && i < FAMILIES; ++i)
+        if (wanted[i]) { ++pinned[i]; break; }
     slice = read_slice(argv[1], &size);
     flat = calloc(FLAT_BYTES, 1);
-    if (!slice || !flat || jw_machine_create(&config, &m) != JW_OK) {
+    if (!slice || !size || !flat || jw_machine_create(&config, &m) != JW_OK) {
         fprintf(stderr, "setup failed\n");
         free(slice);
         free(flat);
         return 2;
     }
+    if (truncate) --size;
     memset(counts, 0, sizeof(counts));
-    ok = self_check(m) && walk(slice, size, NULL, wanted, counts) && check_floors(counts) &&
-         walk(slice, size, m, wanted, counts);
+    ok = self_check(m) && walk(slice, size, NULL, wanted, counts, 0) && check_floors(counts, pinned) &&
+         walk(slice, size, m, wanted, counts, invert);
     if (ok) report(counts);
     jw_machine_destroy(m);
     free(flat);
