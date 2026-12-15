@@ -280,6 +280,8 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `bset`: Dn,Dn; Dn,(An); Dn,(An)+; Dn,-(An); Dn,d16(An); Dn,d8(An,Xn); Dn,abs.W; Dn,abs.L; #imm,Dn; #imm,(An); #imm,(An)+; #imm,-(An); #imm,d16(An); #imm,d8(An,Xn); #imm,abs.W; #imm,abs.L
 - `jmp`: (An); d16(An); d8(An,Xn); abs.W; abs.L; d16(PC); d8(PC,Xn)
 - `mulsw`: Dn,Dn; (An),Dn; (An)+,Dn; -(An),Dn; d16(An),Dn; d8(An,Xn),Dn; abs.W,Dn; abs.L,Dn; d16(PC),Dn; d8(PC,Xn),Dn; #imm,Dn
+- `tas`: Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
+- `trapv`
 <!-- jw:cpu-forms:end -->
 
 A7 is an ordinary operand wherever An appears in the LEA, MOVEA, MOVEM, JSR,
@@ -408,6 +410,25 @@ not present them as manual evidence. A zero divisor raises the project's
 68000 exception, until profile 4. Read-modify-write destinations of OR, AND,
 EOR, NOT and their immediate forms are RAM only: a device address faults with
 `JW_FAULT_ADDRESS` and nothing is read or written.
+
+The unary, bit and jump forms follow the same rule. NEGX, NBCD, Scc, TAS and the
+modifying bit operations (BCHG, BCLR, BSET) read and write a memory operand in one
+instruction, so a memory operand must be RAM: a device or out-of-RAM address
+faults with `JW_FAULT_ADDRESS` at that address and nothing, including an (An)+ or
+-(An) register update, is committed. NEGX and NBCD leave Z unchanged unless the
+result is nonzero and copy C into X; NBCD defines its result, C, X and Z from the
+manual and its N and V follow the corpus. Scc writes `0xff` or `0x00` and changes
+no flag. A bit operation takes its bit number modulo 32 on a data register and
+modulo 8 on memory, and changes only Z. JMP pushes nothing; an odd or out-of-RAM
+target faults with no state change. MOVE to CCR writes only the low five bits.
+
+TAS and TRAPV are not in the vendored corpus because the upstream marks both as
+not verified; their evidence is the hand vectors written from the manual. TAS
+performs its read-modify-write as an ordinary RAM read then write; the bus
+behavior of a locked cycle on this machine's devices is not claimed.
+TRAPV with V set faults as an unsupported opcode, `JW_FAULT_UNSUPPORTED_OPCODE` at
+the instruction with nothing changed, until profile 4 takes the exception; with V
+clear it only advances the program counter.
 
 The check pins the compared count of each listed instruction pair, checks every
 opcode against its recorded pair and rejects a repeated case. Some pairs have

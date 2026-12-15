@@ -75,15 +75,15 @@ audio or video accuracy.
 The CPU is partial.
 
 <!-- jw:cpu-summary:begin -->
-The partial CPU decoder accepts 20,600 of the 65,536 opcode words on profiles 2 and 3 (20,597 legal and 3 privileged) and 2,733 on profile 1.
-The Programmer's Reference Manual defines 25,215 further legal or privileged words for the plain MC68000 that no profile accepts; they are unimplemented and fault.
+The partial CPU decoder accepts 20,651 of the 65,536 opcode words on profiles 2 and 3 (20,648 legal and 3 privileged) and 2,733 on profile 1.
+The Programmer's Reference Manual defines 25,164 further legal or privileged words for the plain MC68000 that no profile accepts; they are unimplemented and fault.
 The other 19,721 words are illegal (11,529), line-A (4,096) or line-F (4,096) and fault too.
 Every word that is not accepted faults with `JW_FAULT_UNSUPPORTED_OPCODE` and changes nothing but the fault record.
 
-The accepted set is covered by 533 form rows: 85 pairs of `tests/cpu_pairs.h` and 448 further rows, of which 405 carry a pinned corpus case and 112 a hand-derived vector.
+The accepted set is covered by 542 form rows: 85 pairs of `tests/cpu_pairs.h` and 457 further rows, of which 405 carry a pinned corpus case and 159 a hand-derived vector.
 Every accepted word matches a row, every row matches an accepted word, and the classification is the manual-derived table described under Opcode classification in the native contract.
 
-Not-implemented instructions, meaning manual instruction names with at least one legal or privileged word that is not accepted (an instruction listed here may still be partly implemented): ADD, ADDA, ADDI, ADDQ, ANDI to SR, ASL, ASR, Bcc, CHK, CLR, CMP, CMPA, CMPI, CMPM, DBcc, DIVU, EORI to SR, JSR, LEA, LSL, LSR, MOVE, MOVE USP, MOVE from SR, MOVE to SR, MOVEA, MOVEM, MULU, NEG, ORI to SR, PEA, RESET, ROL, ROR, ROXL, ROXR, SUB, SUBA, SUBI, SUBQ, TAS, TRAP, TRAPV, TST.
+Not-implemented instructions, meaning manual instruction names with at least one legal or privileged word that is not accepted (an instruction listed here may still be partly implemented): ADD, ADDA, ADDI, ADDQ, ANDI to SR, ASL, ASR, Bcc, CHK, CLR, CMP, CMPA, CMPI, CMPM, DBcc, DIVU, EORI to SR, JSR, LEA, LSL, LSR, MOVE, MOVE USP, MOVE from SR, MOVE to SR, MOVEA, MOVEM, MULU, NEG, ORI to SR, PEA, RESET, ROL, ROR, ROXL, ROXR, SUB, SUBA, SUBI, SUBQ, TRAP, TST.
 <!-- jw:cpu-summary:end -->
 
 **Supported:** exactly the instruction and addressing-mode forms listed in the

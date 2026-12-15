@@ -519,7 +519,7 @@ static int logic_step(const jw_machine *m, jw_state *s, uint32_t op, uint32_t pc
     jw_move_flags(s,result,sign);
     return 1;
 }
-/* NEGX, NBCD, Scc, BTST, BCHG, BCLR, BSET, JMP, MULS and MOVE to CCR.
+/* NEGX, NBCD, TAS, Scc, BTST, BCHG, BCLR, BSET, JMP, MULS, MOVE to CCR and TRAPV.
  * Each form is matched by its exact mask; the resolver refuses every mode the
  * manual does not list for the instruction (nothing consumed, so the word stays
  * unsupported). */
@@ -529,7 +529,7 @@ static int unary_match(uint32_t op)
     if ((op&0xf100)==0x0100) return mode!=1;                 /* dynamic bit operations; mode 1 is MOVEP */
     return (op&0xff00)==0x0800 ||                            /* static bit operations */
            ((op&0xff00)==0x4000 && (op&0xc0)!=0xc0) ||       /* NEGX; 0x40c0 is MOVE from SR */
-           (op&0xffc0)==0x4800 ||
+           (op&0xffc0)==0x4800 || (op&0xffc0)==0x4ac0 || op==0x4e76 ||
            ((op&0xf0c0)==0x50c0 && mode!=1) ||               /* Scc; mode 1 is DBcc */
            (op&0xffc0)==0x4ec0 || (op&0xf1c0)==0xc1c0 || (op&0xffc0)==0x44c0;
 }
@@ -558,7 +558,7 @@ static int condition_true(uint32_t sr, uint32_t condition)
     default: return z || n!=v;           /* LE */
     }
 }
-/* NEGX, NBCD and Scc: one data-alterable operand read, changed and written
+/* NEGX, NBCD, TAS and Scc: one data-alterable operand read, changed and written
  * back. A memory operand is a read-modify-write and requires RAM (D-06), so a
  * device register is never read and written in one instruction. */
 static int rmw_unary_step(const jw_machine *m, jw_state *s, uint32_t op, uint32_t *address,
@@ -577,7 +577,13 @@ static int rmw_unary_step(const jw_machine *m, jw_state *s, uint32_t op, uint32_
     }
     if (negx) result=jw_op_extended(s,0,old,size,1);
     else if ((op&0xffc0)==0x4800) result=jw_op_decimal(s,0,old,1);
-    else result=condition_true(s->sr,(op>>8)&15) ? 0xffu : 0u;   /* Scc: flags unchanged */
+    else if ((op&0xffc0)==0x4ac0) {
+        /* TAS: N and Z from the byte, V and C cleared, X kept; then bit 7 is set.
+         * The read and the write are an ordinary RAM read then RAM write: what a
+         * locked cycle does on the devices of this machine is not claimed. */
+        jw_move_flags(s,old,0x80);
+        result=old|0x80;
+    } else result=condition_true(s->sr,(op>>8)&15) ? 0xffu : 0u;   /* Scc: flags unchanged */
     if (o.kind==JW_OPERAND_DN) s->d[o.reg]=(s->d[o.reg]&~mask)|(result&mask);
     else if (!jw_op_write(writes,o.address,size,result,address)) return -1;
     return 1;
@@ -623,13 +629,22 @@ static int32_t signed16(uint32_t value)
 {
     return (int32_t)(value&0x7fff)-(int32_t)(value&0x8000);
 }
-/* JMP, MULS.W and MOVE to CCR. */
-static int jump_step(const jw_machine *m, jw_state *s, uint32_t op, uint32_t *address)
+/* JMP, MULS.W, MOVE to CCR and TRAPV. */
+static int jump_step(const jw_machine *m, jw_state *s, uint32_t op, uint32_t pc, uint32_t *address,
+                     jw_fault *fault_kind)
 {
     const uint32_t mode=(op>>3)&7,r=op&7,n=(op>>9)&7;
     jw_operand o;
     uint32_t value;
     int resolved;
+    if (op==0x4e76) {
+        /* V clear: only the PC advances. V set takes the TRAPV exception, which
+         * belongs to the exception work (Phase 19); until then the instruction
+         * faults as an unsupported opcode at its own address with nothing changed. */
+        if (!(s->sr&2)) return 1;
+        *address=pc;*fault_kind=JW_FAULT_UNSUPPORTED_OPCODE;
+        return -1;
+    }
     if ((op&0xffc0)==0x4ec0) {
         /* The target is an address, never read from; nothing is pushed. */
         resolved=jw_op_resolve(m,s,mode,r,4,JW_EA_CONTROL,&o,address);
@@ -651,12 +666,13 @@ static int jump_step(const jw_machine *m, jw_state *s, uint32_t op, uint32_t *ad
     jw_move_flags(s,value,UINT32_C(0x80000000));
     return 1;
 }
-static int unary_step(const jw_machine *m, jw_state *s, uint32_t op, uint32_t *address, jw_writes *writes)
+static int unary_step(const jw_machine *m, jw_state *s, uint32_t op, uint32_t pc, uint32_t *address,
+                      jw_writes *writes, jw_fault *fault_kind)
 {
     if ((op&0xf100)==0x0100 || (op&0xff00)==0x0800) return bit_step(m,s,op,address,writes);
-    if ((op&0xff00)==0x4000 || (op&0xffc0)==0x4800 || (op&0xf0c0)==0x50c0)
+    if ((op&0xff00)==0x4000 || (op&0xffc0)==0x4800 || (op&0xffc0)==0x4ac0 || (op&0xf0c0)==0x50c0)
         return rmw_unary_step(m,s,op,address,writes);
-    return jump_step(m,s,op,address);
+    return jump_step(m,s,op,pc,address,fault_kind);
 }
 int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
                         uint32_t *address, jw_writes *writes, jw_fault *fault_kind)
@@ -673,7 +689,7 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
         int done=logic_step(m,s,op,pc,address,writes,fault_kind);
         if (done<=0) return done;
     } else if (unary_match(op)) {
-        int done=unary_step(m,s,op,address,writes);
+        int done=unary_step(m,s,op,pc,address,writes,fault_kind);
         if (done<=0) return done;
     } else if ((op&0xf1ff)==0x41f9 || (op&0xf1f8)==0x41e8 || (op&0xf1f8)==0x41f0) {
         /* LEA abs.L, d16(An) and d8(An,Xn). */

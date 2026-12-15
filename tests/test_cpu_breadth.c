@@ -6,7 +6,8 @@
  * no other; the diagnostic profile refuses the form and changes nothing.
  * A coverage loop then requires a row for every vector form of the form table.
  *
- * usage: jw-test-cpu-breadth [--expect-wrong | --wrong-form | --wrong-divs | --drop-form | --partial-commit]
+ * usage: jw-test-cpu-breadth [--expect-wrong | --wrong-form | --wrong-divs | --wrong-tas | --drop-form |
+ *                             --partial-commit]
  * Every flag is a negative control and must exit 1. */
 #include "cpu_rows.h"
 #include "cpu_breadth.h"
@@ -14,6 +15,13 @@
 /* Every base register starts as set in cpu_rows.h; the condition codes start
  * from 0x271f (X N Z V C all set) unless a row says otherwise, so each effect
  * on a flag is visible. */
+/* One truth-table row of Scc D0: the condition field, its name, the CCR on entry
+ * and the byte Table 3-19 gives. D0 starts as 0x11223344, so only its low byte
+ * changes, and the condition codes are not touched. */
+#define SCC(cc, text, ccr, byte) \
+    {.name = "s" text " D0 with CCR " #ccr ": the low byte becomes " #byte, .diagnostic = OPCODE, \
+     .words = {0x50c0 | ((cc) << 8)}, .sr = 0x2700 | (ccr), .sr_after = 0x2700 | (ccr), .pc_after = 0x1002, \
+     .regs_after = {{D0, 0x11223300 | (byte)}}}
 static const row rows[] = {
     /* EXT, PRM section 4: sign-extend the low byte of Dn to a word (EXT.W) or the
      * low word to a long (EXT.L). N and Z come from the sized result, V and C are
@@ -445,6 +453,262 @@ static const row rows[] = {
     {.name = "jmp d8(PC,D3.W): 0x1002 + D3(0x10) + 4", .diagnostic = OPCODE,
      .words = {0x4efb, 0x3004}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1016,
      .regs = {{D3, 0x10}}},
+    /* TAS, PRM section 4 (4-189): N is bit 7 of the byte and Z is set when it is
+     * zero; V and C are cleared, X is not affected; then bit 7 of the destination
+     * byte is set. TAS is not in the vendored corpus (the upstream marks it as not
+     * verified), so these vectors, written from the manual, are its evidence. The
+     * memory forms read and write RAM only. */
+    {.name = "tas D0: byte 0x44 has N and Z clear, V and C cleared, X kept, bit 7 set in the low byte only", .diagnostic = OPCODE,
+     .words = {0x4ac0}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1002,
+     .regs_after = {{D0, 0x112233c4}}},
+    {.name = "tas D1: a zero byte sets Z and becomes 0x80, X clear stays clear", .diagnostic = OPCODE,
+     .words = {0x4ac1}, .sr = 0x270f, .sr_after = 0x2704, .pc_after = 0x1002,
+     .regs = {{D1, 0x55667700}}, .regs_after = {{D1, 0x55667780}}},
+    {.name = "tas D2: byte 0x80 sets N and stays 0x80", .diagnostic = OPCODE,
+     .words = {0x4ac2}, .sr = 0x2700, .sr_after = 0x2708, .pc_after = 0x1002,
+     .regs = {{D2, 0x99aabb80}}},
+    {.name = "tas D3: byte 0x7f has N clear and becomes 0xff", .diagnostic = OPCODE,
+     .words = {0x4ac3}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1002,
+     .regs = {{D3, 0x7f}}, .regs_after = {{D3, 0xff}}},
+    {.name = "tas (A0): a zero byte in memory becomes 0x80 and sets Z", .diagnostic = OPCODE,
+     .words = {0x4ad0}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1002,
+     .ram = {{0x1800, 1, 0x00}}, .ram_after = {{0x1800, 1, 0x80}}},
+    {.name = "tas (A1)+: byte 0x80 sets N, A1 steps by 1", .diagnostic = OPCODE,
+     .words = {0x4ad9}, .sr = 0x2700, .sr_after = 0x2708, .pc_after = 0x1002,
+     .ram = {{0x1900, 1, 0x80}}, .regs_after = {{A1, 0x1901}}},
+    {.name = "tas -(A2): A2 drops by 1 and 0x7f becomes 0xff", .diagnostic = OPCODE,
+     .words = {0x4ae2}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1002,
+     .ram = {{0x19ff, 1, 0x7f}}, .regs_after = {{A2, 0x19ff}}, .ram_after = {{0x19ff, 1, 0xff}}},
+    {.name = "tas -(A7): the byte step on A7 is 2", .diagnostic = OPCODE,
+     .words = {0x4ae7}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1002,
+     .ram = {{0x7ffe, 1, 0x00}}, .regs_after = {{A7, 0x7ffe}}, .ram_after = {{0x7ffe, 1, 0x80}}},
+    {.name = "tas (A7)+: the byte step on A7 is 2", .diagnostic = OPCODE,
+     .words = {0x4adf}, .sr = 0x2700, .sr_after = 0x2704, .pc_after = 0x1002,
+     .ram = {{0x8000, 1, 0x00}}, .regs_after = {{A7, 0x8002}}, .ram_after = {{0x8000, 1, 0x80}}},
+    {.name = "tas d16(A0): 0x0f becomes 0x8f", .diagnostic = OPCODE,
+     .words = {0x4ae8, 0x0010}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1004,
+     .ram = {{0x1810, 1, 0x0f}}, .ram_after = {{0x1810, 1, 0x8f}}},
+    {.name = "tas d8(A0,D3.W): brief word 0x3004 addresses A0 + 0x10 + 4", .diagnostic = OPCODE,
+     .words = {0x4af0, 0x3004}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1004,
+     .regs = {{D3, 0x10}}, .ram = {{0x1814, 1, 0x01}}, .ram_after = {{0x1814, 1, 0x81}}},
+    {.name = "tas abs.W: a zero byte becomes 0x80", .diagnostic = OPCODE,
+     .words = {0x4af8, 0x1820}, .sr = 0x2700, .sr_after = 0x2704, .pc_after = 0x1004,
+     .ram_after = {{0x1820, 1, 0x80}}},
+    {.name = "tas abs.L: byte 0xff sets N and stays 0xff", .diagnostic = OPCODE,
+     .words = {0x4af9, 0x0000, 0x1830}, .sr = 0x2700, .sr_after = 0x2708, .pc_after = 0x1006,
+     .ram = {{0x1830, 1, 0xff}}},
+    /* TRAPV, PRM section 4 (4-191): with V clear nothing happens but the PC
+     * advance. With V set the manual takes the TRAPV exception; that is Phase 19,
+     * so until then the instruction faults as an unsupported opcode with nothing
+     * changed (the failure table holds that row). */
+    {.name = "trapv with V clear and CCR 0x00 only advances the PC", .diagnostic = OPCODE,
+     .words = {0x4e76}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1002},
+    {.name = "trapv with V clear and CCR 0x1d (X N Z C) changes nothing", .diagnostic = OPCODE,
+     .words = {0x4e76}, .sr = 0x271d, .sr_after = 0x271d, .pc_after = 0x1002},
+    /* NEGX, PRM section 4 (4-143): 0 minus the destination minus X at the operand
+     * size. X and C take the borrow, N is the sign, V is set when the destination
+     * and the result are both negative, and Z is cleared by a nonzero result and
+     * otherwise left as it was. */
+    {.name = "negx.b D0: 0-0x44-1 = 0xbb, borrow, N set, set Z cleared", .diagnostic = OPCODE,
+     .words = {0x4000}, .sr = 0x2714, .sr_after = 0x2719, .pc_after = 0x1002,
+     .regs_after = {{D0, 0x112233bb}}},
+    {.name = "negx.b D0: 0-0-0 = 0 keeps a set Z and no borrow", .diagnostic = OPCODE,
+     .words = {0x4000}, .sr = 0x2704, .sr_after = 0x2704, .pc_after = 0x1002,
+     .regs = {{D0, 0x11223300}}},
+    {.name = "negx.b D0: 0-0-0 = 0 leaves a clear Z clear", .diagnostic = OPCODE,
+     .words = {0x4000}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1002,
+     .regs = {{D0, 0x11223300}}},
+    {.name = "negx.b D0: 0-0-X(1) = 0xff, borrow, set Z cleared", .diagnostic = OPCODE,
+     .words = {0x4000}, .sr = 0x2714, .sr_after = 0x2719, .pc_after = 0x1002,
+     .regs = {{D0, 0x11223300}}, .regs_after = {{D0, 0x112233ff}}},
+    {.name = "negx.b D0: 0-0x80 = 0x80 overflows (V), borrow, N", .diagnostic = OPCODE,
+     .words = {0x4000}, .sr = 0x2700, .sr_after = 0x271b, .pc_after = 0x1002,
+     .regs = {{D0, 0x11223380}}},
+    {.name = "negx.w D1: 0-0x7788-X(1) = 0x8877, the upper word is kept", .diagnostic = OPCODE,
+     .words = {0x4041}, .sr = 0x2710, .sr_after = 0x2719, .pc_after = 0x1002,
+     .regs_after = {{D1, 0x55668877}}},
+    {.name = "negx.l D2: 0-0x99aabbcc = 0x66554434, borrow, no overflow", .diagnostic = OPCODE,
+     .words = {0x4082}, .sr = 0x2700, .sr_after = 0x2711, .pc_after = 0x1002,
+     .regs_after = {{D2, 0x66554434}}},
+    {.name = "negx.l D6: 0-0x80000000 = 0x80000000 overflows", .diagnostic = OPCODE,
+     .words = {0x4086}, .sr = 0x2700, .sr_after = 0x271b, .pc_after = 0x1002},
+    {.name = "negx.b (A0): 0-1 = 0xff in memory", .diagnostic = OPCODE,
+     .words = {0x4010}, .sr = 0x2700, .sr_after = 0x2719, .pc_after = 0x1002,
+     .ram = {{0x1800, 1, 1}}, .ram_after = {{0x1800, 1, 0xff}}},
+    {.name = "negx.w -(A1): 0-1-X(1) = 0xfffe, A1 drops by 2", .diagnostic = OPCODE,
+     .words = {0x4061}, .sr = 0x2710, .sr_after = 0x2719, .pc_after = 0x1002,
+     .ram = {{0x18fe, 2, 1}}, .regs_after = {{A1, 0x18fe}}, .ram_after = {{0x18fe, 2, 0xfffe}}},
+    {.name = "negx.l (A2)+: a zero long with X clear keeps Z, A2 steps by 4", .diagnostic = OPCODE,
+     .words = {0x409a}, .sr = 0x2704, .sr_after = 0x2704, .pc_after = 0x1002,
+     .regs_after = {{A2, 0x1a04}}},
+    {.name = "negx.w d16(A0): 0-0x8000 = 0x8000 overflows", .diagnostic = OPCODE,
+     .words = {0x4068, 0x0010}, .sr = 0x2700, .sr_after = 0x271b, .pc_after = 0x1004,
+     .ram = {{0x1810, 2, 0x8000}}},
+    {.name = "negx.l abs.W: 0-5 = 0xfffffffb", .diagnostic = OPCODE,
+     .words = {0x40b8, 0x1840}, .sr = 0x2700, .sr_after = 0x2719, .pc_after = 0x1004,
+     .ram = {{0x1840, 4, 5}}, .ram_after = {{0x1840, 4, 0xfffffffb}}},
+    /* NBCD, PRM section 4 (4-142): 0 minus the packed BCD byte minus X, a ten's
+     * complement. The result, C and X (the decimal borrow) and Z (cleared by a
+     * nonzero result, otherwise unchanged) are the manual's; N and V are Undefined
+     * there, so their values here follow the corpus rule of src/cpu_operand.h and
+     * are not accuracy evidence. */
+    {.name = "nbcd D0: 0-19 = 81 with a borrow", .diagnostic = OPCODE,
+     .words = {0x4800}, .sr = 0x2700, .sr_after = 0x2719, .pc_after = 0x1002,
+     .regs = {{D0, 0x11223319}}, .regs_after = {{D0, 0x11223381}}},
+    {.name = "nbcd D0: 00 with X clear leaves Z unchanged (set) and no borrow", .diagnostic = OPCODE,
+     .words = {0x4800}, .sr = 0x2704, .sr_after = 0x2704, .pc_after = 0x1002,
+     .regs = {{D0, 0x11223300}}},
+    {.name = "nbcd D0: 00 with X clear leaves a clear Z clear", .diagnostic = OPCODE,
+     .words = {0x4800}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1002,
+     .regs = {{D0, 0x11223300}}},
+    {.name = "nbcd D0: 0-00-X(1) = 99 with a borrow, Z cleared", .diagnostic = OPCODE,
+     .words = {0x4800}, .sr = 0x2714, .sr_after = 0x2719, .pc_after = 0x1002,
+     .regs = {{D0, 0x11223300}}, .regs_after = {{D0, 0x11223399}}},
+    {.name = "nbcd D0: 0-99 = 01 with a borrow", .diagnostic = OPCODE,
+     .words = {0x4800}, .sr = 0x2700, .sr_after = 0x2711, .pc_after = 0x1002,
+     .regs = {{D0, 0x11223399}}, .regs_after = {{D0, 0x11223301}}},
+    {.name = "nbcd (A0): 0-10 = 90 with a borrow in memory", .diagnostic = OPCODE,
+     .words = {0x4810}, .sr = 0x2700, .sr_after = 0x2719, .pc_after = 0x1002,
+     .ram = {{0x1800, 1, 0x10}}, .ram_after = {{0x1800, 1, 0x90}}},
+    {.name = "nbcd -(A7): the byte step on A7 is 2, 00 keeps a set Z", .diagnostic = OPCODE,
+     .words = {0x4827}, .sr = 0x2704, .sr_after = 0x2704, .pc_after = 0x1002,
+     .regs_after = {{A7, 0x7ffe}}},
+    /* Scc, PRM section 4 (4-175, Table 3-19): the byte is 0xff when the condition
+     * is true and 0x00 when false; no flag changes and, on a data register, only
+     * the low byte is written. This is a literal truth table of every condition
+     * in both outcomes, written from Table 3-19 and not from the decoder. */
+    SCC(0, "t", 0x00, 0xff),
+    SCC(0, "t", 0x1f, 0xff),
+    SCC(1, "f", 0x00, 0x00),
+    SCC(1, "f", 0x1f, 0x00),
+    SCC(2, "hi", 0x08, 0xff),
+    SCC(2, "hi", 0x01, 0x00),
+    SCC(2, "hi", 0x04, 0x00),
+    SCC(3, "ls", 0x01, 0xff),
+    SCC(3, "ls", 0x04, 0xff),
+    SCC(3, "ls", 0x0a, 0x00),
+    SCC(4, "cc", 0x00, 0xff),
+    SCC(4, "cc", 0x01, 0x00),
+    SCC(5, "cs", 0x01, 0xff),
+    SCC(5, "cs", 0x1e, 0x00),
+    SCC(6, "ne", 0x1b, 0xff),
+    SCC(6, "ne", 0x04, 0x00),
+    SCC(7, "eq", 0x04, 0xff),
+    SCC(7, "eq", 0x1b, 0x00),
+    SCC(8, "vc", 0x1d, 0xff),
+    SCC(8, "vc", 0x02, 0x00),
+    SCC(9, "vs", 0x02, 0xff),
+    SCC(9, "vs", 0x1d, 0x00),
+    SCC(10, "pl", 0x17, 0xff),
+    SCC(10, "pl", 0x08, 0x00),
+    SCC(11, "mi", 0x08, 0xff),
+    SCC(11, "mi", 0x17, 0x00),
+    SCC(12, "ge", 0x00, 0xff),
+    SCC(12, "ge", 0x0a, 0xff),
+    SCC(12, "ge", 0x08, 0x00),
+    SCC(12, "ge", 0x02, 0x00),
+    SCC(13, "lt", 0x08, 0xff),
+    SCC(13, "lt", 0x02, 0xff),
+    SCC(13, "lt", 0x00, 0x00),
+    SCC(13, "lt", 0x0a, 0x00),
+    SCC(14, "gt", 0x00, 0xff),
+    SCC(14, "gt", 0x0a, 0xff),
+    SCC(14, "gt", 0x04, 0x00),
+    SCC(14, "gt", 0x08, 0x00),
+    SCC(14, "gt", 0x0e, 0x00),
+    SCC(15, "le", 0x04, 0xff),
+    SCC(15, "le", 0x08, 0xff),
+    SCC(15, "le", 0x02, 0xff),
+    SCC(15, "le", 0x00, 0x00),
+    SCC(15, "le", 0x0a, 0x00),
+    {.name = "st (A0): memory byte 0x12 becomes 0xff", .diagnostic = OPCODE,
+     .words = {0x50d0}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1002,
+     .ram = {{0x1800, 1, 0x12}}, .ram_after = {{0x1800, 1, 0xff}}},
+    {.name = "sf (A1)+: byte 0x55 becomes 0x00, A1 steps by 1, flags kept", .diagnostic = OPCODE,
+     .words = {0x51d9}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1002,
+     .ram = {{0x1900, 1, 0x55}}, .regs_after = {{A1, 0x1901}}, .ram_after = {{0x1900, 1, 0}}},
+    {.name = "st -(A7): the byte step on A7 is 2", .diagnostic = OPCODE,
+     .words = {0x50e7}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1002,
+     .regs_after = {{A7, 0x7ffe}}, .ram_after = {{0x7ffe, 1, 0xff}}},
+    {.name = "seq d16(A0) with Z set writes 0xff", .diagnostic = OPCODE,
+     .words = {0x57e8, 0x0010}, .sr = 0x2704, .sr_after = 0x2704, .pc_after = 0x1004,
+     .ram_after = {{0x1810, 1, 0xff}}},
+    {.name = "st d8(A0,D3.W): brief word 0x3004", .diagnostic = OPCODE,
+     .words = {0x50f0, 0x3004}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1004,
+     .regs = {{D3, 0x10}}, .ram = {{0x1814, 1, 0x77}}, .ram_after = {{0x1814, 1, 0xff}}},
+    {.name = "sf abs.W: byte 0xaa becomes 0x00", .diagnostic = OPCODE,
+     .words = {0x51f8, 0x1820}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1004,
+     .ram = {{0x1820, 1, 0xaa}}, .ram_after = {{0x1820, 1, 0}}},
+    {.name = "st abs.L: byte 0x11 becomes 0xff", .diagnostic = OPCODE,
+     .words = {0x50f9, 0x0000, 0x1830}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1006,
+     .ram = {{0x1830, 1, 0x11}}, .ram_after = {{0x1830, 1, 0xff}}},
+    /* BTST, BCHG, BCLR and BSET, PRM section 4 (4-26, 4-23, 4-25, 4-28): Z is the
+     * complement of the tested bit before the change and no other flag changes.
+     * The bit number is taken modulo 32 on a data register and modulo 8 on memory
+     * or an immediate byte; the static form reads it from the extension word that
+     * precedes the destination's extension words. BTST never writes. */
+    {.name = "btst D3,D0: bit 3 of 0x44 is clear, Z set, D0 unchanged", .diagnostic = OPCODE,
+     .words = {0x0700}, .sr = 0x271b, .sr_after = 0x271f, .pc_after = 0x1002,
+     .regs = {{D3, 3}}},
+    {.name = "btst D3,D0: bit 2 of 0x44 is set, Z cleared", .diagnostic = OPCODE,
+     .words = {0x0700}, .sr = 0x271f, .sr_after = 0x271b, .pc_after = 0x1002,
+     .regs = {{D3, 2}}},
+    {.name = "bchg D1,D0: bit number 33 is taken modulo 32 (bit 1), clear so Z set, then set", .diagnostic = OPCODE,
+     .words = {0x0340}, .sr = 0x2700, .sr_after = 0x2704, .pc_after = 0x1002,
+     .regs = {{D1, 33}}, .regs_after = {{D0, 0x11223346}}},
+    {.name = "bclr D1,D0: bit number 70 is bit 6 modulo 32, set so Z cleared, then cleared", .diagnostic = OPCODE,
+     .words = {0x0380}, .sr = 0x271f, .sr_after = 0x271b, .pc_after = 0x1002,
+     .regs = {{D1, 70}}, .regs_after = {{D0, 0x11223304}}},
+    {.name = "bset D1,D0: bit number 95 is bit 31 modulo 32, clear so Z set, then set", .diagnostic = OPCODE,
+     .words = {0x03c0}, .sr = 0x2700, .sr_after = 0x2704, .pc_after = 0x1002,
+     .regs = {{D1, 0x5f}}, .regs_after = {{D0, 0x91223344}}},
+    {.name = "bchg D1,(A0): bit number 11 is bit 3 modulo 8 of the memory byte, set so Z cleared", .diagnostic = OPCODE,
+     .words = {0x0350}, .sr = 0x2704, .sr_after = 0x2700, .pc_after = 0x1002,
+     .regs = {{D1, 11}}, .ram = {{0x1800, 1, 0x08}}, .ram_after = {{0x1800, 1, 0x00}}},
+    {.name = "bclr D1,(A1)+: bit number 15 is bit 7 of the byte, A1 steps by 1", .diagnostic = OPCODE,
+     .words = {0x0399}, .sr = 0x2704, .sr_after = 0x2700, .pc_after = 0x1002,
+     .regs = {{D1, 15}}, .ram = {{0x1900, 1, 0x80}}, .regs_after = {{A1, 0x1901}}, .ram_after = {{0x1900, 1, 0}}},
+    {.name = "bset D1,-(A2): bit 0 of a zero byte, Z set, A2 drops by 1", .diagnostic = OPCODE,
+     .words = {0x03e2}, .sr = 0x2700, .sr_after = 0x2704, .pc_after = 0x1002,
+     .regs = {{D1, 8}}, .ram = {{0x19ff, 1, 0}}, .regs_after = {{A2, 0x19ff}}, .ram_after = {{0x19ff, 1, 1}}},
+    {.name = "btst D1,(A0): the memory byte is left as it was", .diagnostic = OPCODE,
+     .words = {0x0310}, .sr = 0x2704, .sr_after = 0x2700, .pc_after = 0x1002,
+     .regs = {{D1, 3}}, .ram = {{0x1800, 1, 0x08}}},
+    {.name = "btst #5,D0: static bit 5 of 0x44 is clear, Z set", .diagnostic = OPCODE,
+     .words = {0x0800, 0x0005}, .sr = 0x2700, .sr_after = 0x2704, .pc_after = 0x1004},
+    {.name = "bchg #33,D0: the static bit number 33 is bit 1 modulo 32", .diagnostic = OPCODE,
+     .words = {0x0840, 0x0021}, .sr = 0x2700, .sr_after = 0x2704, .pc_after = 0x1004,
+     .regs_after = {{D0, 0x11223346}}},
+    {.name = "bclr #0x45,(A0): the static bit number 0x45 is bit 5 modulo 8, set so Z cleared", .diagnostic = OPCODE,
+     .words = {0x0890, 0x0045}, .sr = 0x2704, .sr_after = 0x2700, .pc_after = 0x1004,
+     .ram = {{0x1800, 1, 0x20}}, .ram_after = {{0x1800, 1, 0}}},
+    {.name = "bset #7,(A7)+: the byte step on A7 is 2", .diagnostic = OPCODE,
+     .words = {0x08df, 0x0007}, .sr = 0x2700, .sr_after = 0x2704, .pc_after = 0x1004,
+     .ram = {{0x8000, 1, 0}}, .regs_after = {{A7, 0x8002}}, .ram_after = {{0x8000, 1, 0x80}}},
+    {.name = "bchg #1,d16(A0): the bit number word precedes the displacement", .diagnostic = OPCODE,
+     .words = {0x0868, 0x0001, 0x0010}, .sr = 0x2704, .sr_after = 0x2700, .pc_after = 0x1006,
+     .ram = {{0x1810, 1, 0xff}}, .ram_after = {{0x1810, 1, 0xfd}}},
+    {.name = "btst #7,d16(PC): the PC base is the displacement word at 0x1004", .diagnostic = OPCODE,
+     .words = {0x083a, 0x0007, 0x0010}, .sr = 0x2704, .sr_after = 0x2700, .pc_after = 0x1006,
+     .ram = {{0x1014, 1, 0x80}}},
+    {.name = "bclr D1,abs.W: bit 1 of 0x03", .diagnostic = OPCODE,
+     .words = {0x03b8, 0x1820}, .sr = 0x2704, .sr_after = 0x2700, .pc_after = 0x1004,
+     .regs = {{D1, 1}}, .ram = {{0x1820, 1, 3}}, .ram_after = {{0x1820, 1, 1}}},
+    {.name = "bset #3,abs.L: three extension words", .diagnostic = OPCODE,
+     .words = {0x08f9, 0x0003, 0x0000, 0x1830}, .sr = 0x2700, .sr_after = 0x2704, .pc_after = 0x1008,
+     .ram_after = {{0x1830, 1, 0x08}}},
+    {.name = "bchg D1,d8(A0,D3.W): brief word 0x3004", .diagnostic = OPCODE,
+     .words = {0x0370, 0x3004}, .sr = 0x2704, .sr_after = 0x2700, .pc_after = 0x1004,
+     .regs = {{D1, 2}, {D3, 0x10}}, .ram = {{0x1814, 1, 0x04}}, .ram_after = {{0x1814, 1, 0}}},
+    {.name = "btst D1,#imm: bit number 15 is bit 7 of the immediate byte, set so Z cleared", .diagnostic = OPCODE,
+     .words = {0x033c, 0x0081}, .sr = 0x2704, .sr_after = 0x2700, .pc_after = 0x1004,
+     .regs = {{D1, 15}}},
+    {.name = "btst D1,d16(PC): bit 0 of a zero byte at 0x1012, Z set", .diagnostic = OPCODE,
+     .words = {0x033a, 0x0010}, .sr = 0x2700, .sr_after = 0x2704, .pc_after = 0x1004,
+     .regs = {{D1, 0}}},
+    {.name = "btst #3,(A0): the memory byte is left as it was", .diagnostic = OPCODE,
+     .words = {0x0810, 0x0003}, .sr = 0x2704, .sr_after = 0x2700, .pc_after = 0x1004,
+     .ram = {{0x1800, 1, 0x08}}},
 };
 
 /* Near misses that must fault in every profile: EXT accepts only the register
@@ -453,7 +717,7 @@ static const row rows[] = {
 static const uint16_t unlisted[] = {
     0x4888, 0x48c8,                 /* An codes of EXT.W and EXT.L */
     0x48a8, 0x48e8, 0x48d0, 0x4890, /* MOVEM d16(An) and (An) forms */
-    0x4e76, 0x4e60, 0x4e74,         /* TRAPV, MOVE USP, RTD: neighbours of RTR and LINK */
+    0x4e60, 0x4e74,                 /* MOVE USP, RTD: neighbours of RTR and LINK */
     0xc180, 0xd1a0, 0x91a8,         /* the unlisted ADDX, SUBX and EXG opmodes */
     0x027c, 0x007c, 0x0a7c, 0x0a3d, /* the SR immediates and an unlisted immediate form */
     /* Effective-address modes the manual does not allow stay refused (PRM section 2
@@ -464,6 +728,8 @@ static const uint16_t unlisted[] = {
     0xb13a, 0xb13c, 0xb108, 0xb148, 0x4608, 0x463a, 0x463c, 0x81c8, 0x81fd, 0x80c8,
     0x8008, 0xc008, 0xc048, 0xc1c8,
     0x4ec8, 0x4ed8, 0x4ee0, 0x4efc, 0x44c8, /* JMP An, (An)+, -(An), #imm and MOVE An,CCR */
+    0x4ac8, 0x4afa, 0x4afc, 0x4808, 0x4048, 0x40c0, /* TAS An, d16(PC) and the ILLEGAL word; NBCD An; NEGX An; MOVE from SR */
+    0x50fa, 0x50fc, 0x50c8, 0x083c, 0x0848, 0x017a, 0x01fc, /* Scc d16(PC) and #imm, DBT; bit operations on #imm, An and PC */
 };
 
 /* A part-way failure commits nothing and reports the first failing address. */
@@ -592,6 +858,61 @@ static const failure failures[] = {
      .fault = JW_FAULT_ADDRESS, .address = 0x200000},
     {.name = "move.w (A0),CCR from outside RAM", .words = {0x44d0}, .regs = {{A0, 0x200000}},
      .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    /* TAS, Scc, NEGX, NBCD and the modifying bit operations are read-modify-write
+     * and require RAM (D-06): a device or out-of-RAM address faults at that address
+     * with nothing read, written or stepped. TRAPV with V set (CCR 0x1f here) is
+     * the unsupported-opcode fault at the instruction, the exception being
+     * Phase 19. */
+    {.name = "trapv with V set faults as an unsupported opcode at the instruction", .words = {0x4e76},
+     .fault = JW_FAULT_UNSUPPORTED_OPCODE, .address = 0x1000},
+    {.name = "tas (A0) at a device address", .words = {0x4ad0}, .regs = {{A0, 0xf00000}},
+     .fault = JW_FAULT_ADDRESS, .address = 0xf00000},
+    {.name = "tas (A0) outside RAM", .words = {0x4ad0}, .regs = {{A0, 0x200000}},
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "tas -(A0) whose decremented address is outside RAM leaves A0 unchanged", .words = {0x4ae0},
+     .regs = {{A0, 0x200001}}, .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "tas (A0)+ at the palette leaves A0 unchanged", .words = {0x4ad8}, .regs = {{A0, 0xf00400}},
+     .fault = JW_FAULT_ADDRESS, .address = 0xf00400},
+    {.name = "scc (A0) at a device address", .words = {0x50d0}, .regs = {{A0, 0xf00000}},
+     .fault = JW_FAULT_ADDRESS, .address = 0xf00000},
+    {.name = "scc (A0)+ at the palette leaves A0 unchanged", .words = {0x57d8}, .regs = {{A0, 0xf00400}},
+     .fault = JW_FAULT_ADDRESS, .address = 0xf00400},
+    {.name = "scc -(A0) whose decremented address is outside RAM leaves A0 unchanged", .words = {0x50e0},
+     .regs = {{A0, 0x200001}}, .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "negx.l (A0) at an odd address", .words = {0x4090}, .regs = {{A0, 0x1801}},
+     .fault = JW_FAULT_ADDRESS, .address = 0x1801},
+    {.name = "negx.w (A0) at the palette", .words = {0x4050}, .regs = {{A0, 0xf00402}},
+     .fault = JW_FAULT_ADDRESS, .address = 0xf00402},
+    {.name = "negx.l (A0)+ at the palette leaves A0 unchanged", .words = {0x4098}, .regs = {{A0, 0xf00400}},
+     .fault = JW_FAULT_ADDRESS, .address = 0xf00400},
+    {.name = "nbcd (A0) at a device address", .words = {0x4810}, .regs = {{A0, 0xf00000}},
+     .fault = JW_FAULT_ADDRESS, .address = 0xf00000},
+    {.name = "nbcd (A0)+ at the palette leaves A0 unchanged", .words = {0x4818}, .regs = {{A0, 0xf00400}},
+     .fault = JW_FAULT_ADDRESS, .address = 0xf00400},
+    {.name = "bchg D1,(A0) at a device address", .words = {0x0350}, .regs = {{A0, 0xf00000}},
+     .fault = JW_FAULT_ADDRESS, .address = 0xf00000},
+    {.name = "bclr D1,(A0) at address 0x200000", .words = {0x0390}, .regs = {{A0, 0x200000}},
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "bset #imm,(A0) at a device address", .words = {0x08d0, 0x0001}, .regs = {{A0, 0xf00050}},
+     .fault = JW_FAULT_ADDRESS, .address = 0xf00050},
+    {.name = "bclr D1,-(A0) whose decremented address is outside RAM leaves A0 unchanged", .words = {0x03a0},
+     .regs = {{A0, 0x200001}}, .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "btst #imm,(A0) outside RAM", .words = {0x0810, 0x0001}, .regs = {{A0, 0x200000}},
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "bchg #imm,D0 whose bit number word is outside RAM", .words = {0x0840}, .pc = 0x1ffffe,
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "bchg #imm,D0 whose successor is outside RAM", .words = {0x0840, 0x0001}, .pc = 0x1ffffc,
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "btst D1,D0 whose successor is outside RAM", .words = {0x0300}, .pc = 0x1ffffe,
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "negx.b D0 whose successor is outside RAM", .words = {0x4000}, .pc = 0x1ffffe,
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "nbcd D0 whose successor is outside RAM", .words = {0x4800}, .pc = 0x1ffffe,
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "scc D0 whose successor is outside RAM", .words = {0x50c0}, .pc = 0x1ffffe,
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "tas D0 whose successor is outside RAM", .words = {0x4ac0}, .pc = 0x1ffffe,
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
     {.name = "muls.w D1,D0 whose successor is outside RAM", .words = {0xc1c1}, .pc = 0x1ffffe,
      .fault = JW_FAULT_ADDRESS, .address = 0x200000},
     {.name = "move.w D0,CCR whose successor is outside RAM", .words = {0x44c0}, .pc = 0x1ffffe,
@@ -617,6 +938,7 @@ static int partial_commit(jw_machine *m, jw_machine *before)
 {
     const uint16_t movep[] = {0x03c8, 0x0000}, link[] = {0x4e56, 0xfff8};
     const uint16_t orw[] = {0x8161}, divs[] = {0x81d9};
+    const uint16_t tas[] = {0x4ae0}, scc[] = {0x50e0}, negx[] = {0x4098};
     unsigned noticed = 0;
     /* MOVEP.L to memory, fourth byte outside RAM: the first three bytes commit. */
     set_up(m, 2, movep, 2, 0x271f);
@@ -655,10 +977,37 @@ static int partial_commit(jw_machine *m, jw_machine *before)
         fprintf(stderr, "not_atomic: divs kept the (A1)+ update after a zero divisor\n");
         ++noticed;
     }
-    return noticed == 4 ? 1 : 0;
+    /* TAS -(A0) failing at the byte store: the predecrement must not be kept. */
+    set_up(m, 2, tas, 1, 0x271f);
+    m->state.a[0] = 0x200001;
+    CHECK(!failed_atomic(m, before, JW_FAULT_ADDRESS));
+    m->state.a[0] = 0x200000;
+    if (!atomic_equal(m, before)) {
+        fprintf(stderr, "not_atomic: tas kept the -(A0) update when the byte store failed\n");
+        ++noticed;
+    }
+    /* Scc -(A0) failing at the byte store. */
+    set_up(m, 2, scc, 1, 0x271f);
+    m->state.a[0] = 0x200001;
+    CHECK(!failed_atomic(m, before, JW_FAULT_ADDRESS));
+    m->state.a[0] = 0x200000;
+    if (!atomic_equal(m, before)) {
+        fprintf(stderr, "not_atomic: scc kept the -(A0) update when the byte store failed\n");
+        ++noticed;
+    }
+    /* NEGX.L (A0)+ failing on a device address: the postincrement must not be kept. */
+    set_up(m, 2, negx, 1, 0x271f);
+    m->state.a[0] = 0xf00400;
+    CHECK(!failed_atomic(m, before, JW_FAULT_ADDRESS));
+    m->state.a[0] += 4;
+    if (!atomic_equal(m, before)) {
+        fprintf(stderr, "not_atomic: negx kept the (A0)+ update after the store failed\n");
+        ++noticed;
+    }
+    return noticed == 7 ? 1 : 0;
 }
 
-/* --expect-wrong, --wrong-form, --wrong-divs, --drop-form and --partial-commit are negative
+/* --expect-wrong, --wrong-form, --wrong-divs, --wrong-tas, --drop-form and --partial-commit are negative
  * controls; each must exit 1. */
 int main(int argc, char **argv)
 {
@@ -670,11 +1019,12 @@ int main(int argc, char **argv)
     int expect_wrong = argc == 2 && !strcmp(argv[1], "--expect-wrong");
     int wrong_form = argc == 2 && !strcmp(argv[1], "--wrong-form");
     int partial = argc == 2 && !strcmp(argv[1], "--partial-commit");
-    int first_addx = -1, first_divs = -1;
+    int first_addx = -1, first_divs = -1, first_tas = -1;
+    int wrong_tas = argc == 2 && !strcmp(argv[1], "--wrong-tas");
     int wrong_divs = argc == 2 && !strcmp(argv[1], "--wrong-divs");
     int drop_form = argc == 2 && !strcmp(argv[1], "--drop-form");
     int dropped = -1;
-    CHECK(argc == 1 || expect_wrong || wrong_form || wrong_divs || drop_form || partial);
+    CHECK(argc == 1 || expect_wrong || wrong_form || wrong_divs || wrong_tas || drop_form || partial);
     CHECK(other && jw_machine_create(&config, &m) == JW_OK);
     if (partial) return partial_commit(m, other);
     for (i = 0; i < sizeof(rows)/sizeof(rows[0]) && first_addx < 0; ++i)
@@ -683,6 +1033,9 @@ int main(int argc, char **argv)
     for (i = 0; i < sizeof(rows)/sizeof(rows[0]) && first_divs < 0; ++i)
         if (!strncmp(rows[i].name, "divs", 4)) first_divs = (int)i;
     CHECK(first_divs >= 0);
+    for (i = 0; i < sizeof(rows)/sizeof(rows[0]) && first_tas < 0; ++i)
+        if (!strncmp(rows[i].name, "tas", 3)) first_tas = (int)i;
+    CHECK(first_tas >= 0);
     for (j = 0; drop_form && j < BREADTH_FORMS; ++j)
         if ((breadth_forms[j].flags & FORM_VECTOR) && !(breadth_forms[j].flags & FORM_PENDING)) {
             dropped = (int)j;
@@ -693,7 +1046,7 @@ int main(int argc, char **argv)
         row checked = rows[i];
         if (drop_form && breadth_matches(&breadth_forms[dropped], checked.words[0])) continue;
         const int perturbed = (expect_wrong && !i) || (wrong_form && (int)i == first_addx) ||
-                              (wrong_divs && (int)i == first_divs);
+                              (wrong_divs && (int)i == first_divs) || (wrong_tas && (int)i == first_tas);
         if (perturbed) ++checked.regs_after[0].value;
         for (profile = 1; profile <= 3; ++profile)
             if (run_row(m, other, &checked, profile)) {
