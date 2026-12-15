@@ -227,6 +227,13 @@ PEA 182. Cases are left out when their addressing mode is not listed, when STOP
 or MOVE to SR starts in user mode (privilege), when they raise an address error,
 when the written status sets T or clears S, or when they divide by zero.
 
+Slices are additive and immutable: a later slice never changes an earlier one.
+The first addition is `tests/data/m68000-breadth-1.bin` (SHA-256
+`64d4024b373e9c9cadeb1cb6b3d4009d88e908722cf6ef0fe86343cf449a83f7`) from the
+same upstream commit. It holds two families, EXT.w and EXT.l, with 200 compared
+cases each. The slice is written by the same script with `--set tracer`; the
+harness binds each slice to its own pinned table by order.
+
 The check pins the compared count of each listed instruction pair, checks every
 opcode against its recorded pair and rejects a repeated case. Some pairs have
 little or no corpus evidence: `BRA.W` has no case in the slice, so only its
@@ -241,7 +248,10 @@ files into a new directory outside the repository and run
 
 ```sh
 python3 -I tools/make_m68000_slice.py CORPUS_DIRECTORY tests/data/m68000-slice.bin
+python3 -I tools/make_m68000_slice.py --set tracer CORPUS_DIRECTORY tests/data/m68000-breadth-1.bin
 ```
+
+The script lists the files a set needs with `--list-sources SET`.
 
 The script checks a pinned digest for every source file. The upstream MIT notice
 is in `tests/SingleStepTests-MIT.txt`. These are MAME-generated comparisons of
