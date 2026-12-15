@@ -12,6 +12,8 @@ extern "C" {
 #define JW_PROFILE_DIAGNOSTIC_NTSC UINT32_C(1)
 #define JW_PROFILE_DEVELOPMENT_DIRECT_LOAD UINT32_C(2)
 #define JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_320X240 UINT32_C(3)
+/* Profile 4 is profile 2's 160x120 development profile with guest-visible 68000
+ * exceptions, user mode and stack banking; see the native contract. */
 #define JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_EXCEPTIONS UINT32_C(4)
 #define JW_ARENA_BYTES UINT32_C(2097152)
 #define JW_MAX_PAYLOAD_BYTES UINT32_C(65536)
@@ -74,6 +76,10 @@ typedef struct jw_profile {
     uint32_t max_video_height;
 } jw_profile;
 
+/* JW_FAULT_EXCEPTION_DELIVERY (profile 4 only): the exception or interrupt frame
+ * could not be pushed (odd, below 6 or non-RAM stack pointer) or the handler
+ * could not be fetched (odd or non-RAM address). fault_address holds the stack
+ * pointer or handler address; nothing but the fault record changes. */
 typedef enum jw_fault {
     JW_FAULT_NONE = 0, JW_FAULT_UNSUPPORTED_OPCODE, JW_FAULT_ADDRESS, JW_FAULT_STATUS, JW_FAULT_DEVICE,
     JW_FAULT_DIVIDE_BY_ZERO, JW_FAULT_EXCEPTION_DELIVERY

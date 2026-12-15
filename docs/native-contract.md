@@ -1,15 +1,16 @@
 # Experimental native contract
 
-Jaggywar provides three experimental software profiles through API version 2: a
-diagnostic fixture and two authored direct-load guest profiles, at 160×120 and
-320×240. All execute only the declared partial 68000. None boots firmware. Selected OP video and
+Jaggywar provides four experimental software profiles through API version 2: a
+diagnostic fixture, two authored direct-load guest profiles at 160×120 and
+320×240, and a development profile at 160×120 that adds guest-visible
+exceptions. All execute only the declared partial 68000. None boots firmware. Selected OP video and
 JERRY serial raw audio are available. The diagnostic profile's NTSC-oriented
 name is a development target, not board, clock, raster or retail compatibility
 evidence. No stable ABI is selected. The project is licensed under Apache-2.0. The [support page](supported.md)
 states what is and is not supported.
 
 Use the installed `jaggywar/jaggywar.h` with the static `jaggywar` library.
-`jw_config` must specify `JW_API_VERSION` (2) and profile 1, 2 or 3.
+`jw_config` must specify `JW_API_VERSION` (2) and profile 1, 2, 3 or 4.
 API version 1 and unknown versions return `JW_UNSUPPORTED` and clear the machine
 output to NULL. Config is borrowed for creation and never retained. All objects and byte spans must be live, sized
 and readable/writable as appropriate; output storage must not alias input spans,
@@ -97,6 +98,160 @@ The capture stops at the first field, 230953 steps into the
 [authored guest](development-guest.md#320240-rgb16-guest). Its `pixels` array
 holds 76800 decimal values in row order, with `video_width` 320, `video_height`
 240 and `video_stride` 320.
+
+## Profile 4: guest-visible exceptions
+
+Select it by setting `jw_config.profile_id` to
+`JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_EXCEPTIONS` (4) before `jw_machine_create`.
+`jw_profile_query` returns the name `jaggywar-development-direct-load-exceptions`.
+Its arena, payload and work bounds, logical input, 160×120 video and audio are
+those of profile 2, and `JW_API_VERSION` stays 2. The profile is fixed for the
+life of an instance. The native API, `jaggywar-headless`, the guest wrapper and
+the compiled-guest recipe offer it; the SDL host, the libretro core, the
+gameplay example and the installed consumer keep creating profile 1 or 2. The
+[envelope](direct-load.md) must name profile 4: an instance of any other
+profile refuses it with `unsupported_profile`, and a profile 4 instance refuses
+envelopes for the other profiles the same way.
+
+A guest that executes none of the forms below behaves on profile 4 exactly as it
+does on profile 2. The test suite checks this by running two guests on both
+profiles and comparing the public state at each chunk boundary. Profiles 1 to 3
+are unchanged: every condition in this section stays the unchanged fault there,
+with the same fault kind, fault record and unchanged state as before.
+
+### What it adds
+
+Profile 4 accepts 24,428 of the 65,536 opcode words, 561 more than profiles 2 and
+3: TRAP #0 to #15 (16 words), CHK.W over the 11 data addressing modes (424),
+MOVE from SR over the 8 data-alterable modes (50), MOVE to SR over the 11 data
+modes besides the immediate form profile 2 already runs (52), MOVE USP in both
+directions (16) and ANDI, ORI and EORI to SR (3). It also gives meaning to words
+that profiles 1 to 3 refuse as unsupported. The [support page](supported.md#the-68000-cpu)
+lists the figures and the instructions that remain unimplemented.
+
+Each source below is delivered through the vector table and counts as one retired
+instruction. A delivery is complete when the machine has pushed the frame and
+loaded the handler address into the program counter; the handler's first
+instruction runs on the next step.
+
+| Source | Vector | Stacked program counter |
+|---|---|---|
+| Illegal instruction word (11,529 words, plain ILLEGAL `0x4afc` among them) | 4 | address of the word |
+| Divide by zero (DIVU.W, DIVS.W) | 5 | address after the instruction and its extension words |
+| CHK.W, taken when the data register word is below zero or above the bound | 6 | address after the instruction and its extension words |
+| TRAPV with V set | 7 | address after the instruction |
+| Privilege violation (a privileged word in user mode) | 8 | address of the word |
+| Line-A word (`0xA000` to `0xAFFF`) | 10 | address of the word |
+| Line-F word (`0xF000` to `0xFFFF`) | 11 | address of the word |
+| TRAP #0 to #15 | 32 to 47 | address after the instruction |
+| The existing TOM timer interrupt | 64 | address of the next instruction |
+
+The vector numbers and the stacked-address rules follow the manual. TRAPV with V
+clear only advances the program counter.
+
+The frame is six bytes. The status register as it stood when the exception began
+(with the condition codes the instruction left) is at the lower address and the
+program counter is the long word at +2. Entry sets S, clears T, and decrements the
+supervisor stack pointer by six; the handler address is the long word at the vector
+number times four, fetched by the machine after the frame is pushed, so a frame
+that overlaps its own vector slot is read back as pushed. A vector slot that
+holds zero is not a failure: delivery goes to address 0.
+
+### Stack model and modes
+
+`jw_state.sp` is the active A7 and `jw_state.inactive_sp` is the other pointer: the
+user pointer while the S bit is set, the supervisor pointer while it is clear. The
+two swap whenever S changes, whether through an exception entry, RTE, MOVE to SR or
+ANDI, ORI or EORI to SR. On profiles 1 to 3 `sp` is always the supervisor pointer
+and `inactive_sp` is zero. Create, load and reset zero `inactive_sp`, so a guest
+sets the user pointer with MOVE USP before it enters user mode. MOVE USP, a supervisor
+instruction, reads and writes the user pointer, and an exception entry from user
+mode pushes its frame on the supervisor stack.
+
+A guest enters user mode by clearing S with ANDI to SR, MOVE to SR or RTE, and
+leaves it only through an exception. The trace bit and the status bits outside T, S, the mask and the condition
+codes stay refused: a result that would set them faults with `JW_FAULT_STATUS`
+(RTE reads them from the stacked word), and bits the 68000 does not implement
+read as zero.
+
+### Privilege
+
+In user mode the 75 privileged words (ORI, ANDI and EORI to SR, MOVE to SR, MOVE
+USP, RESET, STOP and RTE) raise vector 8 before any operand is evaluated, with the
+program counter of the word stacked. MOVE from SR is not privileged on the MC68000
+and executes in either mode. The privileged set is written independently in
+`src/legality.c` and in the test classification table, and the two agree on all
+65,536 words.
+
+In supervisor mode ORI, ANDI and EORI to SR, MOVE to and from SR (all data
+addressing modes), MOVE USP, STOP and RTE execute. RTE pops the status word and
+then the program counter, restores the status word (swapping the stack pointers
+when S changes) and continues at the popped address; a popped status word with bits
+outside the implemented set faults with `JW_FAULT_STATUS`, and a frame outside RAM
+or a popped odd or out-of-RAM program counter faults with `JW_FAULT_ADDRESS`, in
+each case with no state change. RESET is not
+implemented: it faults as `JW_FAULT_UNSUPPORTED_OPCODE` in supervisor mode and is a
+privilege violation in user mode. STOP and the SR forms validate their successor
+fetch, as the other forms added since profile 2 do.
+
+### Failed delivery
+
+If the frame cannot be written (the stack pointer is odd, below 6 or the six bytes
+are not in RAM) or the handler cannot be fetched (an odd address or one outside
+RAM), the step fails with `JW_FAULT_EXCEPTION_DELIVERY` (value 6). Only the fault
+record changes: the fault program counter is the address of the instruction (for
+the timer interrupt, the program counter at the time), the fault address is the
+offending stack pointer or handler address, and registers, status, both stack
+pointers, RAM and counters are as they were before the step. This is the
+failed-operation rule of the other faults. A CHK operand that cannot be read keeps
+the unchanged address fault; the delivery fault covers only the frame and the
+handler.
+
+### Decided where the manual is silent
+
+The following are modelling choices, written down so they can be revisited; they are
+not manual evidence.
+
+- CHK.W sets N from the sign of the data register word, clears Z, V and C, and keeps
+  X, whether or not it traps. The manual defines N for the two trapping cases and
+  leaves the rest undefined; the clearing of Z, V and C follows the pinned corpus
+  (the 100 CHK.W cases of the exceptions slice agree on all four). The hand row whose data register
+  word is zero with a negative bound is a modelling choice: the corpus holds no case
+  with that word zero and the manual calls Z undefined there.
+- Divide by zero leaves the condition codes and the destination unchanged. The manual
+  says C is cleared and N, Z and V are undefined for a zero divisor. The corpus holds
+  no divide-by-zero case, so neither the manual nor the corpus supports this choice
+  and the hand rows state it as the project rule.
+- An exception-taking step is one retired instruction.
+
+### Out of scope
+
+Address-error and bus-error frames, trace exceptions, interrupt priority changes,
+a privileged RESET, the MC68010 and later frame formats and forms, and cycle or bus
+timing are not implemented. An odd or out-of-RAM operand access keeps the unchanged
+address fault in profile 4 as in the others, and the trace bit is refused.
+
+### Evidence
+
+- Hand-derived rows from the manual for every added form, each vector and the
+  frame bytes, with deliberately wrong expectations that must fail.
+- A classification of all 65,536 words in both modes, checked against the independent
+  table: 11,529 illegal words raise vector 4, 4,096 line-A words vector 10 and 4,096
+  line-F words vector 11, and 75 privileged words raise vector 8 in user mode. The
+  sweep starts each word from one fixed state in which V is clear, so TRAPV with V
+  set is covered by the hand rows and the corpus slice instead.
+- The exceptions corpus slice described under [CPU evidence record](#cpu-evidence-record):
+  1,600 compared cases, replayed with both stack pointers and the frame bytes
+  compared; the six earlier slices replay a second time on profile 4 and give profile
+  2's results for all 20,458 cases. The corpus is one emulator's behavior and the slice
+  holds almost no executed RTE case, so the RTE evidence is mostly the privilege
+  violation.
+- The [exceptions guest](development-guest.md#exceptions-guest), an original assembly
+  program that takes twelve exceptions across nine vectors in both modes and whose
+  expected log, registers and final frame are literals worked from its assembler
+  listing.
+
+None of this is physical-CPU, bus-timing or Jaguar-board evidence.
 
 ## Operation postconditions
 
@@ -335,9 +490,10 @@ ADDQ/SUBQ to An preserve CCR. DBRA preserves all flags and upper Dn, decrements
 its low word and branches unless that word becomes FFFF; its signed displacement
 is relative to opcode+2.
 
-DIVU.W with a zero divisor faults with `JW_FAULT_DIVIDE_BY_ZERO`. No state
-changes, the fault address is the instruction address and no 68000 exception is
-taken. A quotient above FFFF leaves the destination unchanged, sets N and V,
+On profiles 1 to 3, DIVU.W with a zero divisor faults with
+`JW_FAULT_DIVIDE_BY_ZERO`. No state changes, the fault address is the instruction
+address and no 68000 exception is taken; [profile 4](#profile-4-guest-visible-exceptions)
+takes the divide-by-zero exception instead. A quotient above FFFF leaves the destination unchanged, sets N and V,
 clears Z and C and keeps X. Motorola leaves N and Z undefined there; they
 follow the corpus described below.
 
@@ -487,9 +643,9 @@ C, X and Z for valid digits.
 After a DIVS overflow, where the quotient does not fit in 16 signed bits, the
 destination is unchanged and V is set; N and Z are undefined in the manual there,
 so they follow the corpus (N set, Z clear) and the hand vectors state them but do
-not present them as manual evidence. A zero divisor raises the project's
+not present them as manual evidence. On profiles 1 to 3 a zero divisor raises the project's
 `JW_FAULT_DIVIDE_BY_ZERO` at the instruction address with no state change, not a
-68000 exception, until profile 4. Read-modify-write destinations of OR, AND,
+68000 exception; profile 4 takes the exception. Read-modify-write destinations of OR, AND,
 EOR, NOT and their immediate forms are RAM only: a device address faults with
 `JW_FAULT_ADDRESS` and nothing is read or written.
 
@@ -508,9 +664,9 @@ TAS is not in the first five slices and TRAPV only in the exceptions slice, as s
 not verified; their evidence is the hand vectors written from the manual. TAS
 performs its read-modify-write as an ordinary RAM read then write; the bus
 behavior of a locked cycle on this machine's devices is not claimed.
-TRAPV with V set faults as an unsupported opcode, `JW_FAULT_UNSUPPORTED_OPCODE` at
-the instruction with nothing changed, until profile 4 takes the exception; with V
-clear it only advances the program counter.
+On profiles 2 and 3, TRAPV with V set faults as an unsupported opcode,
+`JW_FAULT_UNSUPPORTED_OPCODE` at the instruction with nothing changed, and profile 4
+takes the exception instead; with V clear it only advances the program counter.
 
 The check pins the compared count of each listed instruction pair, checks every
 opcode against its recorded pair and rejects a repeated case. Some pairs have
@@ -615,10 +771,13 @@ MIT notice shipped as `tests/SingleStepTests-MIT.txt` covers the vendored data.
 - Where the manual leaves a flag undefined, the decoder follows the corpus: N and
   V of ABCD and SBCD, and N and Z of a DIVS overflow. The hand vectors state those
   values but do not present them as manual evidence.
-- The exception model is not implemented. TRAP, CHK, address-error frames, the
-  zero-divide vector and TRAPV with V set do not take a 68000 exception; those
-  cases fault with project fault kinds (`JW_FAULT_UNSUPPORTED_OPCODE`,
-  `JW_FAULT_ADDRESS`, `JW_FAULT_DIVIDE_BY_ZERO`) until the exception profile.
+- On profiles 1 to 3 no exception is taken. TRAP, CHK, address-error frames, the
+  zero-divide vector and TRAPV with V set do not take a 68000 exception there;
+  those cases fault with project fault kinds (`JW_FAULT_UNSUPPORTED_OPCODE`,
+  `JW_FAULT_ADDRESS`, `JW_FAULT_DIVIDE_BY_ZERO`). Profile 4 takes TRAP, CHK, the
+  zero-divide vector, TRAPV with V set, illegal words, line-A and line-F words and
+  the privilege violation through the vector table, and still takes no
+  address-error or bus-error frame; see [its section](#profile-4-guest-visible-exceptions).
 - The classification oracle in `tests/opcode_classes.c` is derived by hand from
   the NXP *M68000 Family Programmer's Reference Manual (Includes CPU32
   Instructions)*, document M68000PRM, Motorola Inc., 1992, cited under Opcode
@@ -640,14 +799,20 @@ the manual and no table or code from any emulator was copied or consulted.
 
 Every word is legal, privileged, illegal, line-A or line-F. The sixth label,
 unimplemented, is not authored: it is the set of legal or privileged words that
-profiles 2 and 3 do not accept. Encodings the manual marks for later processors
+profiles 2 and 3 do not accept. On profile 4 the same
+words, less the 561 it adds, are the unimplemented ones. Encodings the manual marks for later processors
 (MOVE from CCR, MOVEC, MOVES, RTD, BKPT, the long multiply and divide, the
 bit-field group, PACK and UNPK and others) are illegal here, and MOVE from SR is
 not privileged on the plain MC68000. `jw-test-opcode-classes` steps every word
 on profiles 1, 2 and 3. It requires that a refused word changes nothing but the
 fault record, that every accepted word is legal or privileged, that every
 accepted word is matched by an evidence row and every evidence row matches an
-accepted word, and that profile 1 accepts exactly its legacy rows. Every opcode
+accepted word, and that profile 1 accepts exactly its legacy rows. It also steps every word on
+profile 4, in supervisor and in user mode, and requires that each illegal word
+raises vector 4, each line-A word vector 10, each line-F word vector 11 and each
+privileged word in user mode vector 8; that every word profile 4 accepts beyond
+profile 2 is matched by exactly one evidence row of the profile 4 table; and that a
+refused word changes nothing but the fault record. Every opcode
 word of every committed corpus slice must also classify as legal or privileged,
 a cross-check from the pinned corpus against the table. No differential
 against a second emulator has been run; if one is ever run it stays outside this
