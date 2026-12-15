@@ -559,7 +559,9 @@ static const uint16_t unlisted[] = {
     0x8140, 0x8148, 0xc008,         /* PACK, UNPK, AND.B A0,D0 */
     0x0088, 0x0a48, 0x4608, 0x0a7c, 0x007c, /* ORI.L, EORI.W and NOT.B on A0; EORI, ORI to SR */
     0xb148,                         /* CMPM.W, the address-register neighbour of EOR */
-    0xe180, 0xe040, 0xe1a0, 0xe0a8, 0xe198, /* ASL, word, register count, ROL */
+    /* Memory shift forms the manual does not allow: register and address direct, PC-relative, immediate, and
+     * bit 11 set (the bit-field opcodes of later processors). */
+    0xe0c0, 0xe1c8, 0xe3fa, 0xe4fb, 0xe6fc, 0xe8d0, 0xeac0,
     0x4a10, 0x4a80,
     /* Modes the manual does not allow for the unary, bit, jump and multiply forms. */
     0x4ec8, 0x4ed8, 0x4ee0, 0x4efc, 0xc1c8, 0x4808, 0x4048, 0x44c8, 0x083c, 0x0848, 0x087a,

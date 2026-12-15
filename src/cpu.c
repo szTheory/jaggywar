@@ -253,21 +253,35 @@ static int register_step(const jw_machine *m, jw_state *s, uint32_t op,
     }
     return 1;
 }
-/* ASR, LSR and LSL.L by immediate; a count field of zero means eight. C and X
- * take the last bit shifted out and V is cleared. */
-static void shift_long(jw_state *s, uint32_t op)
+/* The eight shifts and rotates (PRM ASL through ROXR). A register form shifts the
+ * low byte, word or long of a data register by an immediate count (field 0 means
+ * 8) or by the value of a data register modulo 64; only the sized low part of the
+ * register changes. The memory form is a word in memory-alterable space shifted
+ * by one bit; it is a read-modify-write and requires RAM. The arithmetic is
+ * jw_op_shift. Bit 11 set in the memory form is a bit-field opcode of later
+ * processors and stays unsupported. */
+static int shift_step(const jw_machine *m, jw_state *s, uint32_t op, uint32_t *address,
+                      jw_writes *writes)
 {
-    uint32_t r=op&7,count=(op>>9)&7,v=s->d[r],result,carry;
-    if (!count) count=8;
-    if (op&0x100) {
-        carry=(v>>(32-count))&1;result=v<<count;
+    const int left=(op&0x100)!=0;
+    if ((op&0x00c0)==0x00c0) {
+        jw_operand o;
+        uint32_t old,result;
+        int resolved;
+        if ((op&0x0800) || !jw_op_allows((op>>3)&7,op&7,JW_EA_MEMORY_ALTERABLE)) return 0;
+        resolved=jw_op_resolve(m,s,(op>>3)&7,op&7,2,JW_EA_MEMORY_ALTERABLE,&o,address);
+        if (resolved<=0) return resolved<0 ? -1 : 0;
+        *address=o.address;
+        if (!jw_op_read(m,o.address,2,&old,address)) return -1;
+        result=jw_op_shift(s,old,1,(op>>9)&3,left,2);
+        return jw_op_write(writes,o.address,2,result,address) ? 1 : -1;
     } else {
-        carry=(v>>(count-1))&1;result=v>>count;
-        if (!(op&8) && (v&UINT32_C(0x80000000))) result|=~(UINT32_MAX>>count);
+        const uint32_t size=1u<<((op>>6)&3),mask=jw_op_mask(size),n=(op>>9)&7,r=op&7;
+        const uint32_t count=(op&0x20) ? s->d[n]&63u : (n ? n : 8u);
+        const uint32_t result=jw_op_shift(s,s->d[r],count,(op>>3)&3,left,size);
+        s->d[r]=(s->d[r]&~mask)|result;
+        return 1;
     }
-    s->d[r]=result;
-    jw_move_flags(s,result,UINT32_C(0x80000000));
-    s->sr=(s->sr&~UINT32_C(16))|(carry ? 17u : 0u);
 }
 /* The register and stack shaped forms of the integer breadth work: ADDX, SUBX,
  * ABCD, SBCD, EXG, MOVEP, LINK, UNLK, BSR, RTR and ANDI, ORI and EORI to CCR.
@@ -756,8 +770,9 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
         jw_move_flags(s,s->d[r]&255,0x80);
     } else if ((op&0xfff8)==0x4a40) {
         jw_move_flags(s,s->d[r]&65535,0x8000);
-    } else if ((op&0xf1f8)==0xe080 || (op&0xf1f8)==0xe088 || (op&0xf1f8)==0xe188) {
-        shift_long(s,op);
+    } else if (group==14) {
+        int done=shift_step(m,s,op,address,writes);
+        if (done<=0) return done;
     } else if (group==8 || group==9 || group==11 || group==12 || group==13) {
         int done=register_step(m,s,op,address,fault_kind);
         if (done<=0) return done;

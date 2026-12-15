@@ -101,6 +101,68 @@ static inline uint32_t jw_op_decimal(jw_state *s, uint32_t a, uint32_t b, int su
             (overflow ? 2u : 0u) | ((s->sr & 4) && !result ? 4u : 0u);
     return result;
 }
+/* The eight shifts and rotates of the manual (PRM ASL, ASR, LSL, LSR, ROL, ROR,
+ * ROXL, ROXR) on one operand of `size` bytes. `type` is the operation field of
+ * the opcode (0 arithmetic, 1 logical, 2 rotate through X, 3 rotate) and `count`
+ * the already reduced shift count (0 to 63). Every operand is unsigned and no
+ * host shift is ever by the operand width or more: counts at or above the size
+ * use the manual's closed forms, rotates use the count modulo the size (modulo
+ * size plus one through X, on a 64-bit value that holds X above the operand).
+ * Count 0 leaves the operand, clears C and V and keeps X; ROXL and ROXR then
+ * give C the value of X. Otherwise C is the last bit shifted out and X takes it,
+ * except ROL and ROR, which leave X alone. V is set only by ASL, when the most
+ * significant bit changes at any time during the shift. N and Z come from the
+ * result. Returns the result limited to the operand size. */
+static inline uint32_t jw_op_shift(jw_state *s, uint32_t value, uint32_t count, uint32_t type, int left,
+                                   uint32_t size)
+{
+    const uint32_t mask = jw_op_mask(size), bits = size * 8, sign = (mask >> 1) + 1;
+    const uint32_t x = (s->sr >> 4) & 1;
+    uint32_t result = value & mask, carry = 0, overflow = 0, extend = x;
+    value &= mask;
+    if (!count) {
+        carry = type == 2 ? x : 0;
+    } else if (type == 2) {
+        const uint64_t period = (uint64_t)bits + 1, full = (UINT64_C(1) << period) - 1;
+        const uint32_t n = count % (uint32_t)period;
+        const uint64_t ext = ((uint64_t)x << bits) | value;
+        const uint64_t rotated = left ? ((ext << n) | (ext >> (period - n))) & full
+                                      : ((ext >> n) | (ext << (period - n))) & full;
+        result = (uint32_t)rotated & mask;
+        extend = carry = (uint32_t)(rotated >> bits) & 1;
+    } else if (type == 3) {
+        const uint32_t n = count % bits;
+        result = !n ? value : left ? ((value << n) | (value >> (bits - n))) & mask
+                                   : ((value >> n) | (value << (bits - n))) & mask;
+        carry = left ? result & 1 : (result & sign) != 0;
+    } else if (left) {
+        if (count < bits) {
+            const uint64_t field = value >> (bits - 1 - count), ones = (UINT64_C(1) << (count + 1)) - 1;
+            result = (value << count) & mask;
+            carry = (value >> (bits - count)) & 1;
+            overflow = type == 0 && field != 0 && field != ones;
+        } else {
+            result = 0;
+            carry = count == bits ? value & 1 : 0;
+            overflow = type == 0 && value != 0;
+        }
+        extend = carry;
+    } else {
+        const uint32_t negative = (value & sign) != 0;
+        if (count < bits) {
+            result = value >> count;
+            if (type == 0 && negative) result |= mask & ~(mask >> count);
+            carry = (value >> (count - 1)) & 1;
+        } else {
+            result = type == 0 && negative ? mask : 0;
+            carry = type == 0 || count == bits ? negative : 0;
+        }
+        extend = carry;
+    }
+    s->sr = (s->sr & ~UINT32_C(31)) | (extend ? 16u : 0u) | (result & sign ? 8u : 0u) | (!result ? 4u : 0u) |
+            (overflow ? 2u : 0u) | (carry ? 1u : 0u);
+    return result;
+}
 /* The index value of a brief extension word: Xn is a data or address register
  * (bit 15), taken as a sign-extended word unless bit 11 selects the long;
  * bits 10-8 are ignored on the MC68000. The result is the signed 8-bit

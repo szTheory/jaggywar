@@ -170,7 +170,7 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `addw`: Dn,Dn
 - `andil`: #imm,Dn; #imm,(An); #imm,(An)+; #imm,-(An); #imm,d16(An); #imm,d8(An,Xn); #imm,abs.W; #imm,abs.L
 - `andl`: Dn,Dn; d16(An),Dn; (An),Dn; (An)+,Dn; -(An),Dn; d8(An,Xn),Dn; abs.W,Dn; abs.L,Dn; d16(PC),Dn; d8(PC,Xn),Dn; #imm,Dn; Dn,(An); Dn,(An)+; Dn,-(An); Dn,d16(An); Dn,d8(An,Xn); Dn,abs.W; Dn,abs.L
-- `asrl`: #imm,Dn
+- `asrl`: #imm,Dn; Dn,Dn
 - `bccs`
 - `bcss`
 - `bgts`
@@ -190,8 +190,8 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `divuw`: Dn,Dn
 - `jsr`: (An); abs.l
 - `lea`: abs.l,An; d16(An),An; d8(An,Xn),An
-- `lsll`: #imm,Dn
-- `lsrl`: #imm,Dn
+- `lsll`: #imm,Dn; Dn,Dn
+- `lsrl`: #imm,Dn; Dn,Dn
 - `moveal`: An,An; Dn,An
 - `moveaw`: #imm,An
 - `moveb`: d16(An),(An)+; Dn,Dn; (An),Dn; (An)+,Dn; #imm,Dn; Dn,(An); Dn,(An)+
@@ -280,6 +280,27 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `bset`: Dn,Dn; Dn,(An); Dn,(An)+; Dn,-(An); Dn,d16(An); Dn,d8(An,Xn); Dn,abs.W; Dn,abs.L; #imm,Dn; #imm,(An); #imm,(An)+; #imm,-(An); #imm,d16(An); #imm,d8(An,Xn); #imm,abs.W; #imm,abs.L
 - `jmp`: (An); d16(An); d8(An,Xn); abs.W; abs.L; d16(PC); d8(PC,Xn)
 - `mulsw`: Dn,Dn; (An),Dn; (An)+,Dn; -(An),Dn; d16(An),Dn; d8(An,Xn),Dn; abs.W,Dn; abs.L,Dn; d16(PC),Dn; d8(PC,Xn),Dn; #imm,Dn
+- `aslb`: #imm,Dn; Dn,Dn
+- `aslw`: #imm,Dn; Dn,Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
+- `asll`: #imm,Dn; Dn,Dn
+- `asrb`: #imm,Dn; Dn,Dn
+- `asrw`: #imm,Dn; Dn,Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
+- `lslb`: #imm,Dn; Dn,Dn
+- `lslw`: #imm,Dn; Dn,Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
+- `lsrb`: #imm,Dn; Dn,Dn
+- `lsrw`: #imm,Dn; Dn,Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
+- `rolb`: #imm,Dn; Dn,Dn
+- `rolw`: #imm,Dn; Dn,Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
+- `roll`: #imm,Dn; Dn,Dn
+- `rorb`: #imm,Dn; Dn,Dn
+- `rorw`: #imm,Dn; Dn,Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
+- `rorl`: #imm,Dn; Dn,Dn
+- `roxlb`: #imm,Dn; Dn,Dn
+- `roxlw`: #imm,Dn; Dn,Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
+- `roxll`: #imm,Dn; Dn,Dn
+- `roxrb`: #imm,Dn; Dn,Dn
+- `roxrw`: #imm,Dn; Dn,Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
+- `roxrl`: #imm,Dn; Dn,Dn
 - `tas`: Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
 - `trapv`
 <!-- jw:cpu-forms:end -->
