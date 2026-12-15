@@ -11,8 +11,9 @@
 /* FORM_CORPUS: a pinned corpus pair covers this form. FORM_VECTOR: a hand-derived
  * vector row must execute it. FORM_PENDING: corpus evidence exists but the
  * decoder has not landed; the agreement test, the statement printer and the
- * vector-coverage loop skip pending rows. */
-enum { FORM_CORPUS = 1, FORM_VECTOR = 2, FORM_PENDING = 4 };
+ * vector-coverage loop skip pending rows. FORM_PROFILE1: the diagnostic profile
+ * also accepts this form (rows of legacy_forms[]). */
+enum { FORM_CORPUS = 1, FORM_VECTOR = 2, FORM_PENDING = 4, FORM_PROFILE1 = 8 };
 
 typedef struct {
     const char *name;
@@ -27,6 +28,60 @@ static const breadth_form breadth_forms[] = {
     {"extl Dn", 0xfff8, 0x48c0, 1, "PRM EXT; corpus EXT.l", FORM_CORPUS | FORM_VECTOR}
 };
 #define BREADTH_FORMS ((unsigned)(sizeof(breadth_forms)/sizeof(breadth_forms[0])))
+
+/* Forms the development decoder accepted before the breadth work and that no row
+ * of tests/cpu_pairs.h names. Each has a hand vector in tests/test_cpu_pairs.c. */
+static const breadth_form baseline_extras[] = {
+    {"moveb Dn,Dn", 0xf1f8, 0x1000, 1, "PRM MOVE; hand vector", FORM_VECTOR},
+    {"moveb (An),Dn", 0xf1f8, 0x1010, 1, "PRM MOVE; hand vector", FORM_VECTOR},
+    {"moveb (An)+,Dn", 0xf1f8, 0x1018, 1, "PRM MOVE; hand vector", FORM_VECTOR},
+    {"moveb #imm,Dn", 0xf1ff, 0x103c, 1, "PRM MOVE; hand vector", FORM_VECTOR},
+    {"moveb Dn,(An)", 0xf1f8, 0x1080, 1, "PRM MOVE; hand vector", FORM_VECTOR},
+    {"moveb Dn,(An)+", 0xf1f8, 0x10c0, 1, "PRM MOVE; hand vector", FORM_VECTOR},
+    {"movew (An),Dn", 0xf1f8, 0x3010, 1, "PRM MOVE; hand vector", FORM_VECTOR},
+    {"movew (An)+,Dn", 0xf1f8, 0x3018, 1, "PRM MOVE; hand vector", FORM_VECTOR},
+    {"movew #imm,Dn", 0xf1ff, 0x303c, 1, "PRM MOVE; hand vector", FORM_VECTOR},
+    {"movew Dn,(An)", 0xf1f8, 0x3080, 1, "PRM MOVE; hand vector", FORM_VECTOR},
+    {"movel Dn,(An)+", 0xf1f8, 0x20c0, 1, "PRM MOVE; hand vector", FORM_VECTOR},
+    {"subqw #imm,Dn", 0xf1f8, 0x5140, 1, "PRM SUBQ; hand vector", FORM_VECTOR},
+    {"andiw #imm,Dn", 0xfff8, 0x0240, 2, "PRM ANDI; hand vector", FORM_VECTOR},
+    {"bhis", 0xff00, 0x6200, 1, "PRM Bcc; hand vector", FORM_VECTOR},
+    {"beqs", 0xff00, 0x6700, 1, "PRM Bcc; hand vector", FORM_VECTOR},
+    {"bges", 0xff00, 0x6c00, 1, "PRM Bcc; hand vector", FORM_VECTOR},
+    {"blts", 0xff00, 0x6d00, 1, "PRM Bcc; hand vector", FORM_VECTOR},
+    {"bles", 0xff00, 0x6f00, 1, "PRM Bcc; hand vector", FORM_VECTOR},
+    {"bhiw", 0xffff, 0x6200, 2, "PRM Bcc; hand vector", FORM_VECTOR},
+    {"blsw", 0xffff, 0x6300, 2, "PRM Bcc; hand vector", FORM_VECTOR},
+    {"bccw", 0xffff, 0x6400, 2, "PRM Bcc; hand vector", FORM_VECTOR},
+    {"bcsw", 0xffff, 0x6500, 2, "PRM Bcc; hand vector", FORM_VECTOR},
+    {"beqw", 0xffff, 0x6700, 2, "PRM Bcc; hand vector", FORM_VECTOR},
+    {"bgew", 0xffff, 0x6c00, 2, "PRM Bcc; hand vector", FORM_VECTOR},
+    {"bltw", 0xffff, 0x6d00, 2, "PRM Bcc; hand vector", FORM_VECTOR},
+    {"bgtw", 0xffff, 0x6e00, 2, "PRM Bcc; hand vector", FORM_VECTOR},
+    {"blew", 0xffff, 0x6f00, 2, "PRM Bcc; hand vector", FORM_VECTOR},
+    {"bnew", 0xffff, 0x6600, 2, "PRM Bcc; hand vector", FORM_VECTOR},
+};
+#define BASELINE_EXTRAS ((unsigned)(sizeof(baseline_extras)/sizeof(baseline_extras[0])))
+
+/* Every form the diagnostic profile accepts through its original decode chain. */
+static const breadth_form legacy_forms[] = {
+    {"moveq #imm,Dn", 0xf100, 0x7000, 1, "profile 1 chain; PRM MOVEQ", FORM_PROFILE1},
+    {"movel Dn,abs.l", 0xfff8, 0x23c0, 3, "profile 1 chain; PRM MOVE", FORM_PROFILE1},
+    {"movel #imm,abs.l", 0xffff, 0x23fc, 5, "profile 1 chain; PRM MOVE", FORM_PROFILE1},
+    {"movew #imm,abs.l", 0xffff, 0x33fc, 4, "profile 1 chain; PRM MOVE", FORM_PROFILE1},
+    {"movel abs.l,Dn", 0xf1ff, 0x2039, 3, "profile 1 chain; PRM MOVE", FORM_PROFILE1},
+    {"movew abs.l,Dn", 0xf1ff, 0x3039, 3, "profile 1 chain; PRM MOVE", FORM_PROFILE1},
+    {"addqw #imm,Dn", 0xf1f8, 0x5040, 1, "profile 1 chain; PRM ADDQ", FORM_PROFILE1},
+    {"addql #imm,Dn", 0xf1f8, 0x5080, 1, "profile 1 chain; PRM ADDQ", FORM_PROFILE1},
+    {"cmpiw #imm,Dn", 0xfff8, 0x0c40, 2, "profile 1 chain; PRM CMPI", FORM_PROFILE1},
+    {"cmpil #imm,Dn", 0xfff8, 0x0c80, 3, "profile 1 chain; PRM CMPI", FORM_PROFILE1},
+    {"bra", 0xff00, 0x6000, 1, "profile 1 chain; PRM BRA (short, and word with a zero low byte)", FORM_PROFILE1},
+    {"bne", 0xff00, 0x6600, 1, "profile 1 chain; PRM Bcc (short, and word with a zero low byte)", FORM_PROFILE1},
+    {"rte", 0xffff, 0x4e73, 1, "profile 1 chain; PRM RTE", FORM_PROFILE1},
+    {"stop #imm", 0xffff, 0x4e72, 2, "profile 1 chain; PRM STOP", FORM_PROFILE1},
+    {"nop", 0xffff, 0x4e71, 1, "profile 1 chain; PRM NOP", FORM_PROFILE1}
+};
+#define LEGACY_FORMS ((unsigned)(sizeof(legacy_forms)/sizeof(legacy_forms[0])))
 
 static inline int breadth_matches(const breadth_form *form, uint32_t opcode)
 { return (opcode & form->mask) == form->value; }

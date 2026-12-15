@@ -8,13 +8,14 @@
  * usage: jw-test-m68000 SLICE... [--only NAME[,NAME...]] [--slice N]
  *        [--structure-only N[,N...]]
  *        [--expect-wrong | --raise-floor | --truncate | --wrong-pair | --repeat-case
- *         | --unused-case | --wrong-family | --drop-form]
+ *         | --unused-case | --wrong-family | --drop-form | --misclassify]
  * The slices are bound by order to the tables in m68000_pins.h and their number
- * must equal the table length. The last eight are controls that must make the
+ * must equal the table length. The last nine are controls that must make the
  * comparison fail; --slice N aims a control at slice N (default 0, and 1 for
  * --drop-form). A structure-only slice takes every structural step but is not
  * replayed through the machine. */
 #include "cpu.h"
+#include "opcode_classes.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -50,6 +51,10 @@ typedef struct {
 } corpus_case;
 
 static unsigned current_slice;
+/* --misclassify: the first case of this slice has its opcode word flipped in the
+ * classification table, which the cross-check must refuse. -1 means no flip. */
+static int misclassify_slice = -1;
+static int misclassify_done;
 static uint8_t *flat;
 static uint32_t stores[MAX_STORES];
 static unsigned store_count;
@@ -289,6 +294,15 @@ static int check_case(const corpus_case *c, uint32_t *next_index, uint32_t *tall
     const pair_rule *p;
 
     if (c->pair >= MAX_PAIRS || !opcode) return rejected_case(c, "wrong_pair");
+    /* Independent check: the opcode word of every case is a word the manual-derived
+     * table calls legal or privileged. */
+    if ((int)current_slice == misclassify_slice && !misclassify_done) {
+        jw_classify_flip((uint16_t)opcode->word);
+        misclassify_done = 1;
+    }
+    if (jw_classify_opcode((uint16_t)opcode->word) != JW_CLASS_LEGAL &&
+        jw_classify_opcode((uint16_t)opcode->word) != JW_CLASS_PRIVILEGED)
+        return rejected_case(c, "class_mismatch");
     p = &c->family->pairs[c->pair];
     if (!p->mask || (opcode->word & p->mask) != p->value || (p->mask == 0xff00 && !(opcode->word & 0xff)))
         return rejected_case(c, "wrong_pair");
@@ -551,7 +565,7 @@ int main(int argc, char **argv)
     uint32_t pinned[SLICES][MAX_FAMILIES];
     uint8_t *slices[SLICES] = {0};
     size_t sizes[SLICES] = {0};
-    int only = 0, raise_floor = 0, truncate = 0, drop_form = 0, usage = argc < 2, slice_given = 0;
+    int only = 0, raise_floor = 0, truncate = 0, drop_form = 0, misclassify = 0, usage = argc < 2, slice_given = 0;
     unsigned slice_count = 0, i, s;
     jw_machine *m = NULL;
     int ok = 0, hidden = -1, setup = 1;
@@ -578,6 +592,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--unused-case")) p.damage = UNUSED_CASE;
         else if (!strcmp(argv[i], "--wrong-family")) p.damage = WRONG_FAMILY;
         else if (!strcmp(argv[i], "--drop-form")) drop_form = 1;
+        else if (!strcmp(argv[i], "--misclassify")) misclassify = 1;
         else usage = 1;
     }
     if (drop_form && !slice_given) p.damage_slice = 1;
@@ -585,7 +600,7 @@ int main(int argc, char **argv)
     if (usage) {
         fprintf(stderr, "usage: jw-test-m68000 SLICE... [--only NAME[,NAME...]] [--slice N] "
                         "[--structure-only N[,N...]] [--expect-wrong | --raise-floor | --truncate | --wrong-pair "
-                        "| --repeat-case | --unused-case | --wrong-family | --drop-form]\n"
+                        "| --repeat-case | --unused-case | --wrong-family | --drop-form | --misclassify]\n"
                         "the number of slices must be %u\n", (unsigned)SLICES);
         return 2;
     }
@@ -610,6 +625,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "setup failed\n");
         goto done;
     }
+    if (misclassify) misclassify_slice = (int)p.damage_slice;
     if (truncate) --sizes[p.damage_slice];
     if (drop_form) {
         hidden = first_form_of_slice(p.damage_slice);

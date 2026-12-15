@@ -7,6 +7,7 @@
  * A coverage list then requires a row for each listed pair. */
 #include "cpu_rows.h"
 #include "cpu_pairs.h"
+#include "cpu_breadth.h"
 
 /* MOVE sets N and Z from the operand, clears V and C and keeps X. Starting from
  * all five flags set shows each effect. */
@@ -417,6 +418,124 @@ static const row rows[] = {
     {.name = "divu.w quotient zero", .diagnostic = OPCODE,
      .words = {0x80c3}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1002,
      .regs = {{D0, 2}}, .regs_after = {{D0, 0x00020000}}},
+    /* The older MOVE forms, PRM section 4 "MOVE": N and Z follow the moved data,
+     * V and C are cleared and X is kept. A byte or word write to a data register
+     * leaves the rest of the register alone. */
+    {.name = "move.b D0,D2", .diagnostic = OPCODE,
+     .words = {0x1400}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1002,
+     .regs_after = {{D2, 0x99aabb44}}},
+    {.name = "move.b (A0),D1", .diagnostic = OPCODE,
+     .words = {0x1210}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
+     .ram = {{0x1800, 1, 0x80}},
+     .regs_after = {{D1, 0x55667780}}},
+    {.name = "move.b (A1)+,D3", .diagnostic = OPCODE,
+     .words = {0x1619}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1002,
+     .ram = {{0x1900, 1, 0x0}},
+     .regs_after = {{D3, 0x0}, {A1, 0x1901}}},
+    {.name = "move.b #$7f,D4", .diagnostic = OPCODE,
+     .words = {0x183c, 0x007f}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1004,
+     .regs_after = {{D4, 0xddeeff7f}}},
+    {.name = "move.b D1,(A2)", .diagnostic = OPCODE,
+     .words = {0x1481}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
+     .ram_after = {{0x1a00, 1, 0x88}}},
+    {.name = "move.b D5,(A3)+", .diagnostic = OPCODE,
+     .words = {0x16c5}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
+     .regs_after = {{A3, 0x1b01}},
+     .ram_after = {{0x1b00, 1, 0xfe}}},
+    {.name = "move.w (A4),D5", .diagnostic = OPCODE,
+     .words = {0x3a14}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1002,
+     .ram = {{0x1c00, 2, 0x1234}},
+     .regs_after = {{D5, 0x1234}}},
+    {.name = "move.w (A5)+,D6", .diagnostic = OPCODE,
+     .words = {0x3c1d}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
+     .ram = {{0x1d00, 2, 0x8001}},
+     .regs_after = {{D6, 0x80008001}, {A5, 0x1d02}}},
+    {.name = "move.w #0,D7", .diagnostic = OPCODE,
+     .words = {0x3e3c, 0x0000}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1004,
+     .regs_after = {{D7, 0x0}}},
+    {.name = "move.w D0,(A6)", .diagnostic = OPCODE,
+     .words = {0x3c80}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1002,
+     .ram_after = {{0x1e00, 2, 0x3344}}},
+    {.name = "move.l D2,(A0)+", .diagnostic = OPCODE,
+     .words = {0x20c2}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
+     .regs_after = {{A0, 0x1804}},
+     .ram_after = {{0x1800, 4, 0x99aabbcc}}},
+    /* SUBQ.W on a data register, PRM section 4 "SUBQ": only the low word changes
+     * and all five flags follow the subtraction. */
+    {.name = "subq.w #3,D0", .diagnostic = OPCODE,
+     .words = {0x5740}, .sr = 0x271f, .sr_after = 0x2700, .pc_after = 0x1002,
+     .regs_after = {{D0, 0x11223341}}},
+    {.name = "subq.w #1,D7 to zero", .diagnostic = OPCODE,
+     .words = {0x5347}, .sr = 0x2700, .sr_after = 0x2704, .pc_after = 0x1002,
+     .regs = {{D7, 0x12340001}},
+     .regs_after = {{D7, 0x12340000}}},
+    {.name = "subq.w #1,D3 wraps and borrows", .diagnostic = OPCODE,
+     .words = {0x5343}, .sr = 0x2700, .sr_after = 0x2719, .pc_after = 0x1002,
+     .regs = {{D3, 0x10000}},
+     .regs_after = {{D3, 0x1ffff}}},
+    /* Bcc, PRM section 4 "Bcc": the target is the address of the displacement word
+     * plus the sign-extended displacement. A word form (zero low byte) takes its
+     * displacement from the next word and falls through past it. */
+    {.name = "bhi.s taken", .diagnostic = OPCODE,
+     .words = {0x6206}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1008},
+    {.name = "bhi.s not taken", .diagnostic = OPCODE,
+     .words = {0x6206}, .sr = 0x2701, .sr_after = 0x2701, .pc_after = 0x1002},
+    {.name = "beq.s taken", .diagnostic = OPCODE,
+     .words = {0x6706}, .sr = 0x2704, .sr_after = 0x2704, .pc_after = 0x1008},
+    {.name = "beq.s not taken", .diagnostic = OPCODE,
+     .words = {0x6706}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1002},
+    {.name = "bge.s taken", .diagnostic = OPCODE,
+     .words = {0x6c06}, .sr = 0x270a, .sr_after = 0x270a, .pc_after = 0x1008},
+    {.name = "bge.s not taken", .diagnostic = OPCODE,
+     .words = {0x6c06}, .sr = 0x2708, .sr_after = 0x2708, .pc_after = 0x1002},
+    {.name = "blt.s taken", .diagnostic = OPCODE,
+     .words = {0x6d06}, .sr = 0x2708, .sr_after = 0x2708, .pc_after = 0x1008},
+    {.name = "blt.s not taken", .diagnostic = OPCODE,
+     .words = {0x6d06}, .sr = 0x270a, .sr_after = 0x270a, .pc_after = 0x1002},
+    {.name = "ble.s taken", .diagnostic = OPCODE,
+     .words = {0x6f06}, .sr = 0x2704, .sr_after = 0x2704, .pc_after = 0x1008},
+    {.name = "ble.s not taken", .diagnostic = OPCODE,
+     .words = {0x6f06}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1002},
+    {.name = "bhi.w taken", .diagnostic = OPCODE,
+     .words = {0x6200, 0x0010}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1012},
+    {.name = "bhi.w not taken", .diagnostic = OPCODE,
+     .words = {0x6200, 0x0010}, .sr = 0x2701, .sr_after = 0x2701, .pc_after = 0x1004},
+    {.name = "bls.w taken", .diagnostic = OPCODE,
+     .words = {0x6300, 0x0010}, .sr = 0x2701, .sr_after = 0x2701, .pc_after = 0x1012},
+    {.name = "bls.w not taken", .diagnostic = OPCODE,
+     .words = {0x6300, 0x0010}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1004},
+    {.name = "bcc.w taken", .diagnostic = OPCODE,
+     .words = {0x6400, 0x0010}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1012},
+    {.name = "bcc.w not taken", .diagnostic = OPCODE,
+     .words = {0x6400, 0x0010}, .sr = 0x2701, .sr_after = 0x2701, .pc_after = 0x1004},
+    {.name = "bcs.w taken", .diagnostic = OPCODE,
+     .words = {0x6500, 0x0010}, .sr = 0x2701, .sr_after = 0x2701, .pc_after = 0x1012},
+    {.name = "bcs.w not taken", .diagnostic = OPCODE,
+     .words = {0x6500, 0x0010}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1004},
+    {.name = "bne.w taken", .diagnostic = SAME,
+     .words = {0x6600, 0x0010}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1012},
+    {.name = "bne.w not taken", .diagnostic = SAME,
+     .words = {0x6600, 0x0010}, .sr = 0x2704, .sr_after = 0x2704, .pc_after = 0x1004},
+    {.name = "beq.w taken", .diagnostic = OPCODE,
+     .words = {0x6700, 0x0010}, .sr = 0x2704, .sr_after = 0x2704, .pc_after = 0x1012},
+    {.name = "beq.w not taken", .diagnostic = OPCODE,
+     .words = {0x6700, 0x0010}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1004},
+    {.name = "bge.w taken", .diagnostic = OPCODE,
+     .words = {0x6c00, 0x0010}, .sr = 0x270a, .sr_after = 0x270a, .pc_after = 0x1012},
+    {.name = "bge.w not taken", .diagnostic = OPCODE,
+     .words = {0x6c00, 0x0010}, .sr = 0x2708, .sr_after = 0x2708, .pc_after = 0x1004},
+    {.name = "blt.w taken", .diagnostic = OPCODE,
+     .words = {0x6d00, 0x0010}, .sr = 0x2708, .sr_after = 0x2708, .pc_after = 0x1012},
+    {.name = "blt.w not taken", .diagnostic = OPCODE,
+     .words = {0x6d00, 0x0010}, .sr = 0x270a, .sr_after = 0x270a, .pc_after = 0x1004},
+    {.name = "bgt.w taken", .diagnostic = OPCODE,
+     .words = {0x6e00, 0x0010}, .sr = 0x270a, .sr_after = 0x270a, .pc_after = 0x1012},
+    {.name = "bgt.w not taken", .diagnostic = OPCODE,
+     .words = {0x6e00, 0x0010}, .sr = 0x2704, .sr_after = 0x2704, .pc_after = 0x1004},
+    {.name = "ble.w taken", .diagnostic = OPCODE,
+     .words = {0x6f00, 0x0010}, .sr = 0x2704, .sr_after = 0x2704, .pc_after = 0x1012},
+    {.name = "ble.w not taken", .diagnostic = OPCODE,
+     .words = {0x6f00, 0x0010}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1004},
 };
 
 /* Near misses of the listed pairs. Each must fault in every profile. */
@@ -540,7 +659,7 @@ static int rte_refuses_unused_bit(jw_machine *m, jw_machine *before, uint32_t pr
     return 0;
 }
 
-/* --expect-wrong and --drop-pair are negative controls; each must exit 1. */
+/* --expect-wrong, --drop-pair and --drop-extra are negative controls; each must exit 1. */
 int main(int argc, char **argv)
 {
     const jw_config config = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD};
@@ -550,7 +669,9 @@ int main(int argc, char **argv)
     int covered[PAIRS] = {0};
     int expect_wrong = argc == 2 && !strcmp(argv[1], "--expect-wrong");
     int drop_pair = argc == 2 && !strcmp(argv[1], "--drop-pair");
-    CHECK(argc == 1 || expect_wrong || drop_pair);
+    int drop_extra = argc == 2 && !strcmp(argv[1], "--drop-extra");
+    int extra_covered[BASELINE_EXTRAS] = {0};
+    CHECK(argc == 1 || expect_wrong || drop_pair || drop_extra);
     CHECK(PAIRS == 85);
     CHECK(other && jw_machine_create(&config, &m) == JW_OK);
     /* Appended to jw_fault, so the earlier values keep their numbers. */
@@ -558,6 +679,7 @@ int main(int argc, char **argv)
     for (i = 0; i < sizeof(rows)/sizeof(rows[0]); ++i) {
         row checked = rows[i];
         if (drop_pair && pair_matches(&pairs[0], checked.words[0])) continue;
+        if (drop_extra && breadth_matches(&baseline_extras[0], checked.words[0])) continue;
         if (expect_wrong && !i) ++checked.regs_after[0].value;
         for (profile = 1; profile <= 3; ++profile)
             if (run_row(m, other, &checked, profile)) {
@@ -569,10 +691,16 @@ int main(int argc, char **argv)
                 return 1;
             }
         for (j = 0; j < PAIRS; ++j) covered[j] |= pair_matches(&pairs[j], checked.words[0]);
+        for (j = 0; j < BASELINE_EXTRAS; ++j) extra_covered[j] |= breadth_matches(&baseline_extras[j], checked.words[0]);
     }
     for (j = 0; j < PAIRS; ++j)
         if (!covered[j]) {
             fprintf(stderr, "pair_uncovered %s\n", pairs[j].name);
+            return 1;
+        }
+    for (j = 0; j < BASELINE_EXTRAS; ++j)
+        if (!extra_covered[j]) {
+            fprintf(stderr, "extra_uncovered %s\n", baseline_extras[j].name);
             return 1;
         }
     for (i = 0; i < sizeof(unlisted)/sizeof(unlisted[0]); ++i)

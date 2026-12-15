@@ -1,12 +1,27 @@
-/* Opcode classification test: checks the manual-derived table of
- * tests/opcode_classes.c against hand-authored words and the five-class counts.
+/* Opcode classification and decoder agreement test.
  *
- * usage: jw-test-opcode-classes [--flip-class]
- * --flip-class is a negative control and must exit 1. */
+ * Class mode checks the manual-derived table of tests/opcode_classes.c against
+ * hand-authored words and the five-class counts. Agreement mode runs one
+ * instruction step for each of the 65,536 words on profiles 1, 2 and 3 over real
+ * RAM and requires:
+ *   - every word the decoder accepts is legal or privileged in the table;
+ *   - every word that faults as unsupported leaves the machine unchanged apart
+ *     from the fault record (illegal, line-A and line-F words always do);
+ *   - two subset checks, not set equality: every word profiles 2 or 3 accept is
+ *     matched by an evidence row, and every evidence row matches an accepted
+ *     word;
+ *   - profile 1 accepts exactly the words of the legacy rows.
+ * "Unimplemented" is derived: legal or privileged words that profiles 2 and 3 do
+ * not accept.
+ *
+ * usage: jw-test-opcode-classes [--flip-class | --drop-evidence | --misclassify |
+ *                                --grow-profile1 | --statement summary|forms]
+ * The flags other than --statement are negative controls and must exit 1. */
 #include "opcode_classes.h"
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+#include "cpu_rows.h"
+#include "cpu_pairs.h"
+#include "cpu_breadth.h"
+#include <time.h>
 
 typedef struct { uint16_t word; jw_opcode_class expected; const char *cite; } spot;
 #define L JW_CLASS_LEGAL
@@ -164,9 +179,11 @@ static const spot spots[] = {
 #define COUNT_PRIVILEGED 75u
 #define COUNT_ILLEGAL 11529u
 
+static unsigned class_counts[JW_CLASS_COUNT];
+
 static int class_mode(void)
 {
-    unsigned counts[JW_CLASS_COUNT] = {0}, total = 0, i;
+    unsigned total = 0, i;
     uint32_t word;
     for (i = 0; i < SPOTS; ++i)
         if (jw_classify_opcode(spots[i].word) != spots[i].expected) {
@@ -175,29 +192,356 @@ static int class_mode(void)
                     jw_class_name(jw_classify_opcode(spots[i].word)), spots[i].cite);
             return 1;
         }
-    for (word = 0; word < 65536u; ++word) ++counts[jw_classify_opcode((uint16_t)word)];
-    for (i = 0; i < JW_CLASS_COUNT; ++i) total += counts[i];
-    printf("classes: legal=%u privileged=%u illegal=%u line-A=%u line-F=%u total=%u spots=%u\n",
-           counts[JW_CLASS_LEGAL], counts[JW_CLASS_PRIVILEGED], counts[JW_CLASS_ILLEGAL],
-           counts[JW_CLASS_LINE_A], counts[JW_CLASS_LINE_F], total, SPOTS);
-    if (total != 65536u || counts[JW_CLASS_LINE_A] != 4096u || counts[JW_CLASS_LINE_F] != 4096u) {
+    memset(class_counts, 0, sizeof(class_counts));
+    for (word = 0; word < 65536u; ++word) ++class_counts[jw_classify_opcode((uint16_t)word)];
+    for (i = 0; i < JW_CLASS_COUNT; ++i) total += class_counts[i];
+    if (total != 65536u || class_counts[JW_CLASS_LINE_A] != 4096u || class_counts[JW_CLASS_LINE_F] != 4096u) {
         fprintf(stderr, "class_count: total or line classes wrong\n");
         return 1;
     }
-    if (counts[JW_CLASS_LEGAL] != COUNT_LEGAL || counts[JW_CLASS_PRIVILEGED] != COUNT_PRIVILEGED ||
-        counts[JW_CLASS_ILLEGAL] != COUNT_ILLEGAL) {
+    if (class_counts[JW_CLASS_LEGAL] != COUNT_LEGAL || class_counts[JW_CLASS_PRIVILEGED] != COUNT_PRIVILEGED ||
+        class_counts[JW_CLASS_ILLEGAL] != COUNT_ILLEGAL) {
         fprintf(stderr, "class_count: pinned counts differ\n");
         return 1;
     }
     return 0;
 }
 
+/* ---- Evidence rows ---------------------------------------------------- */
+
+enum { KIND_PAIR, KIND_EXTRA, KIND_LEGACY, KIND_BREADTH };
+typedef struct {
+    const char *name;
+    uint16_t mask, value;
+    int kind;
+    const pair *from_pair;
+    unsigned flags;
+} evidence;
+#define MAX_EVIDENCE 4096u
+static evidence evidence_rows[MAX_EVIDENCE];
+static unsigned evidence_count;
+static unsigned pending_rows;
+
+static void add_evidence(const char *name, uint16_t mask, uint16_t value, int kind, const pair *from_pair, unsigned flags)
+{
+    if (flags & FORM_PENDING) { ++pending_rows; return; }
+    if (evidence_count < MAX_EVIDENCE) {
+        evidence *e = &evidence_rows[evidence_count++];
+        e->name = name; e->mask = mask; e->value = value;
+        e->kind = kind; e->from_pair = from_pair; e->flags = flags;
+    }
+}
+
+static void build_evidence(int drop_first_pair, int grow_legacy)
+{
+    unsigned i;
+    evidence_count = 0;
+    pending_rows = 0;
+    for (i = drop_first_pair ? 1u : 0u; i < PAIRS; ++i)
+        add_evidence(pairs[i].name, pairs[i].mask, pairs[i].value, KIND_PAIR, &pairs[i], 0);
+    for (i = 0; i < BASELINE_EXTRAS; ++i)
+        add_evidence(baseline_extras[i].name, baseline_extras[i].mask, baseline_extras[i].value, KIND_EXTRA, NULL,
+                     baseline_extras[i].flags);
+    for (i = 0; i < LEGACY_FORMS; ++i)
+        add_evidence(legacy_forms[i].name, legacy_forms[i].mask, legacy_forms[i].value, KIND_LEGACY, NULL,
+                     legacy_forms[i].flags | FORM_PROFILE1);
+    for (i = 0; i < BREADTH_FORMS; ++i)
+        add_evidence(breadth_forms[i].name, breadth_forms[i].mask, breadth_forms[i].value, KIND_BREADTH, NULL,
+                     breadth_forms[i].flags);
+    /* The control row is a legacy row for a word the diagnostic profile faults. */
+    if (grow_legacy) add_evidence("control row", 0xffff, 0x4e70, KIND_LEGACY, NULL, FORM_PROFILE1);
+}
+
+static int evidence_matches(const evidence *e, uint32_t word)
+{
+    if (e->from_pair) return pair_matches(e->from_pair, (uint16_t)word);
+    return (word & e->mask) == e->value;
+}
+
+/* ---- Running every word ------------------------------------------------ */
+
+typedef struct { uint32_t address, length; } region;
+static region regions[16];
+static unsigned region_count;
+
+static uint32_t area_base(unsigned n) { return 0x2000u + 0x200u * n; }
+
+static void define_regions(void)
+{
+    unsigned i;
+    region_count = 0;
+    regions[region_count++] = (region){0x1000u, 16u};
+    regions[region_count++] = (region){0u, 16u};
+    for (i = 0; i < 7; ++i) regions[region_count++] = (region){area_base(i) - 64u, 128u};
+    regions[region_count++] = (region){0x8000u - 128u, 256u};
+}
+
+/* The state fields that must not change when a word is refused. The fault record
+ * is checked separately. */
+static int state_same(const jw_state *a, const jw_state *b)
+{
+    return a->content == b->content && a->load_address == b->load_address &&
+        a->payload_bytes == b->payload_bytes && a->entry_address == b->entry_address &&
+        a->initial_stack == b->initial_stack && a->pc == b->pc && a->sp == b->sp &&
+        a->total_steps == b->total_steps && !memcmp(a->d, b->d, sizeof(a->d)) &&
+        !memcmp(a->a, b->a, sizeof(a->a)) && a->sr == b->sr && a->stopped == b->stopped &&
+        a->pads[0] == b->pads[0] && a->pads[1] == b->pads[1] &&
+        a->retired_instructions == b->retired_instructions &&
+        a->interrupt_entries == b->interrupt_entries && a->idle_ticks == b->idle_ticks &&
+        a->virtual_ticks == b->virtual_ticks &&
+        a->tom.pit0 == b->tom.pit0 && a->tom.pit1 == b->tom.pit1 && a->tom.pending == b->tom.pending &&
+        a->tom.enabled == b->tom.enabled && a->tom.priority_restored == b->tom.priority_restored &&
+        a->tom.object_pending == b->tom.object_pending && a->tom.object_enabled == b->tom.object_enabled &&
+        a->tom.period == b->tom.period && a->tom.countdown == b->tom.countdown &&
+        a->video_olp == b->video_olp && a->video_mode == b->video_mode &&
+        a->video_phase == b->video_phase && a->video_fields == b->video_fields &&
+        a->audio_mode == b->audio_mode && a->audio_divider == b->audio_divider &&
+        a->audio_phase == b->audio_phase && a->audio_pairs == b->audio_pairs;
+}
+static int small_devices_same(const jw_machine *a, const jw_machine *b)
+{
+    return a->devices.joystick == b->devices.joystick &&
+        !memcmp(a->devices.palette, b->devices.palette, sizeof(a->devices.palette)) &&
+        !memcmp(a->devices.tx, b->devices.tx, sizeof(a->devices.tx)) &&
+        !memcmp(a->devices.shifter, b->devices.shifter, sizeof(a->devices.shifter)) &&
+        !memcmp(a->devices.unconsumed, b->devices.unconsumed, sizeof(a->devices.unconsumed)) &&
+        a->devices.audio_restart == b->devices.audio_restart;
+}
+static int regions_same(const jw_machine *a, const jw_machine *b)
+{
+    unsigned i;
+    for (i = 0; i < region_count; ++i)
+        if (memcmp(a->ram + regions[i].address, b->ram + regions[i].address, regions[i].length)) return 0;
+    return 1;
+}
+static void restore_regions(jw_machine *m, const jw_machine *snapshot)
+{
+    unsigned i;
+    for (i = 0; i < region_count; ++i)
+        memcpy(m->ram + regions[i].address, snapshot->ram + regions[i].address, regions[i].length);
+}
+
+static int checkpoint(uint32_t word)
+{
+    return (word & 255u) == 0 || (word & 0xfff0) == 0xa000 || (word & 0xfff0) == 0xaff0 ||
+           (word & 0xfff0) == 0xf000 || (word & 0xfff0) == 0xfff0;
+}
+
+typedef struct {
+    uint8_t accepted[65536];
+    unsigned retired, other_fault, unsupported, dirty, full_compares;
+} profile_result;
+
+static void prepare(jw_machine *m, uint32_t profile)
+{
+    static const uint16_t zero[1] = {0};
+    unsigned i;
+    set_up(m, profile, zero, 1, 0x2700);
+    for (i = 0; i < 8; ++i) m->state.d[i] = 2u * (i + 1);
+    for (i = 0; i < 7; ++i) m->state.a[i] = area_base(i);
+    m->state.sp = 0x8000;
+    m->state.pc = 0x1000;
+}
+
+/* Returns 0 or a failure marker is printed and 1 returned. */
+static int run_profile(jw_machine *m, jw_machine *snapshot, jw_machine *before, uint32_t profile,
+                       profile_result *out)
+{
+    uint32_t word;
+    memset(out, 0, sizeof(*out));
+    prepare(m, profile);
+    memcpy(snapshot, m, sizeof(*snapshot));
+    for (word = 0; word < 65536u; ++word) {
+        jw_advance_result result;
+        int full = checkpoint(word), unsupported;
+        memcpy(&m->state, &snapshot->state, sizeof(jw_state));
+        store(m, 0x1000, 2, word);
+        jw_machine_advance(m, 1, &pressed, &result);
+        if (result.status == JW_OK) { unsupported = 0; ++out->retired; }
+        else if (result.status == JW_GUEST_FAULT) {
+            unsupported = m->state.fault == JW_FAULT_UNSUPPORTED_OPCODE;
+            if (unsupported) ++out->unsupported; else ++out->other_fault;
+        } else {
+            fprintf(stderr, "step_status: profile=%lu word=%04x status=%d\n", (unsigned long)profile,
+                    (unsigned)word, (int)result.status);
+            return 1;
+        }
+        out->accepted[word] = unsupported ? 0 : 1;
+        if (unsupported) {
+            jw_state fault_free = m->state;
+            if (m->state.fault_opcode != word || !m->state.fault_opcode_valid || m->state.fault_pc != 0x1000u) {
+                fprintf(stderr, "fault_record: profile=%lu word=%04x\n", (unsigned long)profile, (unsigned)word);
+                return 1;
+            }
+            fault_free.fault = snapshot->state.fault; fault_free.fault_pc = snapshot->state.fault_pc;
+            fault_free.fault_address = snapshot->state.fault_address;
+            fault_free.fault_opcode = snapshot->state.fault_opcode;
+            fault_free.fault_opcode_valid = snapshot->state.fault_opcode_valid;
+            store(snapshot, 0x1000, 2, word);
+            if (!state_same(&fault_free, &snapshot->state) || !small_devices_same(m, snapshot) ||
+                !regions_same(m, snapshot)) {
+                fprintf(stderr, "unsupported_changed: profile=%lu word=%04x\n", (unsigned long)profile,
+                        (unsigned)word);
+                return 1;
+            }
+            if (full) {
+                memcpy(before, snapshot, sizeof(*before));
+                before->state.fault = m->state.fault; before->state.fault_pc = m->state.fault_pc;
+                before->state.fault_address = m->state.fault_address;
+                before->state.fault_opcode = m->state.fault_opcode;
+                before->state.fault_opcode_valid = m->state.fault_opcode_valid;
+                ++out->full_compares;
+                if (!same_machine(m, before)) {
+                    fprintf(stderr, "unsupported_changed: profile=%lu word=%04x (whole machine)\n",
+                            (unsigned long)profile, (unsigned)word);
+                    return 1;
+                }
+            }
+            store(snapshot, 0x1000, 2, 0);
+        }
+        /* Put the machine back for the next word. */
+        memcpy(&m->state, &snapshot->state, sizeof(jw_state));
+        restore_regions(m, snapshot);
+        if (full) {
+            ++out->full_compares;
+            if (!same_machine(m, snapshot)) {
+                ++out->dirty;
+                memcpy(m, snapshot, sizeof(*m));
+            }
+        }
+    }
+    return 0;
+}
+
+/* ---- Statements ------------------------------------------------------- */
+
+static int run_agreement(int drop_evidence, int misclassify, int grow_profile1, const char *statement)
+{
+    jw_machine *m = NULL, *snapshot = malloc(sizeof(*snapshot)), *before = malloc(sizeof(*before));
+    static profile_result results[4];
+    const jw_config config = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD};
+    uint32_t word, profile;
+    unsigned i, accepted2 = 0, accepted1 = 0, unimplemented = 0, privileged_accepted = 0, dead = 0;
+    unsigned refused_words = 0, covered_total = 0;
+    static uint8_t covered[65536], row_hits[MAX_EVIDENCE];
+    static unsigned row_refused[MAX_EVIDENCE];
+    clock_t started = clock();
+    int flipped = 0;
+    if (!snapshot || !before || jw_machine_create(&config, &m) != JW_OK) { fprintf(stderr, "setup_failed\n"); return 1; }
+    define_regions();
+    for (profile = 1; profile <= 3; ++profile)
+        if (run_profile(m, snapshot, before, profile, &results[profile])) return 1;
+    for (word = 0; word < 65536u; ++word)
+        if (results[2].accepted[word] != results[3].accepted[word]) {
+            fprintf(stderr, "profile_mismatch: word=%04x profiles 2 and 3 disagree\n", (unsigned)word);
+            return 1;
+        }
+    if (misclassify) {
+        for (word = 0; word < 65536u; ++word)
+            if (results[2].accepted[word] && jw_classify_opcode((uint16_t)word) == JW_CLASS_LEGAL) {
+                jw_classify_flip((uint16_t)word);
+                flipped = 1;
+                break;
+            }
+        if (!flipped) { fprintf(stderr, "control_setup: no accepted legal word\n"); return 2; }
+    }
+    /* Accepted words must be legal or privileged. */
+    for (profile = 1; profile <= 3; ++profile)
+        for (word = 0; word < 65536u; ++word) {
+            jw_opcode_class c = jw_classify_opcode((uint16_t)word);
+            if (results[profile].accepted[word] && c != JW_CLASS_LEGAL && c != JW_CLASS_PRIVILEGED) {
+                fprintf(stderr, "accepted_not_legal: profile=%lu word=%04x class=%s\n", (unsigned long)profile,
+                        (unsigned)word, jw_class_name(c));
+                return 1;
+            }
+        }
+    build_evidence(drop_evidence, grow_profile1);
+    for (word = 0; word < 65536u; ++word) {
+        for (i = 0; i < evidence_count; ++i)
+            if (evidence_matches(&evidence_rows[i], word)) {
+                covered[word] = 1;
+                if (results[2].accepted[word]) row_hits[i] = 1;
+                else ++row_refused[i];
+            }
+        accepted2 += results[2].accepted[word];
+        accepted1 += results[1].accepted[word];
+        if (results[2].accepted[word] && !covered[word]) {
+            fprintf(stderr, "accepted_uncovered: word=%04x (%s) has no evidence row\n", (unsigned)word,
+                    jw_classify_mnemonic((uint16_t)word));
+            return 1;
+        }
+        {
+            jw_opcode_class c = jw_classify_opcode((uint16_t)word);
+            if ((c == JW_CLASS_LEGAL || c == JW_CLASS_PRIVILEGED) && !results[2].accepted[word]) ++unimplemented;
+            if (c == JW_CLASS_PRIVILEGED && results[2].accepted[word]) ++privileged_accepted;
+            if (covered[word]) ++covered_total;
+        }
+    }
+    for (i = 0; i < evidence_count; ++i) {
+        const evidence *e = &evidence_rows[i];
+        if (!row_hits[i]) {
+            fprintf(stderr, "dead_row: %s (%04x/%04x) matches no accepted word\n", e->name,
+                    (unsigned)e->mask, (unsigned)e->value);
+            ++dead;
+        }
+        refused_words += row_refused[i];
+        if (row_refused[i]) printf("row_refused: %s %04x/%04x words=%u\n", e->name, (unsigned)e->mask, (unsigned)e->value, row_refused[i]);
+        if (e->kind == KIND_BREADTH && row_refused[i]) {
+            fprintf(stderr, "breadth_row_refused: %s matches %u refused words\n", e->name, row_refused[i]);
+            return 1;
+        }
+    }
+    if (dead) return 1;
+    /* Profile 1 accepts exactly the words of the legacy rows. */
+    for (word = 0; word < 65536u; ++word) {
+        int legacy = 0;
+        for (i = 0; i < evidence_count; ++i)
+            if (evidence_rows[i].kind == KIND_LEGACY && evidence_matches(&evidence_rows[i], word)) { legacy = 1; break; }
+        if (legacy != results[1].accepted[word]) {
+            if (legacy)
+                fprintf(stderr, "profile1_set: word=%04x matches a legacy row but profile 1 refuses it\n", (unsigned)word);
+            else
+                fprintf(stderr, "profile1_set: word=%04x accepted by profile 1 without a legacy row\n", (unsigned)word);
+            return 1;
+        }
+        if (results[1].accepted[word] && !results[2].accepted[word]) {
+            fprintf(stderr, "profile1_set: word=%04x accepted by profile 1 but not by profile 2\n", (unsigned)word);
+            return 1;
+        }
+    }
+    (void)covered_total;
+    printf("classes: legal=%u privileged=%u illegal=%u line-A=%u line-F=%u spots=%u\n",
+           class_counts[JW_CLASS_LEGAL], class_counts[JW_CLASS_PRIVILEGED], class_counts[JW_CLASS_ILLEGAL],
+           class_counts[JW_CLASS_LINE_A], class_counts[JW_CLASS_LINE_F], SPOTS);
+    printf("accepted: profile1=%u profile2=%u profile3=%u unimplemented=%u privileged_accepted=%u\n",
+           accepted1, accepted2, accepted2, unimplemented, privileged_accepted);
+    printf("evidence: rows=%u pending_rows=%u row_words_refused=%u dirty_words=%u full_compares=%u\n",
+           evidence_count, pending_rows, refused_words, results[1].dirty + results[2].dirty + results[3].dirty,
+           results[1].full_compares + results[2].full_compares + results[3].full_compares);
+    printf("outcomes: p2 retired=%u other_fault=%u unsupported=%u\n", results[2].retired,
+           results[2].other_fault, results[2].unsupported);
+    printf("elapsed_ms=%ld\n", (long)((clock()-started)*1000/CLOCKS_PER_SEC));
+    (void)statement;
+    jw_machine_destroy(m);
+    free(snapshot);
+    free(before);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
-    if (argc > 2) { fprintf(stderr, "usage\n"); return 2; }
-    if (argc == 2) {
-        if (strcmp(argv[1], "--flip-class")) { fprintf(stderr, "usage\n"); return 2; }
-        jw_classify_flip(spots[0].word);
+    int flip = 0, drop = 0, mis = 0, grow = 0;
+    const char *statement = NULL;
+    if (argc > 3) { fprintf(stderr, "usage\n"); return 2; }
+    if (argc >= 2) {
+        if (!strcmp(argv[1], "--flip-class")) flip = 1;
+        else if (!strcmp(argv[1], "--drop-evidence")) drop = 1;
+        else if (!strcmp(argv[1], "--misclassify")) mis = 1;
+        else if (!strcmp(argv[1], "--grow-profile1")) grow = 1;
+        else if (!strcmp(argv[1], "--statement") && argc == 3) statement = argv[2];
+        else { fprintf(stderr, "usage\n"); return 2; }
     }
-    return class_mode();
+    if (flip) jw_classify_flip(spots[0].word);
+    if (class_mode()) return 1;
+    return run_agreement(drop, mis, grow, statement);
 }
