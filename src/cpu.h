@@ -73,4 +73,20 @@ void jw_arithmetic_flags(jw_state *state, uint32_t a, uint32_t b, uint32_t resul
  * state plus staged writes. Never mutates the machine. */
 int jw_development_step(const jw_machine *machine, jw_state *candidate, uint32_t opcode,
                         uint32_t *fault_address, jw_writes *writes, jw_fault *fault_kind);
+
+/* A guest-visible exception waiting to be delivered: its vector number and the
+ * program counter to stack. */
+typedef struct jw_exception { uint32_t vector, pc; } jw_exception;
+/* The exception-raising forms of a profile with the exceptions flag (TRAP, TRAPV,
+ * CHK). Returns 0 for a word that is not one (or does not raise now), 1 for a
+ * validated candidate with no exception, 2 for an exception pending in *raised
+ * (the candidate carries the instruction's own effects) and -1 for a fault of
+ * *fault_kind at *fault_address. Never mutates the machine. */
+int jw_exception_step(const jw_machine *machine, jw_state *candidate, uint32_t opcode,
+                      uint32_t *fault_address, jw_fault *fault_kind, jw_exception *raised);
+/* Stage the six-byte frame and take the handler from the vector slot. Returns 1
+ * with the candidate redirected, or 0 with *fault_address set; never mutates the
+ * machine. */
+int jw_exception_enter(const jw_machine *machine, jw_state *candidate, jw_writes *writes,
+                       const jw_exception *raised, uint32_t *fault_address);
 #endif

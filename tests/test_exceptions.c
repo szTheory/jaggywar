@@ -2,17 +2,15 @@
  * across profiles, and the identity differential showing that profile 4 runs
  * every exception-free program exactly as profile 2 does.
  *
- * Default mode (no arguments) checks the surface and the lifecycle.
+ * Default mode (no arguments) checks the surface, the lifecycle, the
+ * hand-derived exception rows and the delivery failures.
+ * --expect-wrong, --wrong-vector and --partial-commit are negative controls of
+ * the exception rows; each must exit 1 with its marker.
  * --identity CATCH COLORCARD runs the differential over two guest envelopes.
  * --expect-wrong-identity CATCH COLORCARD corrupts the profile 4 copy and must
  * exit 1 with the marker identity_mismatch (a negative control). */
 #include "jaggywar/jaggywar.h"
-#include "machine_compare.h"
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-
-#define CHECK(x) do { if (!(x)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); return 1; } } while (0)
+#include "cpu_exceptions.h"
 
 static void put32(uint8_t *p, uint32_t n)
 { p[0] = (uint8_t)(n >> 24); p[1] = (uint8_t)(n >> 16); p[2] = (uint8_t)(n >> 8); p[3] = (uint8_t)n; }
@@ -135,7 +133,7 @@ typedef struct {
 
 static int same_output(const jw_advance_result *a, const jw_advance_result *b)
 {
-    size_t row;
+    size_t y;
     if (a->status != b->status || a->stop_reason != b->stop_reason || a->actual_steps != b->actual_steps ||
         a->retired_instructions != b->retired_instructions || a->interrupt_entries != b->interrupt_entries ||
         a->idle_ticks != b->idle_ticks || a->virtual_ticks != b->virtual_ticks) return 0;
@@ -144,8 +142,8 @@ static int same_output(const jw_advance_result *a, const jw_advance_result *b)
         if (a->video.width != b->video.width || a->video.height != b->video.height ||
             a->video.stride_pixels != b->video.stride_pixels || a->video.field_index != b->video.field_index ||
             a->video.interlaced != b->video.interlaced || a->video.format != b->video.format) return 0;
-        for (row = 0; row < a->video.height; ++row)
-            if (memcmp(a->video.pixels + row * a->video.stride_pixels, b->video.pixels + row * b->video.stride_pixels,
+        for (y = 0; y < a->video.height; ++y)
+            if (memcmp(a->video.pixels + y * a->video.stride_pixels, b->video.pixels + y * b->video.stride_pixels,
                        a->video.width * sizeof(uint32_t))) return 0;
     }
     if (a->audio.valid != b->audio.valid) return 0;
@@ -219,13 +217,68 @@ static int run_identity(const char *path, unsigned inject_after)
     return 0;
 }
 
+/* The hand-derived exception rows and the delivery failures, on profile 4. */
+static int exception_rows(jw_machine *m, jw_machine *other)
+{
+    size_t i;
+    for (i = 0; i < sizeof(xrows)/sizeof(xrows[0]); ++i)
+        if (run_xrow(m, other, &xrows[i], 4)) { fprintf(stderr, "row \"%s\"\n", xrows[i].name); return 1; }
+    for (i = 0; i < sizeof(xfails)/sizeof(xfails[0]); ++i)
+        if (run_xfail(m, other, &xfails[i], 4)) { fprintf(stderr, "failure \"%s\"\n", xfails[i].name); return 1; }
+    return 0;
+}
+
+/* Negative controls. Each runs a deliberately wrong expectation through the same
+ * runner and must see it rejected; the process then exits 1 with the marker. */
+static int control(const char *mode, jw_machine *m, jw_machine *other)
+{
+    xrow wrong = xrows[0];
+    if (!strcmp(mode, "--expect-wrong")) {
+        wrong.bytes[5] ^= 1u;                 /* the stacked PC low byte */
+    } else if (!strcmp(mode, "--wrong-vector")) {
+        wrong = xrows[0];
+        wrong.words[0] = 0x4e44;              /* TRAP #4 ... */
+        wrong.slot = 0x94;                    /* ... claimed to use the slot of TRAP #5 */
+    } else if (!strcmp(mode, "--partial-commit")) {
+        /* A delivery that wrote its frame but left A7 unmoved must not compare
+         * equal to the complete result, and a failed delivery that wrote its
+         * frame must not compare equal to the untouched machine. */
+        const xfail *f = &xfails[4];
+        CHECK(!run_xrow(m, other, &xrows[0], 4));
+        m->state.sp = xrows[0].a7;
+        if (same_machine(m, other)) return 0;
+        xrow_setup(m, 4, f->words, f->sr, f->a7, f->slot, f->handler, f->regs, f->ram);
+        CHECK(!failed_atomic(m, other, f->fault));
+        m->ram[0x7ffa] = 0x27;
+        if (same_machine(m, other)) return 0;
+        fprintf(stderr, "not_atomic\n");
+        return 1;
+    } else return 2;
+    if (run_xrow(m, other, &wrong, 4)) {
+        fprintf(stderr, "wrong_expectation\n");
+        return 1;
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
-    if (argc == 1) return surface() || lifecycle();
-    if (argc == 4 && !strcmp(argv[1], "--identity"))
-        return run_identity(argv[2], 0) || run_identity(argv[3], 0);
-    if (argc == 4 && !strcmp(argv[1], "--expect-wrong-identity"))
-        return run_identity(argv[2], 1);
-    fprintf(stderr, "usage: jw-test-exceptions [--identity CATCH COLORCARD | --expect-wrong-identity CATCH COLORCARD]\n");
-    return 2;
+    jw_machine *m = NULL, *other = malloc(sizeof(*other));
+    jw_config config = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_EXCEPTIONS};
+    int status;
+    CHECK(other && jw_machine_create(&config, &m) == JW_OK);
+    if (argc == 1) status = surface() || lifecycle() || exception_rows(m, other);
+    else if (argc == 4 && !strcmp(argv[1], "--identity"))
+        status = run_identity(argv[2], 0) || run_identity(argv[3], 0);
+    else if (argc == 4 && !strcmp(argv[1], "--expect-wrong-identity"))
+        status = run_identity(argv[2], 1);
+    else if (argc == 2 && (status = control(argv[1], m, other)) != 2) {
+        /* a control: 1 when the wrong expectation was rejected */
+    } else {
+        fprintf(stderr, "usage: jw-test-exceptions [--expect-wrong | --wrong-vector | --partial-commit | --identity CATCH COLORCARD | --expect-wrong-identity CATCH COLORCARD]\n");
+        status = 2;
+    }
+    jw_machine_destroy(m);
+    free(other);
+    return status;
 }

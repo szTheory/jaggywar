@@ -852,3 +852,60 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
     if (!mem_extent(s->pc,2)) {*address=s->pc;return -1;}
     return 1;
 }
+
+/* Exception entry (profiles with the exceptions flag). The status register as
+ * it stands, then the program counter, form a six-byte frame below the stack
+ * pointer; the handler comes from vector*4. Supervisor mode is the only mode
+ * here, so the frame always goes to the supervisor stack. A frame that cannot be
+ * written to RAM or a handler that cannot be fetched refuses the whole entry. */
+int jw_exception_enter(const jw_machine *m, jw_state *s, jw_writes *writes,
+                       const jw_exception *raised, uint32_t *fault_address)
+{
+    const uint32_t slot=raised->vector*4u,stacked=s->sr,sp=s->sp;
+    uint32_t frame,handler;
+    if ((sp&1u) || sp<6u || !mem_extent(sp-6u,6u)) {*fault_address=sp;return 0;}
+    frame=sp-6u;
+    handler=mem_read(m,slot,4);
+    if ((handler&1u) || !mem_extent(handler,2u)) {*fault_address=handler;return 0;}
+    writes->count=0;
+    jw_writes_add(writes,frame,2,stacked);
+    jw_writes_add(writes,frame+2u,4,raised->pc);
+    s->sp=frame;s->pc=handler;
+    s->sr=(stacked|UINT32_C(0x2000))&~UINT32_C(0x8000);
+    return 1;
+}
+/* TRAP #n, TRAPV with V set and CHK.W. The stacked program counter is the
+ * address after the instruction including its extension words. CHK sets N from
+ * the sign of the low word of Dn and clears Z, V and C on both paths (the
+ * manual leaves Z, V and C undefined; the pinned corpus fixes them). */
+int jw_exception_step(const jw_machine *m, jw_state *s, uint32_t op,
+                      uint32_t *address, jw_fault *fault_kind, jw_exception *raised)
+{
+    *fault_kind=JW_FAULT_ADDRESS;
+    if ((op&0xfff0)==0x4e40) {
+        raised->vector=32u+(op&15u);raised->pc=s->pc;
+        return 2;
+    }
+    if (op==0x4e76) {
+        if (!(s->sr&2)) return 0;
+        raised->vector=7;raised->pc=s->pc;
+        return 2;
+    }
+    if ((op&0xf1c0)==0x4180) {
+        jw_operand o;
+        uint32_t bound;
+        int32_t low,limit;
+        int resolved=jw_op_resolve(m,s,(op>>3)&7,op&7,2,JW_EA_DATA,&o,address);
+        if (resolved<=0) return resolved<0 ? -1 : 0;
+        if (!operand_source(m,s,&o,2,&bound,address)) return -1;
+        low=signed16(s->d[(op>>9)&7]);limit=signed16(bound);
+        s->sr=(s->sr&~UINT32_C(15))|(low<0 ? 8u : 0u);
+        if (low<0 || low>limit) {
+            raised->vector=6;raised->pc=s->pc;
+            return 2;
+        }
+        if (!mem_extent(s->pc,2)) {*address=s->pc;return -1;}
+        return 1;
+    }
+    return 0;
+}

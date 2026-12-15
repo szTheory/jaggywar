@@ -194,7 +194,8 @@ static int cpu_step(jw_machine *machine, const jw_input *input, int *timer_resta
     jw_state next = machine->state;
     uint32_t pc = next.pc, op = 0, address = pc, width = 0, value = 0;
     jw_fault fault = JW_FAULT_ADDRESS;
-    int valid_opcode = 0, development = 0;
+    int valid_opcode = 0, development = 0, pending = 0;
+    jw_exception raised = {0, 0};
     jw_writes writes;
     unsigned i;
     const jw_profile_desc *profile = jw_profile_lookup(machine->profile_id);
@@ -204,9 +205,24 @@ static int cpu_step(jw_machine *machine, const jw_input *input, int *timer_resta
     if (!mem_extent(pc, 2)) goto fail;
     op = mem_read(machine, pc, 2); valid_opcode = 1;
     next.pc = pc+2;
-    if (profile->development) {
-        development=jw_development_step(machine,&next,op,&address,&writes,&fault);
-        if (development<0) goto fail;
+    if (profile->exceptions) {
+        int done = jw_exception_step(machine, &next, op, &address, &fault, &raised);
+        if (done < 0) goto fail;
+        if (done == 2) pending = 1;
+        development = done > 0;
+    }
+    if (!development && profile->development) {
+        development = jw_development_step(machine, &next, op, &address, &writes, &fault);
+        if (development < 0) {
+            /* A zero divisor is an exception where the profile has them. */
+            if (!profile->exceptions || fault != JW_FAULT_DIVIDE_BY_ZERO) goto fail;
+            raised.vector = 5; raised.pc = next.pc;
+            pending = 1; development = 1;
+        }
+    }
+    if (pending && !jw_exception_enter(machine, &next, &writes, &raised, &address)) {
+        fault = JW_FAULT_EXCEPTION_DELIVERY;
+        goto fail;
     }
     if (development) {
         /* Candidate already validated; share the single commit path below. */
