@@ -516,7 +516,7 @@ static int names_unique(void)
 }
 /* Every slice of a pass compared exactly its pinned total. Skipped when a family list
  * narrowed the run. */
-static int check_totals(const family_counts counts[SLICES][MAX_FAMILIES], const plan *p, unsigned pass, int only)
+static int check_totals(family_counts counts[SLICES][MAX_FAMILIES], const plan *p, unsigned pass, int only)
 {
     unsigned s, i;
     for (s = 0; !only && s < SLICES; ++s) {
