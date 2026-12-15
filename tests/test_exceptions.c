@@ -7,7 +7,8 @@
  * --expect-wrong, --wrong-vector and --partial-commit are negative controls of
  * the exception rows (also --wrong-chk-flags and --wrong-refusal); each must exit 1 with its marker.
  * --wrong-stack, --wrong-privilege and --misclassify-privileged are controls of the user-mode rows
- * and of the privileged-word predicate.
+ * and of the privileged-word predicate; --wrong-pc is a control of the line-A row and
+ * --wrong-interrupt-stack of the interrupt rows.
  * --identity CATCH COLORCARD runs the differential over two guest envelopes.
  * --expect-wrong-identity CATCH COLORCARD corrupts the profile 4 copy and must
  * exit 1 with the marker identity_mismatch (a negative control). */
@@ -365,6 +366,112 @@ static int move_from_sr_matrix(jw_machine *m)
     return 0;
 }
 
+/* Interrupts. A timer interrupt is vector 64 (slot $100): on this profile it
+ * enters supervisor mode through the same entry as an exception, so one taken in
+ * user mode pushes its frame on the supervisor stack, and a failed entry is the
+ * delivery fault with nothing else changed. The mask is then raised to 2. Each
+ * value is written out from the manual's rules (frame: status register word at
+ * the lower address, then the program counter; the interrupted PC is $1000). */
+typedef struct {
+    const char *name;
+    uint32_t sr, a7, inactive, handler;
+    int stopped;
+    uint32_t frame;
+    uint8_t bytes[6];
+    uint32_t sr_after, a7_after, inactive_after;
+} irow;
+typedef struct {
+    const char *name;
+    uint32_t sr, a7, inactive, handler;
+    jw_fault fault;
+    uint32_t address;
+} ifail;
+
+static const irow irows[] = {
+    /* User mode (SR $0000, user pointer $7000, supervisor pointer $9000): the frame
+     * goes below $9000 at $8FFA holding SR $0000 and PC $1000; S is set and the
+     * mask raised to 2, so SR is $2200; the pointers trade places. */
+    {"interrupt in user mode", 0x0000, 0x7000, 0x9000, 0x3000, 0,
+     0x8ffa, {0x00, 0x00, 0x00, 0x00, 0x10, 0x00}, 0x2200, 0x8ffa, 0x7000},
+    /* Supervisor mode (SR $2000, pointer $8000): the frame is at $7FFA with SR
+     * $2000; the user pointer $7000 is left alone. */
+    {"interrupt in supervisor mode", 0x2000, 0x8000, 0x7000, 0x3000, 0,
+     0x7ffa, {0x20, 0x00, 0x00, 0x00, 0x10, 0x00}, 0x2200, 0x7ffa, 0x7000},
+    /* A stopped user-mode machine wakes with the same result. */
+    {"interrupt wakes a stopped user mode", 0x0000, 0x7000, 0x9000, 0x3000, 1,
+     0x8ffa, {0x00, 0x00, 0x00, 0x00, 0x10, 0x00}, 0x2200, 0x8ffa, 0x7000},
+    /* Condition codes ride along: SR $2015 stacks as 20 15 and stays $2215. */
+    {"interrupt keeps the condition codes", 0x2015, 0x8000, 0x7000, 0x3000, 0,
+     0x7ffa, {0x20, 0x15, 0x00, 0x00, 0x10, 0x00}, 0x2215, 0x7ffa, 0x7000},
+    /* Mask 1 still admits the interrupt; the stacked SR keeps it and the new mask
+     * is 2: $0100 in user mode becomes $2200. */
+    {"interrupt at mask 1 in user mode", 0x0100, 0x7000, 0x9000, 0x3000, 0,
+     0x8ffa, {0x01, 0x00, 0x00, 0x00, 0x10, 0x00}, 0x2200, 0x8ffa, 0x7000},
+};
+static const ifail ifails[] = {
+    {"user mode, odd supervisor pointer", 0x0000, 0x7000, 0x9001, 0x3000, JW_FAULT_EXCEPTION_DELIVERY, 0x9001},
+    {"user mode, odd handler", 0x0000, 0x7000, 0x9000, 0x3001, JW_FAULT_EXCEPTION_DELIVERY, 0x3001},
+    {"supervisor mode, pointer below 6", 0x2000, 4, 0x7000, 0x3000, JW_FAULT_EXCEPTION_DELIVERY, 4},
+    {"supervisor mode, odd pointer", 0x2000, 0x8001, 0x7000, 0x3000, JW_FAULT_EXCEPTION_DELIVERY, 0x8001},
+};
+
+static void interrupt_setup(jw_machine *m, uint32_t profile, uint32_t sr, uint32_t a7, uint32_t inactive,
+                            uint32_t handler, int stopped)
+{
+    static const uint16_t nop[1] = {0x4e71};
+    set_up(m, profile, nop, 1, sr);
+    m->state.sp = a7; m->state.inactive_sp = inactive;
+    store(m, 0x100, 4, handler);
+    m->state.tom.enabled = m->state.tom.pending = 1;
+    m->state.tom.priority_restored = 1;
+    m->state.stopped = (uint32_t)stopped;
+}
+
+static int run_irow(jw_machine *m, jw_machine *expected, const irow *r, uint32_t profile)
+{
+    jw_advance_result result;
+    interrupt_setup(m, profile, r->sr, r->a7, r->inactive, r->handler, r->stopped);
+    memcpy(expected, m, sizeof(*expected));
+    memcpy(expected->ram + r->frame, r->bytes, 6);
+    expected->state.sr = r->sr_after; expected->state.pc = r->handler;
+    expected->state.sp = r->a7_after; expected->state.inactive_sp = r->inactive_after;
+    expected->state.stopped = 0; expected->state.tom.priority_restored = 0;
+    memcpy(expected->state.pads, pressed.pads, sizeof(expected->state.pads));
+    ++expected->state.interrupt_entries; ++expected->state.total_steps; ++expected->state.virtual_ticks;
+    CHECK(jw_machine_advance(m, 1, &pressed, &result) == JW_OK);
+    CHECK(result.interrupt_entries == 1 && result.retired_instructions == 0);
+    CHECK(same_machine(m, expected));
+    return 0;
+}
+
+static int interrupt_rows(jw_machine *m, jw_machine *other)
+{
+    size_t i;
+    uint32_t profile;
+    for (i = 0; i < sizeof(irows)/sizeof(irows[0]); ++i)
+        if (run_irow(m, other, &irows[i], 4)) { fprintf(stderr, "interrupt row \"%s\"\n", irows[i].name); return 1; }
+    for (i = 0; i < sizeof(ifails)/sizeof(ifails[0]); ++i) {
+        const ifail *f = &ifails[i];
+        interrupt_setup(m, 4, f->sr, f->a7, f->inactive, f->handler, 0);
+        if (failed_atomic(m, other, f->fault) || m->state.fault_address != f->address ||
+            m->state.fault_opcode_valid != 0 || m->state.interrupt_entries != 0) {
+            fprintf(stderr, "interrupt failure \"%s\"\n", f->name);
+            return 1;
+        }
+    }
+    /* Profiles 1 to 3 keep the existing entry: a supervisor interrupt is the same
+     * frame, and a stack pointer below 6 is the address fault. */
+    for (profile = 1; profile <= 3; ++profile) {
+        if (run_irow(m, other, &irows[1], profile)) { fprintf(stderr, "interrupt profile %lu\n", (unsigned long)profile); return 1; }
+        interrupt_setup(m, profile, 0x2000, 4, 0x7000, 0x3000, 0);
+        if (failed_atomic(m, other, JW_FAULT_ADDRESS) || m->state.fault_address != 4) {
+            fprintf(stderr, "interrupt failure profile %lu\n", (unsigned long)profile);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* A row of the profile 4 form tables carries FORM_VECTOR exactly when the first
  * word of some hand row of this file matches it. */
 static int vector_flags(void)
@@ -416,6 +523,15 @@ static int control(const char *mode, jw_machine *m, jw_machine *other)
         /* MOVE from SR is not privileged: claiming a violation must fail. */
         wrong = *find_xrow("move d0 to sr in user mode");
         wrong.name = "move from sr in user mode"; wrong.words[0] = 0x40c0;
+    } else if (!strcmp(mode, "--wrong-interrupt-stack")) {
+        /* An interrupt taken in user mode pushes on the supervisor stack. */
+        irow bad = irows[0];
+        bad.frame = 0x6ffa; bad.a7_after = 0x6ffa;
+        if (run_irow(m, other, &bad, 4)) {
+            fprintf(stderr, "wrong_expectation\n");
+            return 1;
+        }
+        return 0;
     } else if (!strcmp(mode, "--wrong-pc")) {
         /* A line-A exception stacks the address of the word, not the next one. */
         wrong = *find_xrow("line-a");
@@ -459,7 +575,7 @@ int main(int argc, char **argv)
     int status;
     CHECK(other && jw_machine_create(&config, &m) == JW_OK);
     if (argc == 1) status = surface() || lifecycle() || exception_rows(m, other) || tracer() || predicate_agreement() ||
-                 privilege_matrix(m, other) || move_from_sr_matrix(m) || vector_flags();
+                 privilege_matrix(m, other) || move_from_sr_matrix(m) || interrupt_rows(m, other) || vector_flags();
     else if (argc == 4 && !strcmp(argv[1], "--identity"))
         status = run_identity(argv[2], 0) || run_identity(argv[3], 0);
     else if (argc == 4 && !strcmp(argv[1], "--expect-wrong-identity"))
@@ -467,7 +583,7 @@ int main(int argc, char **argv)
     else if (argc == 2 && (status = control(argv[1], m, other)) != 2) {
         /* a control: 1 when the wrong expectation was rejected */
     } else {
-        fprintf(stderr, "usage: jw-test-exceptions [--expect-wrong | --wrong-vector | --partial-commit | --wrong-chk-flags | --wrong-refusal | --wrong-stack | --wrong-privilege | --wrong-pc | --misclassify-privileged | --identity CATCH COLORCARD | --expect-wrong-identity CATCH COLORCARD]\n");
+        fprintf(stderr, "usage: jw-test-exceptions [--expect-wrong | --wrong-vector | --partial-commit | --wrong-chk-flags | --wrong-refusal | --wrong-stack | --wrong-privilege | --wrong-pc | --wrong-interrupt-stack | --misclassify-privileged | --identity CATCH COLORCARD | --expect-wrong-identity CATCH COLORCARD]\n");
         status = 2;
     }
     jw_machine_destroy(m);

@@ -342,9 +342,35 @@ fail:
     machine->state.fault_opcode_valid = (uint32_t)valid_opcode;
     return 0;
 }
+/* On a profile with exceptions the interrupt is vector 64: it enters supervisor
+ * mode through the one entry function (so a user-mode interrupt pushes its frame
+ * on the supervisor stack and banks the stack pointers), then raises the mask. A
+ * failed entry changes nothing but the fault record. */
+static int interrupt_enter(jw_machine *machine)
+{
+    jw_state next = machine->state;
+    jw_writes writes;
+    jw_exception raised;
+    uint32_t address = next.sp, i;
+    raised.vector = 64; raised.pc = next.pc;
+    writes.count = 0;
+    if (!jw_exception_enter(machine, &next, &writes, &raised, &address)) {
+        machine->state.fault = JW_FAULT_EXCEPTION_DELIVERY;
+        machine->state.fault_pc = machine->state.pc;
+        machine->state.fault_address = address;
+        machine->state.fault_opcode = machine->state.fault_opcode_valid = 0;
+        return 0;
+    }
+    next.sr = (next.sr & ~UINT32_C(0x0700)) | 0x0200;
+    next.stopped = 0; next.tom.priority_restored = 0;
+    for (i = 0; i < writes.count; ++i) mem_write(machine, writes.entry[i].address, writes.entry[i].width, writes.entry[i].value);
+    machine->state = next;
+    return 1;
+}
 static int interrupt_step(jw_machine *machine)
 {
     jw_state *s = &machine->state;
+    if (jw_profile_lookup(machine->profile_id)->exceptions) return interrupt_enter(machine);
     uint32_t target = mem_read(machine, 0x100, 4), frame = s->sp-6, address = s->sp;
     if (s->sp < 6 || !mem_extent(frame, 6)) goto fail;
     address = target;
