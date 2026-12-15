@@ -1,10 +1,12 @@
-/* Operand engine core of the development profile: the small helpers the
- * register and stack shaped instruction forms share. Everything is static
- * inline and includes only cpu.h. A helper that can fail returns 0 and stores
- * the first failing address; the caller then returns -1 and the candidate
- * state is discarded, so nothing is committed. All guest memory accesses of
- * these helpers require RAM (mem_extent): the new forms never touch a device.
- * Forms formerly in cpu.c keep their own code and are not rewritten here. */
+/* Operand engine of the development profile: the small helpers the register,
+ * stack and effective-address shaped instruction forms share. Everything is
+ * static inline and includes only cpu.h. A helper that can fail returns 0 and
+ * stores the first failing address; the caller then returns -1 and the candidate
+ * state is discarded, so nothing is committed. All guest memory accesses of the
+ * read, write and read-modify-write helpers require RAM (mem_extent): the new
+ * forms never touch device registers except through the caller's explicit
+ * jw_bus_read of a source operand. The effective-address resolver at the end
+ * handles the twelve encodings of the manual (PRM section 2). */
 #ifndef JW_CPU_OPERAND_H
 #define JW_CPU_OPERAND_H
 #include "cpu.h"
@@ -98,5 +100,123 @@ static inline uint32_t jw_op_decimal(jw_state *s, uint32_t a, uint32_t b, int su
     s->sr = (s->sr & ~UINT32_C(31)) | (carry ? 17u : 0u) | (result & 0x80 ? 8u : 0u) |
             (overflow ? 2u : 0u) | ((s->sr & 4) && !result ? 4u : 0u);
     return result;
+}
+/* The index value of a brief extension word: Xn is a data or address register
+ * (bit 15), taken as a sign-extended word unless bit 11 selects the long;
+ * bits 10-8 are ignored on the MC68000. The result is the signed 8-bit
+ * displacement plus the index. */
+static inline uint32_t jw_op_brief(jw_state *s, uint32_t extension)
+{
+    const uint32_t n = (extension >> 12) & 7;
+    uint32_t x = extension & 0x8000 ? *jw_op_an(s, n) : s->d[n];
+    if (!(extension & 0x800)) x = jw_op_sign16(x);
+    return x + jw_op_sign8(extension);
+}
+
+/* The twelve effective-address encodings as bit positions of an allowed mask. */
+enum { JW_EA_DN, JW_EA_AN, JW_EA_IND, JW_EA_POST, JW_EA_PRE, JW_EA_DISP, JW_EA_INDEX,
+       JW_EA_ABSW, JW_EA_ABSL, JW_EA_PCDISP, JW_EA_PCINDEX, JW_EA_IMM };
+#define JW_EA_MASK(index) (UINT32_C(1) << (index))
+/* The manual's groups: data (no An), memory alterable, data alterable. */
+#define JW_EA_DATA (JW_EA_MASK(JW_EA_DN) | JW_EA_MASK(JW_EA_IND) | JW_EA_MASK(JW_EA_POST) | \
+                    JW_EA_MASK(JW_EA_PRE) | JW_EA_MASK(JW_EA_DISP) | JW_EA_MASK(JW_EA_INDEX) | \
+                    JW_EA_MASK(JW_EA_ABSW) | JW_EA_MASK(JW_EA_ABSL) | JW_EA_MASK(JW_EA_PCDISP) | \
+                    JW_EA_MASK(JW_EA_PCINDEX) | JW_EA_MASK(JW_EA_IMM))
+#define JW_EA_MEMORY_ALTERABLE (JW_EA_MASK(JW_EA_IND) | JW_EA_MASK(JW_EA_POST) | JW_EA_MASK(JW_EA_PRE) | \
+                                JW_EA_MASK(JW_EA_DISP) | JW_EA_MASK(JW_EA_INDEX) | JW_EA_MASK(JW_EA_ABSW) | \
+                                JW_EA_MASK(JW_EA_ABSL))
+#define JW_EA_DATA_ALTERABLE (JW_EA_MEMORY_ALTERABLE | JW_EA_MASK(JW_EA_DN))
+
+typedef enum { JW_OPERAND_DN, JW_OPERAND_AN, JW_OPERAND_MEMORY, JW_OPERAND_IMMEDIATE } jw_operand_kind;
+typedef struct {
+    jw_operand_kind kind;
+    uint32_t reg;       /* register number of a register operand */
+    uint32_t address;   /* memory address of a memory operand */
+    uint32_t value;     /* an immediate, already limited to the operand size */
+} jw_operand;
+
+/* Fetch one extension word at the candidate PC; `base` is its own address. */
+static inline int jw_op_extension(const jw_machine *m, jw_state *s, uint32_t *word, uint32_t *base,
+                                  uint32_t *fault)
+{
+    if (!mem_extent(s->pc, 2)) { *fault = s->pc; return 0; }
+    *base = s->pc;
+    *word = mem_read(m, s->pc, 2);
+    s->pc += 2;
+    return 1;
+}
+
+/* Whether the manual allows the encoding named by a mode and register field. */
+static inline int jw_op_allows(uint32_t mode, uint32_t reg, uint32_t allowed)
+{
+    const uint32_t index = mode < 7 ? mode : 7 + reg;
+    return index <= JW_EA_IMM && (allowed >> index & 1);
+}
+
+/* Resolve one operand of `size` bytes. The mode field and, for mode 7, the
+ * register field select the encoding; `allowed` is a mask of JW_EA_MASK bits.
+ * Returns 1 and fills `out`, 0 when the manual does not allow the encoding for
+ * the instruction (nothing consumed), or -1 after storing the first failing
+ * address in `fault`. Extension words are consumed from the candidate PC in
+ * manual order, so the source is resolved before the destination. An (An)+ or
+ * -(An) update is applied to the candidate register (a byte step on A7 is 2);
+ * a PC-relative base is the address of its own extension word; an immediate
+ * takes one word for a byte or word (the low byte for a byte) and two for a
+ * long. The machine is never mutated. */
+static inline int jw_op_resolve(const jw_machine *m, jw_state *s, uint32_t mode, uint32_t reg,
+                                uint32_t size, uint32_t allowed, jw_operand *out, uint32_t *fault)
+{
+    const uint32_t index = mode < 7 ? mode : 7 + reg;
+    uint32_t extension, base;
+    if (!jw_op_allows(mode, reg, allowed)) return 0;
+    out->kind = JW_OPERAND_MEMORY;
+    out->reg = reg;
+    out->value = 0;
+    switch (index) {
+    case JW_EA_DN: out->kind = JW_OPERAND_DN; return 1;
+    case JW_EA_AN: out->kind = JW_OPERAND_AN; return 1;
+    case JW_EA_IND: out->address = *jw_op_an(s, reg); return 1;
+    case JW_EA_POST:
+        out->address = *jw_op_an(s, reg);
+        *jw_op_an(s, reg) += jw_op_step(size, reg);
+        return 1;
+    case JW_EA_PRE: out->address = jw_op_predecrement(s, reg, size); return 1;
+    case JW_EA_DISP:
+        if (!jw_op_extension(m, s, &extension, &base, fault)) return -1;
+        out->address = *jw_op_an(s, reg) + jw_op_sign16(extension);
+        return 1;
+    case JW_EA_INDEX:
+        if (!jw_op_extension(m, s, &extension, &base, fault)) return -1;
+        out->address = *jw_op_an(s, reg) + jw_op_brief(s, extension);
+        return 1;
+    case JW_EA_ABSW:
+        if (!jw_op_extension(m, s, &extension, &base, fault)) return -1;
+        out->address = jw_op_sign16(extension);
+        return 1;
+    case JW_EA_ABSL:
+        if (!mem_extent(s->pc, 4)) { *fault = s->pc; return -1; }
+        out->address = mem_read(m, s->pc, 4);
+        s->pc += 4;
+        return 1;
+    case JW_EA_PCDISP:
+        if (!jw_op_extension(m, s, &extension, &base, fault)) return -1;
+        out->address = base + jw_op_sign16(extension);
+        return 1;
+    case JW_EA_PCINDEX:
+        if (!jw_op_extension(m, s, &extension, &base, fault)) return -1;
+        out->address = base + jw_op_brief(s, extension);
+        return 1;
+    default:
+        out->kind = JW_OPERAND_IMMEDIATE;
+        if (size == 4) {
+            if (!mem_extent(s->pc, 4)) { *fault = s->pc; return -1; }
+            out->value = mem_read(m, s->pc, 4);
+            s->pc += 4;
+        } else {
+            if (!jw_op_extension(m, s, &extension, &base, fault)) return -1;
+            out->value = extension & jw_op_mask(size);
+        }
+        return 1;
+    }
 }
 #endif

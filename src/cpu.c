@@ -146,15 +146,6 @@ static int move_step(const jw_machine *m, jw_state *s, uint32_t op,
     jw_move_flags(s,v,(mask>>1)+1);
     return 1;
 }
-/* The index value of a brief extension word; bits 10-8 are ignored. */
-static uint32_t brief_offset(jw_state *s, uint32_t extension)
-{
-    uint32_t n=(extension>>12)&7,x=extension&0x8000 ? *address_register(s,n) : s->d[n];
-    uint32_t displacement=extension&255;
-    if (!(extension&0x800)) x=sign_extend_word(x);
-    if (displacement&128) displacement|=UINT32_C(0xffffff00);
-    return x+displacement;
-}
 /* MOVEM.L registers to -(An). The mask runs from A7 (bit 0) to D0 (bit 15) and
  * the base keeps its initial value until the last store is staged. Every
  * transfer requires RAM. */
@@ -199,7 +190,6 @@ static const struct { uint16_t opcode; uint8_t modes; } register_forms[] = {
     {0x91c0,1<<EA_DN|1<<EA_AN},                                    /* SUBA.L */
     {0xb080,1<<EA_AN|1<<EA_DISP},                                  /* CMP.L */
     {0xb1c0,1<<EA_AN},                                             /* CMPA.L */
-    {0xc080,1<<EA_DN|1<<EA_DISP},                                  /* AND.L */
     {0xc0c0,1<<EA_DN|1<<EA_DISP},                                  /* MULU.W */
     {0x80c0,1<<EA_DN},                                             /* DIVU.W */
 };
@@ -252,7 +242,6 @@ static int register_step(const jw_machine *m, jw_state *s, uint32_t op,
     case 0x9080: s->d[n]=subtract_extend(s,s->d[n],v,mask);break;
     case 0x91c0: *address_register(s,n)-=v;break;
     case 0xb080: jw_arithmetic_flags(s,s->d[n],v,s->d[n]-v,mask,1);break;
-    case 0xc080: s->d[n]&=v;jw_move_flags(s,s->d[n],UINT32_C(0x80000000));break;
     case 0xc0c0:
         s->d[n]=(s->d[n]&UINT32_C(0xffff))*v;
         jw_move_flags(s,s->d[n],UINT32_C(0x80000000));break;
@@ -421,6 +410,115 @@ static int breadth_step(const jw_machine *m, jw_state *s, uint32_t op, uint32_t 
         return extended_step(m,s,op,address,writes);
     return stack_step(m,s,op,address,writes);
 }
+/* OR, AND, EOR and NOT in byte, word and long over their effective-address
+ * groups (PRM 4-150, 4-15, 4-100, 4-148), the immediate forms ORI, ANDI and EORI
+ * to a data-alterable destination, and DIVS.W over the data modes. The modes
+ * the manual does not allow, including the register-direct memory encodings
+ * that are ABCD, SBCD, PACK, UNPK, CMPM and EXG, are left unmatched or refused
+ * by the resolver, so they stay unsupported. */
+static int logic_match(uint32_t op)
+{
+    const uint32_t group=op>>12,opmode=(op>>6)&7,size_bits=(op>>6)&3;
+    if (group==8) return opmode!=3;
+    if (group==12) return opmode!=3 && opmode!=7;
+    if (group==11) return opmode>=4 && opmode<=6;
+    if (group==0) return ((op&0xff00)==0x0000 || (op&0xff00)==0x0200 || (op&0xff00)==0x0a00) && size_bits!=3;
+    return (op&0xff00)==0x4600 && size_bits!=3;
+}
+/* A data or address register or an immediate comes from the operand itself; a
+ * memory source goes through the bus so it may be a device register. */
+static int operand_source(const jw_machine *m, jw_state *s, const jw_operand *o, uint32_t size,
+                          uint32_t *value, uint32_t *address)
+{
+    const uint32_t mask=jw_op_mask(size);
+    if (o->kind==JW_OPERAND_DN) *value=s->d[o->reg]&mask;
+    else if (o->kind==JW_OPERAND_AN) *value=*jw_op_an(s,o->reg)&mask;
+    else if (o->kind==JW_OPERAND_IMMEDIATE) *value=o->value;
+    else {
+        *address=o->address;
+        if (!jw_bus_read(m,s,o->address,size,value)) return 0;
+    }
+    return 1;
+}
+/* DIVS.W: a 32-bit dividend by a 16-bit divisor into a 16-bit quotient and
+ * remainder. All arithmetic is on 64-bit signed values, so 0x80000000 divided by
+ * -1 is an ordinary overflow case and never reaches a host trap. A zero divisor
+ * faults at the instruction address before anything is committed. On overflow
+ * the destination is unchanged, V and N are set and Z and C are cleared; the
+ * manual leaves N and Z undefined there and this follows the corpus. */
+static int divide_signed(jw_state *s, uint32_t n, uint32_t divisor_bits, uint32_t pc,
+                         uint32_t *address, jw_fault *fault_kind)
+{
+    int64_t dividend=(int64_t)s->d[n],divisor=(int64_t)(divisor_bits&65535u),quotient,remainder;
+    if (!divisor) {
+        *address=pc;*fault_kind=JW_FAULT_DIVIDE_BY_ZERO;
+        return -1;
+    }
+    if (dividend>=INT64_C(0x80000000)) dividend-=INT64_C(0x100000000);
+    if (divisor>=INT64_C(0x8000)) divisor-=INT64_C(0x10000);
+    quotient=dividend/divisor;remainder=dividend%divisor;
+    if (quotient>32767 || quotient<-32768) {
+        s->sr=(s->sr&~UINT32_C(15))|8u|2u;
+        return 1;
+    }
+    s->d[n]=(((uint32_t)remainder&65535u)<<16)|((uint32_t)quotient&65535u);
+    jw_move_flags(s,(uint32_t)quotient&65535u,0x8000);
+    return 1;
+}
+static int logic_step(const jw_machine *m, jw_state *s, uint32_t op, uint32_t pc,
+                      uint32_t *address, jw_writes *writes, jw_fault *fault_kind)
+{
+    const uint32_t group=op>>12,n=(op>>9)&7,r=op&7,mode=(op>>3)&7,opmode=(op>>6)&7;
+    const int immediate=group==0,unary=group==4,divide=group==8 && opmode==7;
+    const int to_register=(group==8 || group==12) && opmode<3;
+    const uint32_t size=divide ? 2u : 1u<<(immediate || unary ? (op>>6)&3 : opmode&3);
+    const uint32_t mask=jw_op_mask(size),sign=(mask>>1)+1;
+    const uint32_t allowed=to_register || divide ? JW_EA_DATA :
+        (group==8 || group==12) ? JW_EA_MEMORY_ALTERABLE : JW_EA_DATA_ALTERABLE;
+    const uint32_t operation=immediate ? (op>>8)&15 : group;   /* 0 OR, 2 AND, 10 EOR; 8 OR, 12 AND, 11 EOR */
+    jw_operand first,second;
+    uint32_t a,b,result;
+    int resolved;
+    if (!jw_op_allows(mode,r,allowed)) return 0;
+    if (divide) {
+        if (jw_op_resolve(m,s,mode,r,size,allowed,&first,address)<=0) return -1;
+        if (!operand_source(m,s,&first,size,&a,address)) return -1;
+        return divide_signed(s,n,a,pc,address,fault_kind);
+    }
+    if (immediate) {
+        /* The immediate precedes the destination's extension words. */
+        if (jw_op_resolve(m,s,7,4,size,JW_EA_MASK(JW_EA_IMM),&first,address)<=0) return -1;
+        a=first.value;
+        resolved=jw_op_resolve(m,s,mode,r,size,allowed,&second,address);
+    } else if (unary) {
+        resolved=jw_op_resolve(m,s,mode,r,size,allowed,&second,address);
+        a=0;
+    } else if (to_register) {
+        resolved=jw_op_resolve(m,s,mode,r,size,allowed,&first,address);
+        if (resolved<=0) return resolved<0 ? -1 : 0;
+        if (!operand_source(m,s,&first,size,&a,address)) return -1;
+        second.kind=JW_OPERAND_DN;second.reg=n;
+        resolved=1;
+    } else {
+        a=s->d[n]&mask;
+        resolved=jw_op_resolve(m,s,mode,r,size,allowed,&second,address);
+    }
+    if (resolved<=0) return resolved<0 ? -1 : 0;
+    if (second.kind==JW_OPERAND_DN) b=s->d[second.reg]&mask;
+    else {
+        /* Read-modify-write destinations are RAM only. */
+        *address=second.address;
+        if (!jw_op_read(m,second.address,size,&b,address)) return -1;
+    }
+    if (unary) result=~b&mask;
+    else if (operation==0 || operation==8) result=(a|b)&mask;
+    else if (operation==2 || operation==12) result=(a&b)&mask;
+    else result=(a^b)&mask;
+    if (second.kind==JW_OPERAND_DN) s->d[second.reg]=(s->d[second.reg]&~mask)|result;
+    else if (!jw_op_write(writes,second.address,size,result,address)) return -1;
+    jw_move_flags(s,result,sign);
+    return 1;
+}
 int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
                         uint32_t *address, jw_writes *writes, jw_fault *fault_kind)
 {
@@ -432,6 +530,9 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
     } else if (breadth_match(op)) {
         int done=breadth_step(m,s,op,address,writes);
         if (done<=0) return done;
+    } else if (logic_match(op)) {
+        int done=logic_step(m,s,op,pc,address,writes,fault_kind);
+        if (done<=0) return done;
     } else if ((op&0xf1ff)==0x41f9 || (op&0xf1f8)==0x41e8 || (op&0xf1f8)==0x41f0) {
         /* LEA abs.L, d16(An) and d8(An,Xn). */
         uint32_t v;
@@ -442,7 +543,7 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
         } else {
             if (!mem_extent(*address,2)) return -1;
             v=mem_read(m,*address,2);
-            v=*address_register(s,r)+(mode==5 ? sign_extend_word(v) : brief_offset(s,v));
+            v=*address_register(s,r)+(mode==5 ? sign_extend_word(v) : jw_op_brief(s,v));
             s->pc+=2;
         }
         *address_register(s,n)=v;
@@ -493,15 +594,6 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
     } else if ((op&0xfff8)==0x4400 || (op&0xfff8)==0x4480) {
         uint32_t mask=(op&0x80) ? UINT32_MAX : 255u;
         s->d[r]=(s->d[r]&~mask)|subtract_extend(s,0,s->d[r],mask);
-    } else if ((op&0xfff8)==0x0280) {
-        uint32_t v;
-        *address=pc+2;if (!mem_extent(*address,4)) return -1;
-        v=s->d[r]&mem_read(m,*address,4);s->d[r]=v;s->pc+=4;
-        jw_move_flags(s,v,UINT32_C(0x80000000));
-    } else if ((op&0xfff8)==0x4600) {
-        uint32_t v=~s->d[r]&255;
-        s->d[r]=(s->d[r]&~UINT32_C(255))|v;
-        jw_move_flags(s,v,0x80);
     } else if ((op&0xfff8)==0x4a00) {
         jw_move_flags(s,s->d[r]&255,0x80);
     } else if ((op&0xfff8)==0x4a40) {
@@ -517,12 +609,6 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
     } else if (group==8 || group==9 || group==11 || group==12 || group==13) {
         int done=register_step(m,s,op,address,fault_kind);
         if (done<=0) return done;
-    } else if ((op&0xfff8)==0x0240) {
-        uint32_t v;
-        *address=pc+2;if (!mem_extent(*address,2)) return -1;
-        v=(s->d[r]&mem_read(m,*address,2))&65535;
-        s->d[r]=(s->d[r]&UINT32_C(0xffff0000))|v;
-        jw_move_flags(s,v,0x8000);s->pc+=2;
     } else if ((op&0xfff8)==0x51c8) {
         uint32_t displacement,v=(s->d[r]-1)&65535;
         *address=pc+2;if (!mem_extent(*address,2)) return -1;
