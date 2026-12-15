@@ -210,6 +210,31 @@ static const xrow xrows[] = {
      0x8ffa, {0x00, 0x04, 0x00, 0x00, 0x10, 0x00}, 0x2004, 0x2000, 0x8ffa, {{0}}, 0x9000, 0x7000, 0},
     {"reset in user mode", {0x4e70}, 0x0004, 0x7000, 0x20, 0x2000, {{0}}, {{0}},
      0x8ffa, {0x00, 0x04, 0x00, 0x00, 0x10, 0x00}, 0x2004, 0x2000, 0x8ffa, {{0}}, 0x9000, 0x7000, 0},
+    /* MOVE D0,SR ($46C0) with D0.W $0004 from SR $2700: SR $0004 clears S, so the
+     * stacks trade places: A7 $8000 and the user pointer $7000 swap. */
+    {"move d0 to sr drops to user mode", {0x46c0}, 0x2700, 0x8000, 0, 0, {{D0, 4}}, {{0}},
+     0, {0}, 0x0004, 0x1002, 0x7000, {{D0, 4}}, 0x7000, 0x8000, 0},
+    /* MOVE #$2000,SR ($46FC $2000): S stays set, the pointers stay. PC $1004. */
+    {"move #imm to sr keeps s", {0x46fc, 0x2000}, 0x2700, 0x8000, 0, 0, {{0}}, {{0}},
+     0, {0}, 0x2000, 0x1004, 0x8000, {{0}}, 0x7000, 0x7000, 0},
+    /* MOVE (A0),SR ($46D0): the word at $1800 is $3AF5. The unimplemented bits
+     * read as zero: $3AF5 & $A71F = $2215 (S set, mask 2, X C Z flags $15). */
+    {"move (a0) to sr masks the unused bits", {0x46d0}, 0x2700, 0x8000, 0, 0, {{0}}, {{0x1800, 2, 0x3af5}},
+     0, {0}, 0x2215, 0x1002, 0x8000, {{0}}, 0x7000, 0x7000, 0},
+    /* MOVE SR,D0 ($40C0) in user mode with SR $0015: not privileged. The low word
+     * of D0 becomes $0015 and the upper word $1122 stays. */
+    {"move sr to d0 in user mode", {0x40c0}, 0x0015, 0x7000, 0, 0, {{0}}, {{0}},
+     0, {0}, 0x0015, 0x1002, 0x7000, {{D0, 0x11220015}}, 0x9000, 0x9000, 0},
+    /* MOVE SR,(A0) ($40D0) writes the word $2711 at $1800. */
+    {"move sr to (a0)", {0x40d0}, 0x2711, 0x8000, 0, 0, {{0}}, {{0}},
+     0x1800, {0x27, 0x11, 0, 0, 0, 0}, 0x2711, 0x1002, 0x8000, {{0}}, 0x7000, 0x7000, 0},
+    /* MOVE SR,-(A7) ($40E7) in supervisor mode pushes at A7-2 = $7FFE. */
+    {"move sr to -(a7)", {0x40e7}, 0x2700, 0x8000, 0, 0, {{0}}, {{0}},
+     0x7ffe, {0x27, 0x00, 0, 0, 0, 0}, 0x2700, 0x1002, 0x7ffe, {{0}}, 0x7000, 0x7000, 0},
+    /* STOP #$0004 ($4E72 $0004) in supervisor mode: SR $0004 is user mode, so the
+     * stacks trade places, PC is $1004 and the CPU is stopped. */
+    {"stop into user mode", {0x4e72, 0x0004}, 0x2700, 0x8000, 0, 0, {{0}}, {{0}},
+     0, {0}, 0x0004, 0x1004, 0x7000, {{0}}, 0x7000, 0x8000, 1},
     /* A frame that overlaps the vector slot is read back as pushed: the manual
      * pushes before it fetches the handler. TRAP #0 (slot $80) from user mode,
      * supervisor pointer $86, so the frame is $80..$85 and its first four bytes
@@ -265,6 +290,20 @@ static const xfail xfails[] = {
      JW_FAULT_STATUS, 0x8000, 0x7000},
     {"rte to an odd pc", {0x4e73}, 0x2700, 0x8000, 0, 0, {{0}}, {{0x8000, 2, 0x2700}, {0x8002, 4, 0x1001}},
      JW_FAULT_ADDRESS, 0x1001, 0x7000},
+    /* The word at $1800 is $A71F, trace set: refused, and the operand address is
+     * the failing address. */
+    {"move (a0) to sr sets trace", {0x46d0}, 0x2700, 0x8000, 0, 0, {{0}}, {{0x1800, 2, 0xa71f}},
+     JW_FAULT_STATUS, 0x1800, 0x7000},
+    {"move d0 to sr sets trace", {0x46c0}, 0x2700, 0x8000, 0, 0, {{D0, 0x8000}}, {{0}},
+     JW_FAULT_STATUS, 0x1000, 0x7000},
+    {"stop sets trace", {0x4e72, 0x8000}, 0x2700, 0x8000, 0, 0, {{0}}, {{0}},
+     JW_FAULT_STATUS, 0x1000, 0x7000},
+    /* RESET stays unsupported in supervisor mode. */
+    {"reset in supervisor mode", {0x4e70}, 0x2700, 0x8000, 0, 0, {{0}}, {{0}},
+     JW_FAULT_UNSUPPORTED_OPCODE, 0x1000, 0x7000},
+    /* MOVE SR to an odd address is an address fault and writes nothing. */
+    {"move sr to an odd address", {0x40d0}, 0x2700, 0x8000, 0, 0, {{A0, 0x1801}}, {{0}},
+     JW_FAULT_ADDRESS, 0x1801, 0x7000},
 };
 
 /* The same words on every profile. A profile 1 to 3 machine has no exceptions: a
@@ -285,6 +324,11 @@ static const xrefusal xrefusals[] = {
 /* The plain illegal word, a line-A word and a line-F word fault as unsupported
  * on profiles 1 to 3; their profile 4 behavior is not asserted here. */
 static const uint16_t xillegal[] = {0x4afc, 0xa000, 0xf000};
+
+/* MOVE SR to an address register and MOVE SR to an immediate are not words of
+ * any profile (neither is a data-alterable destination): profiles 1 to 3 keep
+ * their unsupported fault. */
+static const uint16_t xmove_sr_refused[] = {0x40c8, 0x40fc};
 
 static inline const xrow *find_xrow(const char *name)
 {
@@ -329,6 +373,17 @@ static inline int run_refusals(jw_machine *m, jw_machine *other)
             f.fault = JW_FAULT_UNSUPPORTED_OPCODE; f.address = 0x1000;
             if (run_xfail(m, other, &f, profile)) {
                 fprintf(stderr, "illegal word %04x profile %lu\n", (unsigned)xillegal[i], (unsigned long)profile);
+                return 1;
+            }
+        }
+    for (i = 0; i < sizeof(xmove_sr_refused)/sizeof(xmove_sr_refused[0]); ++i)
+        for (profile = 1; profile <= 3; ++profile) {
+            xfail f = {0};
+            f.name = "move sr to a non-alterable destination"; f.words[0] = xmove_sr_refused[i];
+            f.sr = 0x2700; f.a7 = 0x8000;
+            f.fault = JW_FAULT_UNSUPPORTED_OPCODE; f.address = 0x1000;
+            if (run_xfail(m, other, &f, profile)) {
+                fprintf(stderr, "move sr word %04x profile %lu\n", (unsigned)xmove_sr_refused[i], (unsigned long)profile);
                 return 1;
             }
         }

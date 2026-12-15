@@ -6,7 +6,7 @@
  * hand-derived exception rows and the delivery failures.
  * --expect-wrong, --wrong-vector and --partial-commit are negative controls of
  * the exception rows (also --wrong-chk-flags and --wrong-refusal); each must exit 1 with its marker.
- * --wrong-stack and --misclassify-privileged are controls of the user-mode rows
+ * --wrong-stack, --wrong-privilege and --misclassify-privileged are controls of the user-mode rows
  * and of the privileged-word predicate.
  * --identity CATCH COLORCARD runs the differential over two guest envelopes.
  * --expect-wrong-identity CATCH COLORCARD corrupts the profile 4 copy and must
@@ -338,6 +338,33 @@ static int privilege_matrix(jw_machine *m, jw_machine *other)
     return 0;
 }
 
+/* MOVE from SR is not privileged: every one of its words, in user mode, retires
+ * without an exception, leaves the status register and both stacks alone (A7
+ * only moves for the (A7)+ and -(A7) forms) and stores the status word. */
+static int move_from_sr_matrix(jw_machine *m)
+{
+    uint32_t w, count = 0;
+    for (w = 0; w < 65536u; ++w) {
+        const uint16_t words[1] = {(uint16_t)w};
+        const uint32_t mode = (w >> 3) & 7u, reg = w & 7u;
+        const uint32_t extension = mode == 5 || mode == 6 ? 1u : mode == 7 ? 1u + reg : 0u;
+        jw_advance_result result;
+        if (strcmp(jw_classify_mnemonic((uint16_t)w), "MOVE from SR")) continue;
+        set_up(m, 4, words, 1, 0x0004);
+        m->state.sp = 0x7000; m->state.inactive_sp = 0x9000;
+        store(m, 0x20, 4, 0x2000);
+        CHECK(jw_machine_advance(m, 1, &pressed, &result) == JW_OK && result.retired_instructions == 1);
+        CHECK(m->state.fault == JW_FAULT_NONE && m->state.pc == 0x1002 + 2 * extension);
+        CHECK(m->state.sr == 0x0004 && m->state.inactive_sp == 0x9000 && !m->state.stopped);
+        CHECK(m->state.sp == (mode == 3 && reg == 7 ? 0x7002u : mode == 4 && reg == 7 ? 0x6ffeu : 0x7000u));
+        if (mode == 0) CHECK((m->state.d[reg] & 0xffff) == 4);
+        ++count;
+    }
+    CHECK(count == 50);
+    printf("%u MOVE from SR words execute in user mode\n", (unsigned)count);
+    return 0;
+}
+
 /* Negative controls. Each runs a deliberately wrong expectation through the same
  * runner and must see it rejected; the process then exits 1 with the marker. */
 static int control(const char *mode, jw_machine *m, jw_machine *other)
@@ -360,6 +387,10 @@ static int control(const char *mode, jw_machine *m, jw_machine *other)
         CHECK(user);
         wrong = *user;
         wrong.frame = 0x6ffa; wrong.a7_after = 0x6ffa;
+    } else if (!strcmp(mode, "--wrong-privilege")) {
+        /* MOVE from SR is not privileged: claiming a violation must fail. */
+        wrong = *find_xrow("move d0 to sr in user mode");
+        wrong.name = "move from sr in user mode"; wrong.words[0] = 0x40c0;
     } else if (!strcmp(mode, "--misclassify-privileged")) {
         jw_classify_flip(0x4e73);
         return predicate_agreement();
@@ -399,7 +430,7 @@ int main(int argc, char **argv)
     int status;
     CHECK(other && jw_machine_create(&config, &m) == JW_OK);
     if (argc == 1) status = surface() || lifecycle() || exception_rows(m, other) || tracer() || predicate_agreement() ||
-                 privilege_matrix(m, other);
+                 privilege_matrix(m, other) || move_from_sr_matrix(m);
     else if (argc == 4 && !strcmp(argv[1], "--identity"))
         status = run_identity(argv[2], 0) || run_identity(argv[3], 0);
     else if (argc == 4 && !strcmp(argv[1], "--expect-wrong-identity"))
@@ -407,7 +438,7 @@ int main(int argc, char **argv)
     else if (argc == 2 && (status = control(argv[1], m, other)) != 2) {
         /* a control: 1 when the wrong expectation was rejected */
     } else {
-        fprintf(stderr, "usage: jw-test-exceptions [--expect-wrong | --wrong-vector | --partial-commit | --wrong-chk-flags | --wrong-refusal | --wrong-stack | --misclassify-privileged | --identity CATCH COLORCARD | --expect-wrong-identity CATCH COLORCARD]\n");
+        fprintf(stderr, "usage: jw-test-exceptions [--expect-wrong | --wrong-vector | --partial-commit | --wrong-chk-flags | --wrong-refusal | --wrong-stack | --wrong-privilege | --misclassify-privileged | --identity CATCH COLORCARD | --expect-wrong-identity CATCH COLORCARD]\n");
         status = 2;
     }
     jw_machine_destroy(m);
