@@ -354,7 +354,67 @@ UNARY = [
                  named_pairs("move", "MOVE to CCR", "ea,CCR", 0x44C0, DATA, 2)),
 ]
 
-SETS = {"base": BASE, "tracer": TRACER, "stack": STACK, "ea": EA, "unary": UNARY}
+# Shifts and rotates. Register forms are 0xE000 | count or register in bits 11-9 |
+# direction (bit 8, 1 is left) | size in bits 7-6 | bit 5 (0 immediate count,
+# 1 count in a data register) | operation in bits 4-3 | register; the memory forms
+# are word size by one bit: 0xE0C0 | operation in bits 10-9 | direction.
+SHIFT_OPERATION = {"AS": 0, "LS": 1, "ROX": 2, "RO": 3}
+SHIFT_DIGESTS = {
+    "ASL.b": "5bfda5992400671a0e54be142b625b2c26a225d11c35cc559e9eaa5c66203554",
+    "ASL.w": "1f1c952d50a3419932e22633a9247b08212787be31517f6aaa294db42432b809",
+    "ASL.l": "e44efd7fd77315877bebab514f5ede5941966a37eb1ccb0e8816a6f00d113815",
+    "ASR.b": "bea8aa1c533071582d1adece5733457371883898ce0bff7045e224bf5320979d",
+    "ASR.w": "3ad48e929e93d104c7df84d67e601d7f246826cc2466d2dadfdaecddcb072bc0",
+    "ASR.l": "81c9ae3dd7be601e2d6b4ddd58b97ab42bd06cc4cdc0cadef35e7fe46fe0ac01",
+    "LSL.b": "f294bf09b3b08149b7a53f8e7209eef979a035c14341ffbd84d885894cce0e17",
+    "LSL.w": "c54f1c9edf495f4c47484c69562f68823cec8ce6903d9c408ecd79663e34e5ec",
+    "LSL.l": "559f2d0bc1d729d2342a5a8ce3e8fe9a58eb47e29a8c4305ed861b7e5e7f6abb",
+    "LSR.b": "3c66880461f46bcbc3edd02e89fdfe883ac324f3e9e3d872b4a5b3420ca3c241",
+    "LSR.w": "9dd60d26081d4c8fc0b066f8a6a89b129aec0da4436ba2a514e3f98d79389b1c",
+    "LSR.l": "2b8f9bbed2b781fa7282bb93cb834ad4f9ee737dd24bbdea9265f5460142a1a9",
+    "ROL.b": "58b6b13f627a6a23d6a19188bc8cb00934fb97bab5d00cee499d2d159984ea7b",
+    "ROL.w": "faa8775164afa38f336a8c73aaa651b4d00074bb5dd3b7f23b8c1cefaca9e01c",
+    "ROL.l": "fe5f2199fc91ec4883bdb8de7c75dc9414a5f231d079aabe17d85ab81e74e99d",
+    "ROR.b": "aabe4dfd9ff678450b75687cfb158396e4ea400eedeec527ce5af154c2e46bee",
+    "ROR.w": "0e21a5bd6710b7292344fc8a628461f47909117e2d02d9143868ec5b27cb96ad",
+    "ROR.l": "425585edcbbd9ff8af771f2cb64e4fa88da6f2060284c30e0a7b8062efd4b2ed",
+    "ROXL.b": "b55b34221f11dcd0c840acd28ba2f7a6a45bd0c7f551b082f73457987f117c04",
+    "ROXL.w": "f7abf0f729c8d4e6554d2a96d1f40156802e5c5f639bbfd2f5a8c03c070ec6ef",
+    "ROXL.l": "48fa8ce9843d6ec36a3f50751fe13515bca04d0f38feddf4155639409cd3d258",
+    "ROXR.b": "a144ad40461f7e9c5985a22409345884f6ce7a319fd3c6b4de9ef7188b34d747",
+    "ROXR.w": "a21dc7cd3cb190aae08da002e4b88daa895d23cc9fd4687ad2fe40035d741629",
+    "ROXR.l": "c8ea216503d02189e4cdbe66fefbd8cb7713a3815c30799d8e750f20ee802385",
+}
+
+
+def shift_family(operation, left, size, alias=False):
+    """One shift family: the immediate-count and register-count forms of one
+    operation and size and, for the word size, the seven memory forms. An alias
+    family (the long sizes whose immediate form the base slice owns) lists only the
+    register-count form and reads the base source file again."""
+    kind = {"AS": "as", "LS": "ls", "ROX": "rox", "RO": "ro"}[operation]
+    mnemonic = kind + ("l" if left else "r")
+    prm = operation + ("L" if left else "R")
+    code = SHIFT_OPERATION[operation]
+    letter = {1: "b", 2: "w", 4: "l"}[size]
+    base = 0xE000 | left << 8 | {1: 0, 2: 1, 4: 2}[size] << 6 | code << 3
+    stem = prm + "." + letter
+    name = stem + ("+" if alias else "")
+    groups = []
+    if not alias:
+        groups.append([(0xF1F8, base, mnemonic + letter + " #imm,Dn", 1, prm)])
+    groups.append([(0xF1F8, base | 0x20, mnemonic + letter + " Dn,Dn", 1, prm)])
+    if size == 2:
+        groups.append(named_pairs(mnemonic, prm, "ea", 0xE0C0 | code << 9 | left << 8, MALT, 2))
+    return ea_family(name, stem, SHIFT_DIGESTS[stem], groups)
+
+
+# The base slice owns the immediate-count long forms of ASR, LSL and LSR.
+SHIFTS = [shift_family(operation, left, size, alias=(size == 4 and (operation, left) in (("AS", 0), ("LS", 0), ("LS", 1))))
+          for operation, left in (("AS", 1), ("AS", 0), ("LS", 1), ("LS", 0), ("RO", 1), ("RO", 0), ("ROX", 1), ("ROX", 0))
+          for size in (1, 2, 4)]
+
+SETS = {"base": BASE, "tracer": TRACER, "stack": STACK, "ea": EA, "unary": UNARY, "shifts": SHIFTS}
 
 
 def normalise(entry):

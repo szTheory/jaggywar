@@ -394,6 +394,23 @@ vendored corpus because the upstream marks both as not verified. The cases are
 MAME-generated and MIT-licensed (`tests/SingleStepTests-MIT.txt`) like the other
 slices.
 
+The fifth addition is `tests/data/m68000-breadth-5.bin` (SHA-256
+`2c46ac6a3d2e877962747845c3e2f8f095724620bdc4ac94978a7b3f5bf3cf56`) from the
+same upstream commit, written with `--set shifts`. It holds 24 families with 200
+compared cases each, 4,800 in all: ASL, ASR, LSL, LSR, ROL, ROR, ROXL and ROXR in
+byte, word and long size, each with an immediate count and a count in a data
+register, and in word size the seven memory-alterable forms that shift by one
+bit. The long forms of ASR, LSL and LSR read the first slice's source files again
+(ASR.l+, LSL.l+ and LSR.l+) and list only the register-count pair, because the
+immediate-count pair belongs to the first slice; the 3,734 cases of those source
+files that belong to that pair are left out as addressing mode not listed. Every
+pair is one form and its compared count is pinned. Cases left out are raised
+address errors of the memory forms only: ASL.w 279, ASR.w 283, LSL.w 262, LSR.w
+288, ROL.w 291, ROR.w 297, ROXL.w 272 and ROXR.w 276; privilege, written status
+and divide by zero remove none. The slices together are 2,411,445 bytes, within
+the 2.5 MiB cap. The cases are MAME-generated and MIT-licensed
+(`tests/SingleStepTests-MIT.txt`) like the other slices.
+
 The manual lists the N and V flags of ABCD and SBCD as Undefined, and it does not
 define the result for invalid decimal digits. The decoder follows the corpus for
 those: N is bit 7 of the result, V is set by bit 7 of the result against bit 7 of
@@ -448,6 +465,7 @@ python3 -I tools/make_m68000_slice.py --set tracer CORPUS_DIRECTORY tests/data/m
 python3 -I tools/make_m68000_slice.py --set stack CORPUS_DIRECTORY tests/data/m68000-breadth-2.bin
 python3 -I tools/make_m68000_slice.py --set ea CORPUS_DIRECTORY tests/data/m68000-breadth-3.bin
 python3 -I tools/make_m68000_slice.py --set unary CORPUS_DIRECTORY tests/data/m68000-breadth-4.bin
+python3 -I tools/make_m68000_slice.py --set shifts CORPUS_DIRECTORY tests/data/m68000-breadth-5.bin
 ```
 
 The script lists the files a set needs with `--list-sources SET`.
