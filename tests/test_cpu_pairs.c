@@ -451,20 +451,21 @@ static const uint16_t unlisted[] = {
     0x101f, 0x10df, 0x1ec0,         /* byte moves of older forms keep A0-A6 */
     0x2ec0, 0x301f, 0x3e80, 0x3ed7,
     0x3008, 0x2038, 0x2090, 0x3048, 0x207c, 0x2050, 0x31c0, 0x21c0,
-    0x43f8, 0x41fa, 0x4ffa,         /* LEA abs.W and d16(PC) */
+    0x41f8, 0x43f8, 0x41fa, 0x4ffa, /* LEA abs.W and d16(PC) */
     0x4250, 0x4280,                 /* CLR.W (An), CLR.L Dn */
     0x4890, 0x48a0, 0x48d0, 0x4ce8, /* MOVEM.W and unlisted MOVEM.L modes */
-    0x4ea8, 0x4eb8, 0x4ed0,         /* JSR d16(An) and abs.W, JMP */
+    0x4ea8, 0x4eb8, 0x4eba, 0x4ed0, /* JSR d16(An), abs.W and d16(PC), JMP */
     0x6100, 0x6a00, 0x6b02,         /* BSR, BPL.W, BMI */
     0x46c0, 0x40c0,                 /* other status-register moves */
     0xd180, 0x9180, 0x4080,         /* ADDX, SUBX, NEGX */
     0xd000, 0xd048, 0xd0b9, 0xd190, 0xd0c0, 0xd1d0, 0x9040, 0x9090, 0x90a8,
     0xb080, 0xb090, 0xb040, 0xb0c0, 0xb180, 0xb188,
-    0x0600, 0x0650, 0x5290, 0x52b8, 0x5279, 0x4440, 0x4490,
+    0x0600, 0x0650, 0x5290, 0x50b8, 0x52b8, 0x5279, 0x4440, 0x4490,
     0xc1c0, 0x81c0,                 /* MULS, DIVS */
     0xc190, 0xc140, 0xc040, 0xc090, 0xc0bc, 0x8080, 0xc0d0, 0x80e8,
     0xe180, 0xe040, 0xe1a0, 0xe0a8, 0xe198, /* ASL, word, register count, ROL */
     0x0100, 0x0810, 0x0840, 0x0200, 0x0290, 0x4640, 0x4680, 0x4a10, 0x4a80,
+    0x4e40, 0x4afc,                 /* TRAP, ILLEGAL */
 };
 
 /* Faults of the new forms. A part-way failure commits nothing and reports the
@@ -487,10 +488,22 @@ static const failure failures[] = {
      .fault = JW_FAULT_ADDRESS, .address = 0xf00400},
     {.name = "movem pop from a device", .words = {0x4cd8, 0x0001}, .regs = {{A0, 0xf00400}},
      .fault = JW_FAULT_ADDRESS, .address = 0xf00400},
+    {.name = "movem pop past the end of RAM through A7", .words = {0x4cdf, 0x0007}, .regs = {{A7, 0x1ffff8}},
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "movem push with an odd stack", .words = {0x48e7, 0x8000}, .regs = {{A7, 0x8001}},
+     .fault = JW_FAULT_ADDRESS, .address = 0x7ffd},
+    {.name = "movem pop with an odd stack", .words = {0x4cdf, 0x0001}, .regs = {{A7, 0x8001}},
+     .fault = JW_FAULT_ADDRESS, .address = 0x8001},
     {.name = "movem push with an odd base", .words = {0x48e0, 0x8000}, .regs = {{A0, 0x1801}},
      .fault = JW_FAULT_ADDRESS, .address = 0x17fd},
     {.name = "clr.l into a device", .words = {0x42a0}, .regs = {{A0, 0xf00404}},
      .fault = JW_FAULT_ADDRESS, .address = 0xf00400},
+    {.name = "clr.l below address zero", .words = {0x42a0}, .regs = {{A0, 2}},
+     .fault = JW_FAULT_ADDRESS, .address = 0xfffffffe},
+    {.name = "pea with no stack room", .words = {0x4878, 0x0080}, .regs = {{A7, 2}},
+     .fault = JW_FAULT_ADDRESS, .address = 0xfffffffe},
+    {.name = "move.l D0,-(A7) whose successor is outside RAM", .words = {0x2f00}, .pc = 0x1ffffe,
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
     {.name = "clr.l whose successor is outside RAM", .words = {0x42a7}, .pc = 0x1ffffe,
      .fault = JW_FAULT_ADDRESS, .address = 0x200000},
     {.name = "jsr to an odd target", .words = {0x4e90}, .regs = {{A0, 0x1001}},
@@ -514,6 +527,10 @@ static const failure failures[] = {
     {.name = "divu by zero", .words = {0x80c6}, .fault = JW_FAULT_DIVIDE_BY_ZERO, .address = 0x1000},
     {.name = "divu by a zero low word", .words = {0x80c1}, .regs = {{D1, 0x12340000}, {D0, 0}},
      .fault = JW_FAULT_DIVIDE_BY_ZERO, .address = 0x1000},
+    {.name = "addq.l to an odd address", .words = {0x52b9, 0x0000, 0x1801},
+     .fault = JW_FAULT_ADDRESS, .address = 0x1801},
+    {.name = "divu by $00010000", .words = {0x80c1}, .regs = {{D1, 0x00010000}},
+     .fault = JW_FAULT_DIVIDE_BY_ZERO, .address = 0x1000},
     {.name = "and.l past the end of RAM", .words = {0xc0a8, 0x0000}, .regs = {{A0, 0x200000}},
      .fault = JW_FAULT_ADDRESS, .address = 0x200000},
     {.name = "mulu.w from an odd address", .words = {0xc0e8, 0x0001},
@@ -523,6 +540,11 @@ static const failure failures[] = {
     {.name = "move to SR with trace set", .words = {0x46fc, 0xf8e0}, .fault = JW_FAULT_STATUS, .address = 0x1002},
     {.name = "move to SR with supervisor clear", .words = {0x46fc, 0x58e0},
      .fault = JW_FAULT_STATUS, .address = 0x1002},
+    {.name = "stop with only trace added", .words = {0x4e72, 0xa700}, .fault = JW_FAULT_STATUS, .address = 0x1002},
+    {.name = "stop with $0000", .words = {0x4e72, 0x0000}, .fault = JW_FAULT_STATUS, .address = 0x1002},
+    {.name = "move to SR with only trace added", .words = {0x46fc, 0xa700},
+     .fault = JW_FAULT_STATUS, .address = 0x1002},
+    {.name = "move to SR with $0000", .words = {0x46fc, 0x0000}, .fault = JW_FAULT_STATUS, .address = 0x1002},
 };
 
 static uint32_t *register_field(jw_state *s, unsigned reg)
@@ -551,7 +573,7 @@ static void set_up(jw_machine *m, uint32_t profile, const uint16_t *words, unsig
 }
 static const jw_input pressed = {{JW_PAD_A, JW_PAD_B}};
 /* One step that must fault with `fault` and change nothing but the fault fields. */
-static int refused(jw_machine *m, jw_machine *before, jw_fault fault)
+static int failed_atomic(jw_machine *m, jw_machine *before, jw_fault fault)
 {
     jw_advance_result r;
     memcpy(before, m, sizeof(*before));
@@ -573,7 +595,7 @@ static int run_row(jw_machine *m, jw_machine *expected, const row *r, uint32_t p
     for (i = 0; i < 2 && r->regs[i].reg; ++i) *register_field(&m->state, r->regs[i].reg) = r->regs[i].value;
     for (i = 0; i < 16 && r->ram[i].width; ++i) store(m, r->ram[i].address, r->ram[i].width, r->ram[i].value);
     if (profile == JW_PROFILE_DIAGNOSTIC_NTSC && r->diagnostic != SAME)
-        return refused(m, expected, r->diagnostic == STATUS ? JW_FAULT_STATUS : JW_FAULT_UNSUPPORTED_OPCODE);
+        return failed_atomic(m, expected, r->diagnostic == STATUS ? JW_FAULT_STATUS : JW_FAULT_UNSUPPORTED_OPCODE);
     memcpy(expected, m, sizeof(*expected));
     for (i = 0; i < 16 && r->regs_after[i].reg; ++i)
         *register_field(&expected->state, r->regs_after[i].reg) = r->regs_after[i].value;
@@ -601,7 +623,7 @@ static int run_failure(jw_machine *m, jw_machine *before, const failure *f, uint
         m->state.pc = f->pc;
         store(m, f->pc, 2, f->words[0]);
     }
-    CHECK(!refused(m, before, f->fault));
+    CHECK(!failed_atomic(m, before, f->fault));
     CHECK(m->state.fault_address == f->address);
     return 0;
 }
@@ -632,7 +654,7 @@ static int rte_refuses_unused_bit(jw_machine *m, jw_machine *before, uint32_t pr
     set_up(m, profile, words, 1, 0x2700);
     store(m, 0x8000, 2, 0x2800);
     store(m, 0x8002, 4, 0x2000);
-    CHECK(!refused(m, before, JW_FAULT_STATUS));
+    CHECK(!failed_atomic(m, before, JW_FAULT_STATUS));
     return 0;
 }
 
@@ -659,7 +681,7 @@ int main(void)
     for (i = 0; i < sizeof(unlisted)/sizeof(unlisted[0]); ++i)
         for (profile = 1; profile <= 3; ++profile) {
             set_up(m, profile, &unlisted[i], 1, 0x271f);
-            if (refused(m, other, JW_FAULT_UNSUPPORTED_OPCODE)) {
+            if (failed_atomic(m, other, JW_FAULT_UNSUPPORTED_OPCODE)) {
                 fprintf(stderr, "unlisted %04x profile %lu\n", (unsigned)unlisted[i], (unsigned long)profile);
                 return 1;
             }
