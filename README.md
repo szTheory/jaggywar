@@ -1,7 +1,7 @@
 # Jaggywar
 
 An Atari Jaguar emulator project with one deterministic native machine and an
-original authored catch game. A narrow supervisor-mode 68000 subset, selected
+original authored catch game. A partial supervisor-mode 68000, selected
 TOM timer/interrupt/Object Processor video and JERRY serial output run the
 guest-owned rules, pixels and finite cues through experimental API 2/profile 2.
 The independent public replay checks the entire declared software output; the
