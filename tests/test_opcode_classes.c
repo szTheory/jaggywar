@@ -14,13 +14,26 @@
  * "Unimplemented" is derived: legal or privileged words that profiles 2 and 3 do
  * not accept.
  *
+ * Profile 4 (the exceptions profile) is run over all 65,536 words in supervisor
+ * and in user mode against the same table: an illegal word must raise vector 4,
+ * a line-A word 10, a line-F word 11 and a privileged word in user mode 8, each
+ * with the address of the word stacked; a legal or privileged word must never
+ * raise those, and may raise only the data-dependent vectors (5, 6, 7, 32 to 47);
+ * a legal word the decoder does not implement still faults unchanged. Profile 4
+ * accepts every word profile 2 accepts and a counted set more, each covered by
+ * a row of p4_added_rows.
+ *
  * usage: jw-test-opcode-classes [--flip-class | --drop-evidence | --misclassify |
- *                                --grow-profile1 | --statement summary|forms]
+ *                                --grow-profile1 | --p4-flip-class |
+ *                                --p4-drop-evidence | --p4-misclassify |
+ *                                --p4-wrong-vector | --p4-drop-class-row |
+ *                                --statement summary|forms]
  * The flags other than --statement are negative controls and must exit 1. */
 #include "opcode_classes.h"
 #include "cpu_rows.h"
 #include "cpu_pairs.h"
 #include "cpu_breadth.h"
+#include "cpu_exceptions.h"
 #include <time.h>
 
 typedef struct { uint16_t word; jw_opcode_class expected; const char *cite; } spot;
@@ -274,6 +287,9 @@ static void define_regions(void)
     regions[region_count++] = (region){0u, 16u};
     for (i = 0; i < 7; ++i) regions[region_count++] = (region){area_base(i) - 64u, 128u};
     regions[region_count++] = (region){0x8000u - 128u, 256u};
+    /* The user stack and the supervisor stack of the user-mode run of profile 4. */
+    regions[region_count++] = (region){0x7000u - 128u, 256u};
+    regions[region_count++] = (region){0x9000u - 128u, 256u};
 }
 
 /* The state fields that must not change when a word is refused. The fault record
@@ -283,6 +299,7 @@ static int state_same(const jw_state *a, const jw_state *b)
     return a->content == b->content && a->load_address == b->load_address &&
         a->payload_bytes == b->payload_bytes && a->entry_address == b->entry_address &&
         a->initial_stack == b->initial_stack && a->pc == b->pc && a->sp == b->sp &&
+        a->inactive_sp == b->inactive_sp &&
         a->total_steps == b->total_steps && !memcmp(a->d, b->d, sizeof(a->d)) &&
         !memcmp(a->a, b->a, sizeof(a->a)) && a->sr == b->sr && a->stopped == b->stopped &&
         a->pads[0] == b->pads[0] && a->pads[1] == b->pads[1] &&
@@ -343,6 +360,44 @@ static void prepare(jw_machine *m, uint32_t profile)
     m->state.pc = 0x1000;
 }
 
+/* A refused word leaves the machine as it was apart from the fault record: the
+ * state fields, the small devices, the watched RAM regions and, at the
+ * checkpoint words, the whole machine. Puts the snapshot back as it found it. */
+static int refused_unchanged(jw_machine *m, jw_machine *snapshot, jw_machine *before, uint32_t profile,
+                             uint32_t word, int full, profile_result *out)
+{
+    jw_state fault_free = m->state;
+    if (m->state.fault_opcode != word || !m->state.fault_opcode_valid || m->state.fault_pc != 0x1000u) {
+        fprintf(stderr, "fault_record: profile=%lu word=%04x\n", (unsigned long)profile, (unsigned)word);
+        return 1;
+    }
+    fault_free.fault = snapshot->state.fault; fault_free.fault_pc = snapshot->state.fault_pc;
+    fault_free.fault_address = snapshot->state.fault_address;
+    fault_free.fault_opcode = snapshot->state.fault_opcode;
+    fault_free.fault_opcode_valid = snapshot->state.fault_opcode_valid;
+    store(snapshot, 0x1000, 2, word);
+    if (!state_same(&fault_free, &snapshot->state) || !small_devices_same(m, snapshot) ||
+        !regions_same(m, snapshot)) {
+        fprintf(stderr, "unsupported_changed: profile=%lu word=%04x\n", (unsigned long)profile, (unsigned)word);
+        return 1;
+    }
+    if (full) {
+        memcpy(before, snapshot, sizeof(*before));
+        before->state.fault = m->state.fault; before->state.fault_pc = m->state.fault_pc;
+        before->state.fault_address = m->state.fault_address;
+        before->state.fault_opcode = m->state.fault_opcode;
+        before->state.fault_opcode_valid = m->state.fault_opcode_valid;
+        ++out->full_compares;
+        if (!same_machine(m, before)) {
+            fprintf(stderr, "unsupported_changed: profile=%lu word=%04x (whole machine)\n",
+                    (unsigned long)profile, (unsigned)word);
+            return 1;
+        }
+    }
+    store(snapshot, 0x1000, 2, 0);
+    return 0;
+}
+
 /* Returns 0 or a failure marker is printed and 1 returned. */
 static int run_profile(jw_machine *m, jw_machine *snapshot, jw_machine *before, uint32_t profile,
                        profile_result *out)
@@ -367,38 +422,7 @@ static int run_profile(jw_machine *m, jw_machine *snapshot, jw_machine *before, 
             return 1;
         }
         out->accepted[word] = unsupported ? 0 : 1;
-        if (unsupported) {
-            jw_state fault_free = m->state;
-            if (m->state.fault_opcode != word || !m->state.fault_opcode_valid || m->state.fault_pc != 0x1000u) {
-                fprintf(stderr, "fault_record: profile=%lu word=%04x\n", (unsigned long)profile, (unsigned)word);
-                return 1;
-            }
-            fault_free.fault = snapshot->state.fault; fault_free.fault_pc = snapshot->state.fault_pc;
-            fault_free.fault_address = snapshot->state.fault_address;
-            fault_free.fault_opcode = snapshot->state.fault_opcode;
-            fault_free.fault_opcode_valid = snapshot->state.fault_opcode_valid;
-            store(snapshot, 0x1000, 2, word);
-            if (!state_same(&fault_free, &snapshot->state) || !small_devices_same(m, snapshot) ||
-                !regions_same(m, snapshot)) {
-                fprintf(stderr, "unsupported_changed: profile=%lu word=%04x\n", (unsigned long)profile,
-                        (unsigned)word);
-                return 1;
-            }
-            if (full) {
-                memcpy(before, snapshot, sizeof(*before));
-                before->state.fault = m->state.fault; before->state.fault_pc = m->state.fault_pc;
-                before->state.fault_address = m->state.fault_address;
-                before->state.fault_opcode = m->state.fault_opcode;
-                before->state.fault_opcode_valid = m->state.fault_opcode_valid;
-                ++out->full_compares;
-                if (!same_machine(m, before)) {
-                    fprintf(stderr, "unsupported_changed: profile=%lu word=%04x (whole machine)\n",
-                            (unsigned long)profile, (unsigned)word);
-                    return 1;
-                }
-            }
-            store(snapshot, 0x1000, 2, 0);
-        }
+        if (unsupported && refused_unchanged(m, snapshot, before, profile, word, full, out)) return 1;
         /* Put the machine back for the next word. */
         memcpy(&m->state, &snapshot->state, sizeof(jw_state));
         restore_regions(m, snapshot);
@@ -413,6 +437,306 @@ static int run_profile(jw_machine *m, jw_machine *snapshot, jw_machine *before, 
     return 0;
 }
 
+
+/* ---- Profile 4: guest-visible exceptions ----------------------------------- */
+
+/* Outcome of one word: a vector number, or one of the codes below. */
+enum { OUT_RETIRED = -1, OUT_UNSUPPORTED = -2, OUT_OTHER_FAULT = -3 };
+static const unsigned p4_vectors[] = {4, 5, 6, 7, 8, 10, 11,
+    32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47};
+#define P4_VECTORS ((unsigned)(sizeof(p4_vectors)/sizeof(p4_vectors[0])))
+
+/* Every handler address is distinct, even, inside RAM and far from anything a
+ * legal word of the run can jump to, so the program counter names the vector. */
+static uint32_t p4_handler(unsigned vector) { return 0x5000u + 8u * vector; }
+
+typedef struct {
+    int16_t outcome[2][65536];            /* [mode][word]; mode 0 supervisor, 1 user */
+    unsigned retired[2], unsupported[2], other_fault[2], dirty[2], full_compares[2];
+    unsigned vector_count[2][64];
+    uint8_t accepted[65536];              /* legal or privileged, not refused in supervisor mode */
+} p4_result;
+static p4_result p4;
+
+/* The controls that fail on the class table need only a few words to show it. */
+static int p4_subset;
+static int p4_in_run(uint32_t word)
+{
+    static const uint16_t words[] = {0x4afc, 0x4e71, 0xa000, 0xf000, 0x0000, 0xffff};
+    unsigned i;
+    if (!p4_subset) return 1;
+    for (i = 0; i < sizeof(words)/sizeof(words[0]); ++i) if (words[i] == word) return 1;
+    return 0;
+}
+static unsigned p4_modes = 2;             /* a control runs supervisor mode only */
+static unsigned p4_line_a_vector = 10;    /* a control expects another number */
+
+static void prepare4(jw_machine *m, unsigned mode)
+{
+    static const uint16_t zero[1] = {0};
+    unsigned i;
+    set_up(m, 4, zero, 1, mode ? 0x0000u : 0x2700u);
+    for (i = 0; i < 8; ++i) m->state.d[i] = 2u * (i + 1);
+    for (i = 0; i < 7; ++i) m->state.a[i] = area_base(i);
+    m->state.sp = mode ? 0x7000u : 0x8000u;
+    m->state.inactive_sp = mode ? 0x9000u : 0x7000u;
+    m->state.pc = 0x1000;
+    for (i = 0; i < P4_VECTORS; ++i) store(m, 4u * p4_vectors[i], 4, p4_handler(p4_vectors[i]));
+}
+
+/* The vector the machine entered, or -1 if the program counter is at no handler.
+ * A found vector must come with its frame on the supervisor stack: the status
+ * register as it stood (the condition codes only may differ for the data-
+ * dependent vectors) and the program counter (the word's own address for vectors
+ * 4, 8, 10 and 11), supervisor mode with T clear, and the other stack pointer
+ * holding the user pointer. Returns -2 for a malformed frame. */
+static int p4_entered(const jw_machine *m, unsigned mode, uint32_t word)
+{
+    unsigned i;
+    const uint32_t sr = mode ? 0x0000u : 0x2700u;
+    /* The operand of a CHK or DIV through A7 may move the stack pointer in use by
+     * a word before the frame is pushed: in supervisor mode the frame is
+     * therefore pushed there, in user mode on the untouched supervisor stack. */
+    const uint32_t supervisor_sp = mode ? 0x9000u : m->state.sp + 6u;
+    const uint32_t other_sp = m->state.inactive_sp;
+    int vector = -1;
+    for (i = 0; i < P4_VECTORS; ++i)
+        if (m->state.pc == p4_handler(p4_vectors[i])) vector = (int)p4_vectors[i];
+    if (vector < 0) return -1;
+    {
+        const uint8_t *frame = m->ram + m->state.sp;
+        const uint32_t stacked_sr = ((uint32_t)frame[0] << 8) | frame[1];
+        const uint32_t stacked_pc = ((uint32_t)frame[2] << 24) | ((uint32_t)frame[3] << 16) |
+                                    ((uint32_t)frame[4] << 8) | frame[5];
+        const int fixed = vector == 4 || vector == 8 || vector == 10 || vector == 11;
+        if ((mode ? m->state.sp != supervisor_sp - 6u : (supervisor_sp < 0x7ffcu || supervisor_sp > 0x8004u)) ||
+            other_sp < 0x6ffcu || other_sp > 0x7004u || (!mode && other_sp != 0x7000u) ||
+            m->state.sr != (stacked_sr | 0x2000u) || (m->state.sr & 0x8000u) || m->state.stopped) {
+            fprintf(stderr, "p4_frame: word=%04x mode=%u vector=%d sp=%x sr=%x\n", (unsigned)word, mode, vector,
+                    (unsigned)m->state.sp, (unsigned)m->state.sr);
+            return -2;
+        }
+        if (fixed ? (stacked_sr != sr || stacked_pc != 0x1000u)
+                  : ((stacked_sr & ~0x1fu) != (sr & ~0x1fu) || stacked_pc <= 0x1000u || stacked_pc > 0x1010u)) {
+            fprintf(stderr, "p4_frame: word=%04x mode=%u vector=%d stacked sr=%x pc=%x\n", (unsigned)word, mode,
+                    vector, (unsigned)stacked_sr, (unsigned)stacked_pc);
+            return -2;
+        }
+    }
+    return vector;
+}
+
+static int run_mode4(jw_machine *m, jw_machine *snapshot, jw_machine *before, unsigned mode)
+{
+    uint32_t word;
+    profile_result scratch;
+    memset(&scratch, 0, sizeof(scratch));
+    prepare4(m, mode);
+    memcpy(snapshot, m, sizeof(*snapshot));
+    for (word = 0; word < 65536u; ++word) {
+        jw_advance_result result;
+        const int full = checkpoint(word);
+        int16_t outcome;
+        if (!p4_in_run(word)) continue;
+        memcpy(&m->state, &snapshot->state, sizeof(jw_state));
+        store(m, 0x1000, 2, word);
+        jw_machine_advance(m, 1, &pressed, &result);
+        if (result.status == JW_OK) {
+            const int vector = p4_entered(m, mode, word);
+            if (vector == -2) return 1;
+            if (vector >= 0 && result.retired_instructions != 1) { fprintf(stderr, "p4_frame: word=%04x not one step\n", (unsigned)word); return 1; }
+            outcome = (int16_t)(vector >= 0 ? vector : OUT_RETIRED);
+            if (vector >= 0) ++p4.vector_count[mode][vector]; else ++p4.retired[mode];
+        } else if (result.status == JW_GUEST_FAULT) {
+            if (m->state.fault == JW_FAULT_UNSUPPORTED_OPCODE) {
+                outcome = OUT_UNSUPPORTED; ++p4.unsupported[mode];
+                if (refused_unchanged(m, snapshot, before, 4, word, full, &scratch)) return 1;
+                p4.full_compares[mode] += full ? 1u : 0u;
+            } else { outcome = OUT_OTHER_FAULT; ++p4.other_fault[mode]; }
+        } else {
+            fprintf(stderr, "step_status: profile=4 word=%04x status=%d\n", (unsigned)word, (int)result.status);
+            return 1;
+        }
+        p4.outcome[mode][word] = outcome;
+        memcpy(&m->state, &snapshot->state, sizeof(jw_state));
+        restore_regions(m, snapshot);
+        if (full) {
+            if (!same_machine(m, snapshot)) { ++p4.dirty[mode]; memcpy(m, snapshot, sizeof(*m)); }
+        }
+    }
+    return 0;
+}
+
+/* The outcome of every word against the class table. Marker: p4_class_mismatch. */
+static int p4_check_classes(void)
+{
+    uint32_t word;
+    unsigned mode, user_privileged = 0, illegal = 0, line_a = 0, line_f = 0;
+    for (word = 0; word < 65536u; ++word) {
+        const jw_opcode_class c = jw_classify_opcode((uint16_t)word);
+        if (!p4_in_run(word)) continue;
+        for (mode = 0; mode < p4_modes; ++mode) {
+            const int o = p4.outcome[mode][word];
+            int expected = -100;             /* a vector, or -100 for the free cases */
+            if (c == JW_CLASS_ILLEGAL) expected = 4;
+            else if (c == JW_CLASS_LINE_A) expected = (int)p4_line_a_vector;
+            else if (c == JW_CLASS_LINE_F) expected = 11;
+            else if (c == JW_CLASS_PRIVILEGED && mode == 1) expected = 8;
+            if (expected != -100) {
+                if (o != expected) {
+                    fprintf(stderr, "p4_class_mismatch: word=%04x class=%s mode=%u expected vector %d got %d\n",
+                            (unsigned)word, jw_class_name(c), mode, expected, o);
+                    return 1;
+                }
+            } else if (c == JW_CLASS_PRIVILEGED) {
+                if (o != OUT_RETIRED && o != OUT_UNSUPPORTED) {
+                    fprintf(stderr, "p4_class_mismatch: word=%04x privileged in supervisor mode got %d\n", (unsigned)word, o);
+                    return 1;
+                }
+            } else if (o == 4 || o == 8 || o == 10 || o == 11) {
+                fprintf(stderr, "p4_class_mismatch: word=%04x legal word raised vector %d in mode %u\n", (unsigned)word, o, mode);
+                return 1;
+            }
+        }
+        /* A legal word that is not implemented is refused the same way in both modes. */
+        if (p4_modes == 2 && c == JW_CLASS_LEGAL && (p4.outcome[0][word] == OUT_UNSUPPORTED) != (p4.outcome[1][word] == OUT_UNSUPPORTED)) {
+            fprintf(stderr, "p4_class_mismatch: word=%04x refused in one mode only\n", (unsigned)word);
+            return 1;
+        }
+        illegal += c == JW_CLASS_ILLEGAL; line_a += c == JW_CLASS_LINE_A; line_f += c == JW_CLASS_LINE_F;
+        user_privileged += p4_modes == 2 && c == JW_CLASS_PRIVILEGED && p4.outcome[1][word] == 8;
+    }
+    printf("p4 vectors: illegal=%u->4 line-A=%u->%u line-F=%u->11 privileged_in_user_mode=%u->8 (both modes)\n",
+           illegal, line_a, p4_line_a_vector, line_f, user_privileged);
+    return 0;
+}
+
+static int p4_row_matches(const breadth_form *row, uint32_t word) { return (word & row->mask) == row->value; }
+
+/* Words profile 4 accepts beyond profile 2 and the rows that cover them. The
+ * rows of p4_added_rows hold exactly the added words; p4_class_rows hold the
+ * words the exception classes change or refuse, and never an added word. */
+static int p4_check_evidence(const uint8_t *accepted2, int drop_first_row, int drop_class_row,
+                             unsigned *added_out, unsigned *accepted4_out)
+{
+    uint32_t word;
+    unsigned i, added = 0, accepted4 = 0, class_first = drop_class_row ? 1u : 0u;
+    static unsigned row_hits[64], class_hits[16];
+    memset(row_hits, 0, sizeof(row_hits));
+    memset(class_hits, 0, sizeof(class_hits));
+    for (word = 0; word < 65536u; ++word) {
+        const jw_opcode_class c = jw_classify_opcode((uint16_t)word);
+        const int is_added = p4.accepted[word] && !accepted2[word];
+        unsigned matches = 0, class_matches = 0;
+        accepted4 += p4.accepted[word];
+        if (accepted2[word] && !p4.accepted[word]) {
+            fprintf(stderr, "p4_lost_word: word=%04x accepted by profile 2 but not by profile 4\n", (unsigned)word);
+            return 1;
+        }
+        for (i = drop_first_row ? 1u : 0u; i < P4_ADDED_ROWS; ++i)
+            if (p4_row_matches(&p4_added_rows[i], word)) {
+                ++matches;
+                if (is_added) ++row_hits[i];
+                else if (accepted2[word]) {
+                    fprintf(stderr, "p4_row_overlaps_profile2: %s matches word %04x\n", p4_added_rows[i].name, (unsigned)word);
+                    return 1;
+                }
+            }
+        for (i = class_first; i < P4_CLASS_ROWS; ++i)
+            if (p4_row_matches(&p4_class_rows[i], word)) {
+                ++class_matches;
+                ++class_hits[i];
+                if (is_added) {
+                    fprintf(stderr, "p4_class_row_overlaps_added: %s matches word %04x\n", p4_class_rows[i].name, (unsigned)word);
+                    return 1;
+                }
+            }
+        if (is_added) {
+            ++added;
+            if (!matches) {
+                fprintf(stderr, "accepted_uncovered: word=%04x (%s) has no profile 4 evidence row\n", (unsigned)word,
+                        jw_classify_mnemonic((uint16_t)word));
+                return 1;
+            }
+            if (matches > 1) {
+                fprintf(stderr, "p4_row_overlap: word=%04x matches %u rows\n", (unsigned)word, matches);
+                return 1;
+            }
+        }
+        /* Every word an exception class changes needs a class row: line-A and
+         * line-F words, every privileged word that is not an added form, and
+         * TRAPV, whose V-set case is the one legal word that raises vector 7
+         * outside the added forms. */
+        if (!class_matches && (c == JW_CLASS_LINE_A || c == JW_CLASS_LINE_F ||
+                               (c == JW_CLASS_PRIVILEGED && !is_added) || word == 0x4e76u)) {
+            fprintf(stderr, "p4_class_uncovered: word=%04x (%s) has no class row\n", (unsigned)word,
+                    jw_classify_mnemonic((uint16_t)word));
+            return 1;
+        }
+    }
+    for (i = drop_first_row ? 1u : 0u; i < P4_ADDED_ROWS; ++i)
+        if (!row_hits[i]) {
+            fprintf(stderr, "dead_row: %s (%04x/%04x) matches no added word\n", p4_added_rows[i].name,
+                    (unsigned)p4_added_rows[i].mask, (unsigned)p4_added_rows[i].value);
+            return 1;
+        }
+    for (i = class_first; i < P4_CLASS_ROWS; ++i)
+        if (!class_hits[i]) {
+            fprintf(stderr, "dead_row: class row %s matches no word\n", p4_class_rows[i].name);
+            return 1;
+        }
+    printf("p4_class_rows=%u\n", P4_CLASS_ROWS - class_first);
+    *added_out = added;
+    *accepted4_out = accepted4;
+    return 0;
+}
+
+/* Runs profile 4 in both modes and checks it against the table and the evidence
+ * rows. control: 0 none, 1 flip an illegal word's class, 2 misclassify an
+ * accepted legal word, 3 expect line-A to use vector 11, 4 drop an evidence row,
+ * 5 drop a class row. */
+static int run_profile4(jw_machine *m, jw_machine *snapshot, jw_machine *before, const uint8_t *accepted2,
+                        int control, unsigned *accepted4_out)
+{
+    uint32_t word;
+    unsigned mode, added = 0, accepted4 = 0, v;
+    clock_t started = clock();
+    memset(&p4, 0, sizeof(p4));
+    if (control == 1) jw_classify_flip(0x4afc);
+    if (control == 2) jw_classify_flip(0x4e71);   /* NOP, a legal word every profile runs */
+    if (control == 3) p4_line_a_vector = 11;
+    if (control) p4_modes = 1;
+    if (control && control <= 3) p4_subset = 1;
+    for (mode = 0; mode < p4_modes; ++mode)
+        if (run_mode4(m, snapshot, before, mode)) return 1;
+    for (word = 0; word < 65536u; ++word) {
+        const jw_opcode_class c = jw_classify_opcode((uint16_t)word);
+        p4.accepted[word] = (uint8_t)((c == JW_CLASS_LEGAL || c == JW_CLASS_PRIVILEGED) &&
+                                      p4.outcome[0][word] != OUT_UNSUPPORTED);
+    }
+    if (p4_check_classes()) return 1;
+    if (p4_check_evidence(accepted2, control == 4, control == 5, &added, &accepted4)) return 1;
+    {
+        unsigned accepted2_count = 0;
+        for (word = 0; word < 65536u; ++word) accepted2_count += accepted2[word];
+        printf("accepted4: profile4=%u profile2=%u added=%u\n", accepted4, accepted2_count, added);
+        if (added != 561u || accepted4 != accepted2_count + 561u) {
+            fprintf(stderr, "p4_added_count: profile 4 accepts %u words beyond profile 2, expected 561\n", added);
+            return 1;
+        }
+    }
+    for (mode = 0; mode < p4_modes; ++mode) {
+        unsigned traps = 0, total = 0;
+        for (v = 0; v < 64; ++v) { total += p4.vector_count[mode][v]; if (v >= 32 && v < 48) traps += p4.vector_count[mode][v]; }
+        printf("outcomes: p4 %s retired=%u exceptions=%u (v4=%u v5=%u v6=%u v7=%u v8=%u v10=%u v11=%u v32-47=%u) other_fault=%u unsupported=%u dirty_words=%u\n",
+               mode ? "user" : "supervisor", p4.retired[mode], total, p4.vector_count[mode][4], p4.vector_count[mode][5],
+               p4.vector_count[mode][6], p4.vector_count[mode][7], p4.vector_count[mode][8], p4.vector_count[mode][10],
+               p4.vector_count[mode][11], traps, p4.other_fault[mode], p4.unsupported[mode], p4.dirty[mode]);
+    }
+    printf("p4_elapsed_ms=%ld\n", (long)((clock()-started)*1000/CLOCKS_PER_SEC));
+    *accepted4_out = accepted4;
+    return 0;
+}
 
 /* ---- Generated statements --------------------------------------------- */
 
@@ -517,7 +841,7 @@ static void print_forms(void)
 
 /* ---- Agreement -------------------------------------------------------- */
 
-static int run_agreement(int drop_evidence, int misclassify, int grow_profile1, const char *statement)
+static int run_agreement(int drop_evidence, int misclassify, int grow_profile1, int p4_control, const char *statement)
 {
     jw_machine *m = NULL, *snapshot = malloc(sizeof(*snapshot)), *before = malloc(sizeof(*before));
     static profile_result results[4];
@@ -531,13 +855,26 @@ static int run_agreement(int drop_evidence, int misclassify, int grow_profile1, 
     int flipped = 0;
     if (!snapshot || !before || jw_machine_create(&config, &m) != JW_OK) { fprintf(stderr, "setup_failed\n"); return 1; }
     define_regions();
-    for (profile = 1; profile <= 3; ++profile)
+    /* A profile 4 control needs at most the profile 2 set to compare against; the
+     * controls that fail on the class table need none. */
+    for (profile = 1; profile <= 3; ++profile) {
+        if (p4_control && (profile != 2 || p4_control <= 3)) continue;
         if (run_profile(m, snapshot, before, profile, &results[profile])) return 1;
+    }
+    if (p4_control) memcpy(&results[3], &results[2], sizeof(results[3]));
     for (word = 0; word < 65536u; ++word)
         if (results[2].accepted[word] != results[3].accepted[word]) {
             fprintf(stderr, "profile_mismatch: word=%04x profiles 2 and 3 disagree\n", (unsigned)word);
             return 1;
         }
+    /* The profile 1 to 3 controls do not need the profile 4 run: it has its own. */
+    if (!statement && (p4_control || !(drop_evidence || misclassify || grow_profile1))) {
+        unsigned accepted4 = 0;
+        const int status = run_profile4(m, snapshot, before, results[2].accepted, p4_control, &accepted4);
+        if (status) return status;
+        (void)accepted4;
+        if (p4_control) return 0;     /* the control was not rejected */
+    }
     if (misclassify) {
         for (word = 0; word < 65536u; ++word)
             if (results[2].accepted[word] && jw_classify_opcode((uint16_t)word) == JW_CLASS_LEGAL) {
@@ -639,7 +976,7 @@ static int run_agreement(int drop_evidence, int misclassify, int grow_profile1, 
 
 int main(int argc, char **argv)
 {
-    int flip = 0, drop = 0, mis = 0, grow = 0;
+    int flip = 0, drop = 0, mis = 0, grow = 0, p4_control = 0;
     const char *statement = NULL;
     if (argc > 3) { fprintf(stderr, "usage\n"); return 2; }
     if (argc >= 2) {
@@ -647,10 +984,16 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[1], "--drop-evidence")) drop = 1;
         else if (!strcmp(argv[1], "--misclassify")) mis = 1;
         else if (!strcmp(argv[1], "--grow-profile1")) grow = 1;
+        else if (!strcmp(argv[1], "--p4-flip-class")) p4_control = 1;
+        else if (!strcmp(argv[1], "--p4-misclassify")) p4_control = 2;
+        else if (!strcmp(argv[1], "--p4-wrong-vector")) p4_control = 3;
+        else if (!strcmp(argv[1], "--p4-drop-evidence")) p4_control = 4;
+        else if (!strcmp(argv[1], "--p4-drop-class-row")) p4_control = 5;
         else if (!strcmp(argv[1], "--statement") && argc == 3) statement = argv[2];
         else { fprintf(stderr, "usage\n"); return 2; }
     }
     if (flip) jw_classify_flip(spots[0].word);
     if (class_mode()) return 1;
-    return run_agreement(drop, mis, grow, statement);
+    (void)xrows; (void)xfails; (void)xrefusals; (void)xillegal; (void)xmove_sr_refused;
+    return run_agreement(drop, mis, grow, p4_control, statement);
 }

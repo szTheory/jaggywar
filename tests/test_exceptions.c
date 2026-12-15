@@ -365,6 +365,31 @@ static int move_from_sr_matrix(jw_machine *m)
     return 0;
 }
 
+/* A row of the profile 4 form tables carries FORM_VECTOR exactly when the first
+ * word of some hand row of this file matches it. */
+static int vector_flags(void)
+{
+    unsigned i, r, rows = 0;
+    for (r = 0; r < 2; ++r) {
+        const breadth_form *table = r ? p4_class_rows : p4_added_rows;
+        const unsigned count = r ? P4_CLASS_ROWS : P4_ADDED_ROWS;
+        for (i = 0; i < count; ++i) {
+            size_t k;
+            int executed = 0;
+            for (k = 0; k < sizeof(xrows)/sizeof(xrows[0]); ++k)
+                if ((xrows[k].words[0] & table[i].mask) == table[i].value) executed = 1;
+            if (executed != ((table[i].flags & FORM_VECTOR) != 0)) {
+                fprintf(stderr, "vector_flag: row \"%s\" is %s by a hand row\n", table[i].name,
+                        executed ? "executed" : "not executed");
+                return 1;
+            }
+            ++rows;
+        }
+    }
+    printf("%u profile 4 form rows: vector flags agree with the hand rows\n", rows);
+    return 0;
+}
+
 /* Negative controls. Each runs a deliberately wrong expectation through the same
  * runner and must see it rejected; the process then exits 1 with the marker. */
 static int control(const char *mode, jw_machine *m, jw_machine *other)
@@ -434,7 +459,7 @@ int main(int argc, char **argv)
     int status;
     CHECK(other && jw_machine_create(&config, &m) == JW_OK);
     if (argc == 1) status = surface() || lifecycle() || exception_rows(m, other) || tracer() || predicate_agreement() ||
-                 privilege_matrix(m, other) || move_from_sr_matrix(m);
+                 privilege_matrix(m, other) || move_from_sr_matrix(m) || vector_flags();
     else if (argc == 4 && !strcmp(argv[1], "--identity"))
         status = run_identity(argv[2], 0) || run_identity(argv[3], 0);
     else if (argc == 4 && !strcmp(argv[1], "--expect-wrong-identity"))
