@@ -516,7 +516,7 @@ static const row rows[] = {
      .words = {0x4af9, 0x0000, 0x1830}, .sr = 0x2700, .sr_after = 0x2708, .pc_after = 0x1006,
      .ram = {{0x1830, 1, 0xff}}},
     /* TRAPV, PRM section 4 (4-191): with V clear nothing happens but the PC
-     * advance. With V set the manual takes the TRAPV exception; that is Phase 19,
+     * advance. With V set the manual takes the TRAPV exception; that is later exception work,
      * so until then the instruction faults as an unsupported opcode with nothing
      * changed (the failure table holds that row). */
     {.name = "trapv with V clear and CCR 0x00 only advances the PC", .diagnostic = OPCODE,
@@ -1649,10 +1649,10 @@ static const failure failures[] = {
     {.name = "move.w (A0),CCR from outside RAM", .words = {0x44d0}, .regs = {{A0, 0x200000}},
      .fault = JW_FAULT_ADDRESS, .address = 0x200000},
     /* TAS, Scc, NEGX, NBCD and the modifying bit operations are read-modify-write
-     * and require RAM (D-06): a device or out-of-RAM address faults at that address
+     * and require RAM: a device or out-of-RAM address faults at that address
      * with nothing read, written or stepped. TRAPV with V set (CCR 0x1f here) is
      * the unsupported-opcode fault at the instruction, the exception being
-     * Phase 19. */
+     * later exception work. */
     {.name = "trapv with V set faults as an unsupported opcode at the instruction", .words = {0x4e76},
      .fault = JW_FAULT_UNSUPPORTED_OPCODE, .address = 0x1000},
     {.name = "tas (A0) at a device address", .words = {0x4ad0}, .regs = {{A0, 0xf00000}},

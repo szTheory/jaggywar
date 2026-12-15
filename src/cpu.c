@@ -573,7 +573,7 @@ static int condition_true(uint32_t sr, uint32_t condition)
     }
 }
 /* NEGX, NBCD, TAS and Scc: one data-alterable operand read, changed and written
- * back. A memory operand is a read-modify-write and requires RAM (D-06), so a
+ * back. A memory operand is a read-modify-write and requires RAM, so a
  * device register is never read and written in one instruction. */
 static int rmw_unary_step(const jw_machine *m, jw_state *s, uint32_t op, uint32_t *address,
                           jw_writes *writes)
@@ -653,7 +653,7 @@ static int jump_step(const jw_machine *m, jw_state *s, uint32_t op, uint32_t pc,
     int resolved;
     if (op==0x4e76) {
         /* V clear: only the PC advances. V set takes the TRAPV exception, which
-         * belongs to the exception work (Phase 19); until then the instruction
+         * belongs to the later exception work; until then the instruction
          * faults as an unsupported opcode at its own address with nothing changed. */
         if (!(s->sr&2)) return 1;
         *address=pc;*fault_kind=JW_FAULT_UNSUPPORTED_OPCODE;

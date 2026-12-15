@@ -428,8 +428,8 @@ files that belong to that pair are left out as addressing mode not listed. Every
 pair is one form and its compared count is pinned. Cases left out are raised
 address errors of the memory forms only: ASL.w 279, ASR.w 283, LSL.w 262, LSR.w
 288, ROL.w 291, ROR.w 297, ROXL.w 272 and ROXR.w 276; privilege, written status
-and divide by zero remove none. The slices together are 2,411,445 bytes, within
-the 2.5 MiB cap. The cases are MAME-generated and MIT-licensed
+and divide by zero remove none. The slices together are 2,411,445 bytes
+(about 2.3 MiB). The cases are MAME-generated and MIT-licensed
 (`tests/SingleStepTests-MIT.txt`) like the other slices.
 
 The shifts and rotates follow the manual's operation diagrams. A register count
