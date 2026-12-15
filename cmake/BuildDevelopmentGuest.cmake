@@ -55,7 +55,7 @@ if(DEFINED JW_GUEST_SPEC AND NOT "${JW_GUEST_SPEC}" STREQUAL "")
       message(FATAL_ERROR "Guest spec is missing JW_GUEST_${key}")
     endif()
   endforeach()
-  if(NOT JW_GUEST_ID MATCHES "^(timed|catch|colorcard|bitmap320)$" OR
+  if(NOT JW_GUEST_ID MATCHES "^(timed|catch|colorcard|bitmap320|exceptions)$" OR
      NOT JW_GUEST_SOURCE STREQUAL "fixtures/development/${JW_GUEST_ID}.s" OR
      NOT JW_GUEST_LAYOUT STREQUAL "fixtures/development/layout.ld" OR
      NOT JW_GUEST_HEX STREQUAL "fixtures/development/${JW_GUEST_ID}.hex")
