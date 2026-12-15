@@ -413,7 +413,109 @@ static int run_profile(jw_machine *m, jw_machine *snapshot, jw_machine *before, 
     return 0;
 }
 
-/* ---- Statements ------------------------------------------------------- */
+
+/* ---- Generated statements --------------------------------------------- */
+
+/* 8897 prints as 8,897. */
+static const char *grouped(unsigned value)
+{
+    static char buffers[8][16];
+    static unsigned next;
+    char digits[16], *out = buffers[next++ % 8u];
+    unsigned length = (unsigned)snprintf(digits, sizeof(digits), "%u", value), i, o = 0;
+    for (i = 0; i < length; ++i) {
+        if (i && (length - i) % 3u == 0) out[o++] = ',';
+        out[o++] = digits[i];
+    }
+    out[o] = 0;
+    return out;
+}
+
+static int compare_names(const void *a, const void *b)
+{
+    return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+/* The block for docs/supported.md. Every figure comes from the tables and the
+ * measured accepted set. */
+static void print_summary(unsigned accepted1, unsigned accepted2, unsigned privileged, unsigned unimplemented,
+                          const uint8_t *accepted)
+{
+    const char *names[512];
+    unsigned name_count = 0, i, flagged_rows = 0, corpus = 0, vector = 0, other = 0;
+    uint32_t word;
+    for (word = 0; word < 65536u; ++word) {
+        jw_opcode_class c = jw_classify_opcode((uint16_t)word);
+        const char *name;
+        if ((c != JW_CLASS_LEGAL && c != JW_CLASS_PRIVILEGED) || accepted[word]) continue;
+        name = jw_classify_mnemonic((uint16_t)word);
+        for (i = 0; i < name_count; ++i) if (!strcmp(names[i], name)) break;
+        if (i == name_count && name_count < 512u) names[name_count++] = name;
+    }
+    qsort(names, name_count, sizeof(names[0]), compare_names);
+    for (i = 0; i < evidence_count; ++i)
+        if (evidence_rows[i].kind != KIND_PAIR) {
+            ++other;
+            if (evidence_rows[i].flags & FORM_CORPUS) ++corpus;
+            if (evidence_rows[i].flags & FORM_VECTOR) ++vector;
+        }
+    flagged_rows = other;
+    printf("The partial CPU decoder accepts %s of the %s opcode words on profiles 2 and 3 (%s legal and %s privileged) and %s on profile 1.\n",
+           grouped(accepted2), grouped(65536u), grouped(accepted2 - privileged), grouped(privileged), grouped(accepted1));
+    printf("The Programmer's Reference Manual defines %s further legal or privileged words for the plain MC68000 that no profile accepts; they are unimplemented and fault.\n",
+           grouped(unimplemented));
+    printf("The other %s words are illegal (%s), line-A (%s) or line-F (%s) and fault too.\n",
+           grouped(class_counts[JW_CLASS_ILLEGAL] + class_counts[JW_CLASS_LINE_A] + class_counts[JW_CLASS_LINE_F]),
+           grouped(class_counts[JW_CLASS_ILLEGAL]), grouped(class_counts[JW_CLASS_LINE_A]),
+           grouped(class_counts[JW_CLASS_LINE_F]));
+    printf("Every word that is not accepted faults with `JW_FAULT_UNSUPPORTED_OPCODE` and changes nothing but the fault record.\n\n");
+    printf("The accepted set is covered by %s form rows: %s pairs of `tests/cpu_pairs.h` and %s further rows, of which %s carry a pinned corpus case and %s a hand-derived vector.\n",
+           grouped(evidence_count), grouped((unsigned)PAIRS), grouped(flagged_rows), grouped(corpus), grouped(vector));
+    printf("Every accepted word matches a row, every row matches an accepted word, and the classification is the manual-derived table described under Opcode classification in the native contract.\n\n");
+    printf("Not-implemented instructions, meaning manual instruction names with at least one legal or privileged word that is not accepted (an instruction listed here may still be partly implemented): ");
+    for (i = 0; i < name_count; ++i) printf("%s%s", i ? ", " : "", names[i]);
+    printf(".\n");
+}
+
+/* The block for docs/native-contract.md: one list line per leading name, with its
+ * distinct operand forms in order of first appearance. */
+static void print_forms(void)
+{
+    const char *leads[MAX_EVIDENCE];
+    char names[MAX_EVIDENCE][48];
+    unsigned lead_count = 0, i, j, k;
+    for (i = 0; i < evidence_count; ++i) {
+        const char *name = evidence_rows[i].name, *space = strchr(name, ' ');
+        size_t length = space ? (size_t)(space - name) : strlen(name);
+        char lead[48];
+        if (length >= sizeof(lead)) length = sizeof(lead) - 1;
+        memcpy(lead, name, length);
+        lead[length] = 0;
+        for (j = 0; j < lead_count; ++j) if (!strcmp(names[j], lead)) break;
+        if (j == lead_count) {
+            memcpy(names[lead_count], lead, length + 1);
+            leads[lead_count] = names[lead_count];
+            ++lead_count;
+        }
+    }
+    for (j = 0; j < lead_count; ++j) {
+        unsigned printed = 0;
+        const char *seen[MAX_EVIDENCE];
+        printf("- `%s`", leads[j]);
+        for (i = 0; i < evidence_count; ++i) {
+            const char *name = evidence_rows[i].name, *space = strchr(name, ' ');
+            size_t length = space ? (size_t)(space - name) : strlen(name);
+            if (strlen(leads[j]) != length || strncmp(name, leads[j], length) || !space) continue;
+            for (k = 0; k < printed; ++k) if (!strcmp(seen[k], space + 1)) break;
+            if (k < printed) continue;
+            seen[printed++] = space + 1;
+            printf("%s %s", printed == 1 ? ":" : ";", space + 1);
+        }
+        printf("\n");
+    }
+}
+
+/* ---- Agreement -------------------------------------------------------- */
 
 static int run_agreement(int drop_evidence, int misclassify, int grow_profile1, const char *statement)
 {
@@ -485,7 +587,7 @@ static int run_agreement(int drop_evidence, int misclassify, int grow_profile1, 
             ++dead;
         }
         refused_words += row_refused[i];
-        if (row_refused[i]) printf("row_refused: %s %04x/%04x words=%u\n", e->name, (unsigned)e->mask, (unsigned)e->value, row_refused[i]);
+        if (row_refused[i] && !statement) printf("row_refused: %s %04x/%04x words=%u\n", e->name, (unsigned)e->mask, (unsigned)e->value, row_refused[i]);
         if (e->kind == KIND_BREADTH && row_refused[i]) {
             fprintf(stderr, "breadth_row_refused: %s matches %u refused words\n", e->name, row_refused[i]);
             return 1;
@@ -510,6 +612,14 @@ static int run_agreement(int drop_evidence, int misclassify, int grow_profile1, 
         }
     }
     (void)covered_total;
+    if (statement) {
+        if (!strcmp(statement, "summary")) print_summary(accepted1, accepted2, privileged_accepted, unimplemented, results[2].accepted);
+        else print_forms();
+        jw_machine_destroy(m);
+        free(snapshot);
+        free(before);
+        return 0;
+    }
     printf("classes: legal=%u privileged=%u illegal=%u line-A=%u line-F=%u spots=%u\n",
            class_counts[JW_CLASS_LEGAL], class_counts[JW_CLASS_PRIVILEGED], class_counts[JW_CLASS_ILLEGAL],
            class_counts[JW_CLASS_LINE_A], class_counts[JW_CLASS_LINE_F], SPOTS);
@@ -521,7 +631,6 @@ static int run_agreement(int drop_evidence, int misclassify, int grow_profile1, 
     printf("outcomes: p2 retired=%u other_fault=%u unsupported=%u\n", results[2].retired,
            results[2].other_fault, results[2].unsupported);
     printf("elapsed_ms=%ld\n", (long)((clock()-started)*1000/CLOCKS_PER_SEC));
-    (void)statement;
     jw_machine_destroy(m);
     free(snapshot);
     free(before);

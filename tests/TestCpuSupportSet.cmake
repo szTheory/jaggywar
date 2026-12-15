@@ -1,0 +1,233 @@
+cmake_minimum_required(VERSION 3.20)
+# The supported-set statement and the CPU wording of the public documents.
+#   JW_SOURCE_DIR  repository root (required)
+#   JW_CLASSES     the jw-test-opcode-classes executable (required)
+#   JW_TEST_DIR    scratch directory for the controls (required unless JW_MODE is check)
+#   JW_DOC_ROOT    root holding the files to check (default JW_SOURCE_DIR)
+#   JW_MODE        check runs only the checks on JW_DOC_ROOT; otherwise the checks
+#                  run on the source tree and then every control runs
+# Every failure reports a JW_CPU_DOCS: marker on stderr.
+#
+# Maintenance rule: after a form row is added to tests/cpu_pairs.h or
+# tests/cpu_breadth.h, regenerate both blocks and paste them between their
+# markers. The test fails until that is done:
+#   jw-test-opcode-classes --statement summary   -> docs/supported.md,
+#       between the jw:cpu-summary markers
+#   jw-test-opcode-classes --statement forms     -> docs/native-contract.md,
+#       between the jw:cpu-forms markers
+if(NOT DEFINED JW_SOURCE_DIR OR "${JW_SOURCE_DIR}" STREQUAL "")
+  message(FATAL_ERROR "JW_CPU_DOCS: JW_SOURCE_DIR is required")
+endif()
+if(NOT DEFINED JW_CLASSES OR NOT EXISTS "${JW_CLASSES}")
+  message(FATAL_ERROR "JW_CPU_DOCS: JW_CLASSES is required and must exist")
+endif()
+if(NOT DEFINED JW_DOC_ROOT OR "${JW_DOC_ROOT}" STREQUAL "")
+  set(JW_DOC_ROOT "${JW_SOURCE_DIR}")
+endif()
+if(NOT DEFINED JW_MODE)
+  set(JW_MODE "full")
+endif()
+if(NOT JW_MODE STREQUAL "check" AND (NOT DEFINED JW_TEST_DIR OR "${JW_TEST_DIR}" STREQUAL ""))
+  message(FATAL_ERROR "JW_CPU_DOCS: JW_TEST_DIR is required")
+endif()
+
+# Documents that describe the CPU: each must call it partial.
+set(JW_CPU_DOCUMENTS README.md docs/supported.md docs/native-contract.md docs/development-guest.md)
+# Documents that mention the 68000 without describing the CPU, each with the reason.
+set(JW_INCIDENTAL_DOCUMENTS
+  "docs/av-diagnostic.md|mentions the real 68000 only to disclaim modelling of its bus hazards and cycles"
+  "docs/diagnostic.md|cites the manual for the hand-derived values of one diagnostic program, not for CPU coverage")
+
+function(read_doc root relative out)
+  if(NOT EXISTS "${root}/${relative}")
+    message(FATAL_ERROR "JW_CPU_DOCS: ${relative} is missing")
+  endif()
+  file(READ "${root}/${relative}" text)
+  string(REPLACE "\r\n" "\n" text "${text}")
+  set(${out} "${text}" PARENT_SCOPE)
+endfunction()
+
+# The text between two marker comments, without the newline after the opener
+# and the newline before the closer.
+function(block_of text name where out)
+  set(opener "<!-- jw:${name}:begin -->\n")
+  set(closer "<!-- jw:${name}:end -->")
+  string(FIND "${text}" "${opener}" begin)
+  string(FIND "${text}" "${closer}" end)
+  if(begin EQUAL -1 OR end EQUAL -1 OR end LESS begin)
+    message(FATAL_ERROR "JW_CPU_DOCS: ${where} has no jw:${name} block")
+  endif()
+  string(LENGTH "${opener}" opener_length)
+  math(EXPR start "${begin} + ${opener_length}")
+  math(EXPR length "${end} - ${start}")
+  if(length LESS 1)
+    message(FATAL_ERROR "JW_CPU_DOCS: ${where} has an empty jw:${name} block")
+  endif()
+  string(SUBSTRING "${text}" ${start} ${length} block)
+  set(${out} "${block}" PARENT_SCOPE)
+endfunction()
+
+function(generated kind out)
+  execute_process(COMMAND "${JW_CLASSES}" --statement ${kind}
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 60)
+  if(NOT result STREQUAL "0" OR "${output}" STREQUAL "")
+    message(FATAL_ERROR "JW_CPU_DOCS: jw-test-opcode-classes --statement ${kind} failed (${result}): ${error}")
+  endif()
+  string(REPLACE "\r\n" "\n" output "${output}")
+  set(${out} "${output}" PARENT_SCOPE)
+endfunction()
+
+function(check_blocks root)
+  read_doc("${root}" docs/supported.md page)
+  read_doc("${root}" docs/native-contract.md contract)
+  block_of("${page}" cpu-summary docs/supported.md shown)
+  generated(summary expected)
+  if(NOT "${shown}" STREQUAL "${expected}")
+    message(FATAL_ERROR "JW_CPU_DOCS: the jw:cpu-summary block of docs/supported.md differs from 'jw-test-opcode-classes --statement summary'; regenerate it")
+  endif()
+  block_of("${contract}" cpu-forms docs/native-contract.md shown)
+  generated(forms expected)
+  if(NOT "${shown}" STREQUAL "${expected}")
+    message(FATAL_ERROR "JW_CPU_DOCS: the jw:cpu-forms block of docs/native-contract.md differs from 'jw-test-opcode-classes --statement forms'; regenerate it")
+  endif()
+endfunction()
+
+function(check_partial root)
+  foreach(document IN LISTS JW_CPU_DOCUMENTS)
+    read_doc("${root}" "${document}" text)
+    string(FIND "${text}" "partial" at)
+    if(at EQUAL -1)
+      message(FATAL_ERROR "JW_CPU_DOCS: ${document} describes the CPU and does not say it is partial")
+    endif()
+  endforeach()
+  read_doc("${root}" docs/supported.md page)
+  string(FIND "${page}" "The CPU is partial." at)
+  if(at EQUAL -1)
+    message(FATAL_ERROR "JW_CPU_DOCS: docs/supported.md does not say 'The CPU is partial.'")
+  endif()
+endfunction()
+
+# Every document that names the 68000 is a CPU document or a recorded exception.
+function(check_coverage root)
+  set(known ${JW_CPU_DOCUMENTS})
+  foreach(entry IN LISTS JW_INCIDENTAL_DOCUMENTS)
+    string(REPLACE "|" ";" parts "${entry}")
+    list(GET parts 0 path)
+    list(APPEND known "${path}")
+  endforeach()
+  file(GLOB pages RELATIVE "${root}" "${root}/docs/*.md")
+  foreach(page README.md ${pages})
+    read_doc("${root}" "${page}" text)
+    string(FIND "${text}" "68000" at)
+    if(NOT at EQUAL -1 AND NOT page IN_LIST known)
+      message(FATAL_ERROR "JW_CPU_DOCS: ${page} mentions the 68000 and is neither a CPU document nor a recorded incidental one")
+    endif()
+  endforeach()
+endfunction()
+
+# Every committed corpus slice has its digest recorded in the contract.
+function(check_digests root)
+  read_doc("${root}" docs/native-contract.md contract)
+  file(GLOB slices "${JW_SOURCE_DIR}/tests/data/*")
+  list(LENGTH slices count)
+  if(count LESS 1)
+    message(FATAL_ERROR "JW_CPU_DOCS: tests/data holds no corpus slice")
+  endif()
+  foreach(slice IN LISTS slices)
+    file(SHA256 "${slice}" digest)
+    string(FIND "${contract}" "${digest}" at)
+    if(at EQUAL -1)
+      get_filename_component(name "${slice}" NAME)
+      message(FATAL_ERROR "JW_CPU_DOCS: docs/native-contract.md does not record the SHA-256 of tests/data/${name}")
+    endif()
+  endforeach()
+endfunction()
+
+# No private locator, home path or local directory name in a public document.
+# The strings are assembled from fragments so this file never holds them.
+function(check_private root)
+  set(forbidden ".plan" "ning" "/Us" "ers/" ".lo" "cal/" "Application " "Support" "/ho" "me/")
+  file(GLOB pages RELATIVE "${root}" "${root}/docs/*.md")
+  list(LENGTH forbidden total)
+  foreach(page README.md ${pages})
+    read_doc("${root}" "${page}" text)
+    set(index 0)
+    while(index LESS total)
+      math(EXPR next "${index} + 1")
+      list(GET forbidden ${index} head)
+      list(GET forbidden ${next} tail)
+      string(FIND "${text}" "${head}${tail}" at)
+      if(NOT at EQUAL -1)
+        message(FATAL_ERROR "JW_CPU_DOCS: ${page} contains a private locator, home path or local directory name")
+      endif()
+      math(EXPR index "${index} + 2")
+    endwhile()
+  endforeach()
+endfunction()
+
+function(run_checks root)
+  check_blocks("${root}")
+  check_partial("${root}")
+  check_coverage("${root}")
+  check_digests("${root}")
+  check_private("${root}")
+endfunction()
+
+if(JW_MODE STREQUAL "check")
+  run_checks("${JW_DOC_ROOT}")
+  return()
+endif()
+
+run_checks("${JW_SOURCE_DIR}")
+
+set(control_count 0)
+# Copy the checked documents into a scratch root, change one string, and require
+# the checks to fail with a JW_CPU_DOCS: marker that contains the expected text.
+# An empty `file` adds a new document instead.
+function(control name file find replace expected)
+  set(root "${JW_TEST_DIR}/cpu-set/${name}")
+  file(REMOVE_RECURSE "${root}")
+  file(MAKE_DIRECTORY "${root}")
+  file(COPY "${JW_SOURCE_DIR}/README.md" DESTINATION "${root}")
+  file(COPY "${JW_SOURCE_DIR}/docs" DESTINATION "${root}")
+  if("${file}" STREQUAL "")
+    file(WRITE "${root}/docs/extra-note.md" "# Note\n\nThe 68000 is mentioned here.\n")
+  else()
+    file(READ "${root}/${file}" before)
+    string(REPLACE "${find}" "${replace}" after "${before}")
+    if(after STREQUAL before)
+      message(FATAL_ERROR "JW_CPU_DOCS: control ${name} did not change ${file}")
+    endif()
+    file(WRITE "${root}/${file}" "${after}")
+  endif()
+  execute_process(COMMAND "${CMAKE_COMMAND}" -DJW_SOURCE_DIR=${JW_SOURCE_DIR} -DJW_CLASSES=${JW_CLASSES}
+      -DJW_MODE=check -DJW_DOC_ROOT=${root} -P "${CMAKE_CURRENT_LIST_FILE}"
+    RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE errors)
+  if(NOT result STREQUAL "1")
+    message(FATAL_ERROR "JW_CPU_DOCS: control ${name} exited ${result}, expected 1: ${errors}")
+  endif()
+  string(REGEX REPLACE "[ \n\t]+" " " errors "${errors}")
+  string(FIND "${errors}" "JW_CPU_DOCS:" marker)
+  string(FIND "${errors}" "${expected}" reason)
+  if(marker EQUAL -1 OR reason EQUAL -1)
+    message(FATAL_ERROR "JW_CPU_DOCS: control ${name} failed without '${expected}': ${errors}")
+  endif()
+  math(EXPR count "${control_count} + 1")
+  set(control_count ${count} PARENT_SCOPE)
+endfunction()
+
+# One digit of the summary block: the first count.
+read_doc("${JW_SOURCE_DIR}" docs/supported.md page)
+string(REGEX MATCH "decoder accepts [0-9,]+ of" first_count "${page}")
+if("${first_count}" STREQUAL "")
+  message(FATAL_ERROR "JW_CPU_DOCS: the summary block has no accepted count to mutate")
+endif()
+string(REPLACE "decoder accepts " "decoder accepts 9" mutated_count "${first_count}")
+# One line of the forms block: the NOP line.
+control(summary-digit docs/supported.md "${first_count}" "${mutated_count}" "jw:cpu-summary block of docs/supported.md differs")
+control(forms-line docs/native-contract.md "- `nop`\n" "" "jw:cpu-forms block of docs/native-contract.md differs")
+control(no-partial-readme README.md "partial" "limited" "README.md describes the CPU and does not say it is partial")
+control(no-slice-digest docs/native-contract.md "64d4024b373e9c9cadeb1cb6b3d4009d88e908722cf6ef0fe86343cf449a83f7" "digest-removed" "does not record the SHA-256 of tests/data/m68000-breadth-1.bin")
+control(unlisted-document "" "" "" "extra-note.md mentions the 68000")
+
+message(STATUS "JW_CPU_DOCS: ${control_count} controls ran")

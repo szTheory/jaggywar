@@ -152,6 +152,9 @@ require their later scoped evidence; this profile proves only bounded admission
 and the authored two-instruction public-API path. The timed extension below is
 separate evidence for the selected useful output and scheduler behavior.
 
+The 68000 here is partial: the [support page](supported.md#the-68000-cpu) states
+the exact set of opcode words it accepts and the instructions it lacks.
+
 ## Useful timed source guest
 
 [`timed.s`](../fixtures/development/timed.s) is an original assembly probe. It
