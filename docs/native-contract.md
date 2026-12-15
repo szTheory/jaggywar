@@ -363,6 +363,25 @@ plus 401 AND.l and 388 NOT.b cases of pairs that belong to the first slice
 remove none. The cases are MAME-generated and MIT-licensed
 (`tests/SingleStepTests-MIT.txt`) like the other slices.
 
+The fourth addition is `tests/data/m68000-breadth-4.bin` (SHA-256
+`e05a932bc605e07dddc2bd48fa6ab0168a43def2dc1505d585fdd434b96fc82c`) from the
+same upstream commit, written with `--set unary`. It holds 12 families with 200
+compared cases each, 2,400 in all: NEGX in byte, word and long size, NBCD, Scc
+(the condition field is free, so each pair covers all sixteen conditions), BCHG,
+BCLR and BSET in the dynamic and static forms, the rest of BTST (BTST+: the
+dynamic form over every data mode and the static form over every data mode
+except the immediate), JMP over the seven control modes, MULS.W over the 11 data
+modes and MOVE to CCR over the 11 data modes. Every pair is one
+effective-address mode of one form and its compared count is pinned. BTST+ reads
+the BTST source file again and leaves out the pair the first slice already
+lists (BTST #imm,Dn). Cases left out are raised address errors only: NEGX.w 963,
+NEGX.l 957, JMP 1,228, MULS 952 and MOVE to CCR 996, plus 40 BTST cases of the
+pair that belongs to the first slice (addressing mode not listed); privilege,
+written status and divide by zero remove none. TAS and TRAPV are not in the
+vendored corpus because the upstream marks both as not verified. The cases are
+MAME-generated and MIT-licensed (`tests/SingleStepTests-MIT.txt`) like the other
+slices.
+
 The manual lists the N and V flags of ABCD and SBCD as Undefined, and it does not
 define the result for invalid decimal digits. The decoder follows the corpus for
 those: N is bit 7 of the result, V is set by bit 7 of the result against bit 7 of
@@ -397,6 +416,7 @@ python3 -I tools/make_m68000_slice.py CORPUS_DIRECTORY tests/data/m68000-slice.b
 python3 -I tools/make_m68000_slice.py --set tracer CORPUS_DIRECTORY tests/data/m68000-breadth-1.bin
 python3 -I tools/make_m68000_slice.py --set stack CORPUS_DIRECTORY tests/data/m68000-breadth-2.bin
 python3 -I tools/make_m68000_slice.py --set ea CORPUS_DIRECTORY tests/data/m68000-breadth-3.bin
+python3 -I tools/make_m68000_slice.py --set unary CORPUS_DIRECTORY tests/data/m68000-breadth-4.bin
 ```
 
 The script lists the files a set needs with `--list-sources SET`.

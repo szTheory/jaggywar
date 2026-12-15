@@ -75,16 +75,18 @@ def ea_pairs(value, modes, register_field=False):
 
     Modes 0 to 6 give mask 0xFFF8 (0xF1F8 when bits 11-9 vary); the names
     absw, absl, pcd16, pcidx and imm give the mode-7 forms with mask 0xFFFF
-    (0xF1FF)."""
+    (0xF1FF). register_field may also be an integer: the opcode bits left free
+    (0x0F00 for the condition field of Scc, mask 0xF0F8)."""
     mode7 = {"absw": 0, "absl": 1, "pcd16": 2, "pcidx": 3, "imm": 4}
+    free = 0 if not register_field else 0x0E00 if register_field is True else register_field
     pairs = []
     for mode in modes:
         if isinstance(mode, int):
             require(0 <= mode <= 6, "mode out of range")
-            pairs.append((0xF1F8 if register_field else 0xFFF8, value | mode << 3))
+            pairs.append((0xFFF8 & ~free, value | mode << 3))
         else:
             require(mode in mode7, "unknown mode " + mode)
-            pairs.append((0xF1FF if register_field else 0xFFFF, value | 0x38 | mode7[mode]))
+            pairs.append((0xFFFF & ~free, value | 0x38 | mode7[mode]))
     return pairs
 
 
@@ -94,6 +96,8 @@ MODE_TEXT = {0: "Dn", 2: "(An)", 3: "(An)+", 4: "-(An)", 5: "d16(An)", 6: "d8(An
 DATA = [0, 2, 3, 4, 5, 6, "absw", "absl", "pcd16", "pcidx", "imm"]
 MALT = [2, 3, 4, 5, 6, "absw", "absl"]
 DALT = [0] + MALT
+# Control modes: the effective addresses JMP and JSR may name.
+CTRL = [2, 5, 6, "absw", "absl", "pcd16", "pcidx"]
 
 
 def extension_words(mode, size):
@@ -105,7 +109,8 @@ def extension_words(mode, size):
     return 1 if mode in (5, 6, "absw", "pcd16", "pcidx") else 0
 
 
-def named_pairs(mnemonic, prm, shape, value, modes, size, register_field=False, skip=(), immediate=False):
+def named_pairs(mnemonic, prm, shape, value, modes, size, register_field=False, skip=(), immediate=False,
+                suffix=None):
     """Pairs of one instruction form with names and word counts, in mode order.
 
     shape is "ea,Dn", "Dn,ea", "#imm,ea" or "ea" and gives the name text; value
@@ -113,14 +118,16 @@ def named_pairs(mnemonic, prm, shape, value, modes, size, register_field=False, 
     cited as evidence; `skip` lists modes left out
     because another slice already owns the pair. Names follow tests/cpu_pairs.h,
     size letter after the mnemonic."""
-    suffix = {1: "b", 2: "w", 4: "l"}[size]
+    if suffix is None:
+        suffix = {1: "b", 2: "w", 4: "l"}[size]
     out = []
     for mode in modes:
         if mode in skip:
             continue
         mask, word = ea_pairs(value, [mode], register_field)[0]
         place = MODE_TEXT[mode]
-        text = {"ea,Dn": place + ",Dn", "Dn,ea": "Dn," + place, "#imm,ea": "#imm," + place, "ea": place}[shape]
+        text = {"ea,Dn": place + ",Dn", "Dn,ea": "Dn," + place, "#imm,ea": "#imm," + place, "ea": place,
+                "ea,CCR": place + ",CCR"}[shape]
         words = 1 + extension_words(mode, size) + (extension_words("imm", size) if immediate else 0)
         out.append((mask, word, mnemonic + suffix + " " + text, words, prm))
     return out
@@ -309,7 +316,45 @@ EA = [
               [named_pairs("divs", "DIVS", "ea,Dn", 0x81C0, DATA, 2, True)]),
 ]
 
-SETS = {"base": BASE, "tracer": TRACER, "stack": STACK, "ea": EA}
+def unary_family(name, stem, digest, *groups):
+    return ea_family(name, stem, digest, groups)
+
+
+UNARY = [
+    unary_family("NEGX.b", "NEGX.b", "d01e2e4f9b9e453fbd43f3d4cda6b818ad1e26554cd21cc096e25f8c3b1f49c3",
+                 named_pairs("negx", "NEGX", "ea", 0x4000, DALT, 1)),
+    unary_family("NEGX.w", "NEGX.w", "8a85da17cd533d9444d78bb891620569b864da8c969f3a9330373e8d55a8c4d6",
+                 named_pairs("negx", "NEGX", "ea", 0x4040, DALT, 2)),
+    unary_family("NEGX.l", "NEGX.l", "ca59b55f388fe4d6849c4379fafb068ce2ef3d2fc6702898ed5aa63413c48d58",
+                 named_pairs("negx", "NEGX", "ea", 0x4080, DALT, 4)),
+    unary_family("NBCD", "NBCD", "de37b0a1706048ff0bfb5894996c60d4be2a83aadfd59a12160a3a08982139d4",
+                 named_pairs("nbcd", "NBCD", "ea", 0x4800, DALT, 1, suffix="")),
+    # The condition field, bits 11-8, is free: each pair covers all sixteen conditions.
+    unary_family("Scc", "Scc", "5937ecdc30935cae65c9d6e2edce144eb7ea082660533d99f13df848e3648686",
+                 named_pairs("scc", "Scc", "ea", 0x50C0, DALT, 1, 0x0F00, suffix="")),
+    unary_family("BCHG", "BCHG", "a5508b0dda62f57553e7d4d7a4cb6fd2cf1f16c27d8beb883a6978853ed3a285",
+                 named_pairs("bchg", "BCHG", "Dn,ea", 0x0140, DALT, 1, True, suffix=""),
+                 named_pairs("bchg", "BCHG", "#imm,ea", 0x0840, DALT, 1, False, immediate=True, suffix="")),
+    unary_family("BCLR", "BCLR", "2a5ce0b7e656a74c4bf4eb6cf0bf52cf00a3717b34d853cd563545047853902f",
+                 named_pairs("bclr", "BCLR", "Dn,ea", 0x0180, DALT, 1, True, suffix=""),
+                 named_pairs("bclr", "BCLR", "#imm,ea", 0x0880, DALT, 1, False, immediate=True, suffix="")),
+    unary_family("BSET", "BSET", "90249455984d1b9fe03f85f4739a7535142653084b472fa8c17246aebdf57bab",
+                 named_pairs("bset", "BSET", "Dn,ea", 0x01C0, DALT, 1, True, suffix=""),
+                 named_pairs("bset", "BSET", "#imm,ea", 0x08C0, DALT, 1, False, immediate=True, suffix="")),
+    # The base slice already lists BTST #imm,Dn; the rest of BTST is read here again.
+    unary_family("BTST+", "BTST", "085509a4341a447a3b9c83ffd73bda15402ddb409e30e875e507a290ac32b074",
+                 named_pairs("btst", "BTST", "Dn,ea", 0x0100, DATA, 1, True, suffix=""),
+                 named_pairs("btst", "BTST", "#imm,ea", 0x0800, [m for m in DATA if m != "imm"], 1, False,
+                             skip=(0,), immediate=True, suffix="")),
+    unary_family("JMP", "JMP", "2d64918cd078fcb174a5bdb60a24141cecc982b89304dc8b3af68b4055feb5b4",
+                 named_pairs("jmp", "JMP", "ea", 0x4EC0, CTRL, 4, suffix="")),
+    unary_family("MULS", "MULS", "cbe138399d53590de3bdfd446d5cd13f11cd7a3753712405df2b130a62b18b2c",
+                 named_pairs("muls", "MULS", "ea,Dn", 0xC1C0, DATA, 2, True)),
+    unary_family("MOVEtoCCR", "MOVEtoCCR", "603ffea2c9109daa2358288934337a52976636c59d008a75a5ba71d70b304729",
+                 named_pairs("move", "MOVE to CCR", "ea,CCR", 0x44C0, DATA, 2)),
+]
+
+SETS = {"base": BASE, "tracer": TRACER, "stack": STACK, "ea": EA, "unary": UNARY}
 
 
 def normalise(entry):
