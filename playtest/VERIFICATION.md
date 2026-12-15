@@ -61,6 +61,26 @@ cmake \
   -P cmake/Verify.cmake
 ```
 
+## Run the check in the recorded container
+
+[`frontend-check/`](frontend-check/) records an x86-64 Linux environment that
+does all of the above for one commit. From the repository root:
+
+```sh
+sh playtest/frontend-check/run.sh HEAD "$cache_dir" "$output_dir"
+```
+
+It needs Docker with `linux/amd64` support and network access for the base
+image, Ubuntu packages and the two frontend downloads. `$cache_dir` keeps the
+downloads between runs and each is checked against the table above before use.
+`$output_dir` must be empty or absent; keep both directories out of tracked
+files. The run clones the commit, runs `cmake -P cmake/Verify.cmake`, packages
+the Release build and runs the installed check.
+
+`$output_dir` receives the archive, `evidence/` with `result.json` and
+screenshots, the gate receipt and `summary.txt`. The result belongs to the
+commit named in `summary.txt`, and only when it also says `status=passed`.
+
 The installed check records content, picture and launcher behavior through
 the pinned frontends. See the [playtest guide](STEAM-DECK.md) for physical
 Steam Deck checks and the user-owned ES-DE setup.
