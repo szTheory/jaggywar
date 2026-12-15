@@ -99,10 +99,133 @@ static int surface(void)
     return 0;
 }
 
+/* A profile 4 instance refuses envelopes naming profiles 1 to 3, and instances
+ * of profiles 1 to 3 refuse an envelope naming profile 4. Every cross pair of
+ * the four profiles is refused. */
+static int lifecycle(void)
+{
+    uint32_t instance, named;
+    uint8_t image[SMALL_BYTES];
+    for (instance = 1; instance <= 4; ++instance) {
+        for (named = 1; named <= 4; ++named) {
+            jw_machine *machine = NULL;
+            jw_state state;
+            jw_config config = {JW_API_VERSION, instance};
+            jw_status status;
+            CHECK(jw_machine_create(&config, &machine) == JW_OK);
+            small_envelope(image, named);
+            status = jw_machine_load(machine, image, sizeof(image));
+            if (named == instance) {
+                CHECK(status == JW_OK);
+                CHECK(jw_machine_inspect(machine, &state) == JW_OK && state.content == JW_LOADED);
+            } else {
+                CHECK(status == JW_UNSUPPORTED_PROFILE);
+                CHECK(jw_machine_inspect(machine, &state) == JW_OK && state.content != JW_LOADED);
+            }
+            jw_machine_destroy(machine);
+        }
+    }
+    return 0;
+}
+
+/* The identity differential. */
+typedef struct {
+    jw_machine *two, *four, *scratch;
+} pair;
+
+static int same_output(const jw_advance_result *a, const jw_advance_result *b)
+{
+    size_t row;
+    if (a->status != b->status || a->stop_reason != b->stop_reason || a->actual_steps != b->actual_steps ||
+        a->retired_instructions != b->retired_instructions || a->interrupt_entries != b->interrupt_entries ||
+        a->idle_ticks != b->idle_ticks || a->virtual_ticks != b->virtual_ticks) return 0;
+    if (a->video.valid != b->video.valid) return 0;
+    if (a->video.valid) {
+        if (a->video.width != b->video.width || a->video.height != b->video.height ||
+            a->video.stride_pixels != b->video.stride_pixels || a->video.field_index != b->video.field_index ||
+            a->video.interlaced != b->video.interlaced || a->video.format != b->video.format) return 0;
+        for (row = 0; row < a->video.height; ++row)
+            if (memcmp(a->video.pixels + row * a->video.stride_pixels, b->video.pixels + row * b->video.stride_pixels,
+                       a->video.width * sizeof(uint32_t))) return 0;
+    }
+    if (a->audio.valid != b->audio.valid) return 0;
+    if (a->audio.valid) {
+        if (a->audio.frames != b->audio.frames || a->audio.channels != b->audio.channels ||
+            a->audio.sample_rate != b->audio.sample_rate || a->audio.format != b->audio.format) return 0;
+        if (a->audio.frames &&
+            memcmp(a->audio.samples, b->audio.samples, a->audio.frames * a->audio.channels * sizeof(int16_t))) return 0;
+    }
+    return 1;
+}
+
+static int read_file(const char *path, uint8_t *bytes, size_t capacity, size_t *size)
+{
+    FILE *file = fopen(path, "rb");
+    if (!file) return 0;
+    *size = fread(bytes, 1, capacity, file);
+    if (ferror(file) || !feof(file)) { fclose(file); return 0; }
+    return fclose(file) == 0 && *size > 32;
+}
+
+/* Returns 0 when the pair stays equal for the whole schedule. A mismatch prints
+ * identity_mismatch with the chunk index. inject_after names a chunk after which
+ * one RAM byte of the profile 4 instance is flipped (negative control), or is
+ * zero for none. */
+static int run_identity(const char *path, unsigned inject_after)
+{
+    static const uint32_t schedule[] = {1, 7, 100, 4096};
+    static const uint32_t presses[] = {0, JW_PAD_A, JW_PAD_LEFT, 0, JW_PAD_RIGHT | JW_PAD_B, JW_PAD_A | JW_PAD_RIGHT, 0, JW_PAD_UP};
+    uint8_t *image = malloc((size_t)JW_MAX_CONTENT_BYTES + 1), *patched = malloc((size_t)JW_MAX_CONTENT_BYTES + 1);
+    size_t size;
+    pair p = {0};
+    uint64_t total = 0;
+    unsigned chunk = 0;
+    jw_config c2 = {JW_API_VERSION, 2}, c4 = {JW_API_VERSION, 4};
+    CHECK(image && patched);
+    CHECK(read_file(path, image, (size_t)JW_MAX_CONTENT_BYTES + 1, &size));
+    memcpy(patched, image, size);
+    put32(patched + 8, 4);
+    CHECK(jw_machine_create(&c2, &p.two) == JW_OK && jw_machine_create(&c4, &p.four) == JW_OK);
+    p.scratch = malloc(sizeof(*p.scratch));
+    CHECK(p.scratch);
+    CHECK(jw_machine_load(p.two, image, size) == JW_OK);
+    CHECK(jw_machine_load(p.four, patched, size) == JW_OK);
+    while (total < 1000000u) {
+        jw_input input;
+        jw_advance_result r2, r4;
+        uint32_t steps = schedule[chunk % 4];
+        input.pads[0] = presses[(chunk / 4) % 8];
+        input.pads[1] = presses[(chunk / 4 + 3) % 8];
+        (void)jw_machine_advance(p.two, steps, &input, &r2);
+        (void)jw_machine_advance(p.four, steps, &input, &r4);
+        memcpy(p.scratch, p.four, sizeof(*p.scratch));
+        p.scratch->profile_id = 2;
+        if (!same_output(&r2, &r4) || !same_machine(p.two, p.scratch)) {
+            fprintf(stderr, "identity_mismatch chunk=%u steps=%llu\n", chunk, (unsigned long long)total);
+            return 1;
+        }
+        total += r2.actual_steps;
+        ++chunk;
+        if (r2.actual_steps == 0) break;
+        if (inject_after && chunk == inject_after) p.four->ram[0x1ff000] ^= 1u;
+    }
+    CHECK(chunk > 8 && total > 0);
+    printf("identity_ok chunks=%u steps=%llu\n", chunk, (unsigned long long)total);
+    jw_machine_destroy(p.two);
+    jw_machine_destroy(p.four);
+    free(p.scratch);
+    free(image);
+    free(patched);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
-    (void)argv;
-    if (argc == 1) return surface();
-    fprintf(stderr, "usage: jw-test-exceptions [--identity CATCH COLORCARD]\n");
+    if (argc == 1) return surface() || lifecycle();
+    if (argc == 4 && !strcmp(argv[1], "--identity"))
+        return run_identity(argv[2], 0) || run_identity(argv[3], 0);
+    if (argc == 4 && !strcmp(argv[1], "--expect-wrong-identity"))
+        return run_identity(argv[2], 1);
+    fprintf(stderr, "usage: jw-test-exceptions [--identity CATCH COLORCARD | --expect-wrong-identity CATCH COLORCARD]\n");
     return 2;
 }
