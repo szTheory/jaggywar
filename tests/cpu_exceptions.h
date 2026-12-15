@@ -140,9 +140,9 @@ static const xrow xrows[] = {
     {"chk #imm", {0x41bc, 0x0010}, 0x2700, 0x8000, 0x18, 0x2400, {{D0, 0xffff}}, {{0}},
      0x7ffa, {0x27, 0x08, 0x00, 0x00, 0x10, 0x04}, 0x2708, 0x2400, 0x7ffa, {{0}}, 0, 0, 0},
     /* DIVU.W D1,D0 ($80C1) with D1.W 0: vector 5, slot $14. The project leaves the
-     * condition codes and D0 unchanged on a zero divisor because the pinned
-     * corpus does; the manual says C is cleared and N Z V are undefined, so this
-     * row follows the corpus (the oracle for it), not the manual. SR $2715 stacks
+     * condition codes and D0 unchanged on a zero divisor as a project choice;
+     * the pinned corpus has no divide-by-zero case, and the manual says C is
+     * cleared and N Z V are undefined, so this row follows neither. SR $2715 stacks
      * as 27 15; stacked PC $1002. */
     {"divu by zero", {0x80c1}, 0x2715, 0x8000, 0x14, 0x2500, {{D1, 0x55660000}}, {{0}},
      0x7ffa, {0x27, 0x15, 0x00, 0x00, 0x10, 0x02}, 0x2715, 0x2500, 0x7ffa, {{0}}, 0, 0, 0},

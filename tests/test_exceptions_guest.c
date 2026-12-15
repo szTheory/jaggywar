@@ -40,7 +40,7 @@
  * exception (S still as it was, T clear), so user-mode frames carry S clear.
  * CHK sets N from the sign of Dn and clears it above the bound, keeps X; the
  * pinned corpus fixes Z, V and C clear (the manual leaves them undefined).
- * Divide by zero leaves the condition codes unchanged: the project rule. */
+ * Divide by zero leaves the condition codes unchanged: a project choice. */
 static const uint32_t expected_log[] = {
     33,0x2700,0x1070,0x7000,0x1ffffa,    /* 106e trap #1, SR 0x2700, frame at 0x200000-6 */
     7,0x2702,0x1076,                      /* 1074 trapv with V set */
