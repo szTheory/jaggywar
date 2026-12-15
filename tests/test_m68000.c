@@ -6,8 +6,8 @@
  * tools/make_m68000_slice.py.
  *
  * usage: jw-test-m68000 SLICE [--only NAME[,NAME...]]
- *        [--expect-wrong | --raise-floor | --truncate]
- * The last three are controls that must make the comparison fail. */
+ *        [--expect-wrong | --raise-floor | --truncate | --wrong-pair | --repeat-case]
+ * The last five are controls that must make the comparison fail. */
 #include "cpu.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,12 +18,17 @@
 #define MAX_STORES 256u
 #define MAX_SLICE_BYTES (4u*1024u*1024u)
 #define FAMILIES 39u
+#define MAX_PAIRS 14u
+#define SELECTED_MAXIMUM 200u
 #define UPSTREAM_COMMIT "64b253116a3de04aaac4346c43680960dc9b67e5"
 
 enum { REG_D0, REG_A0 = 8, REG_USP = 15, REG_SSP, REG_SR, REG_PC, REGISTERS };
 
 typedef struct { uint32_t address, word; } ram_word;
-/* The minimum compared count of each family lives here, never in the data, so
+/* One listed instruction pair: a mask and value on the opcode word and its exact
+ * compared count. Mask FF00 is a byte displacement, so the low byte is nonzero. */
+typedef struct { uint16_t mask, value, cases; } pair_rule;
+/* The compared count of each family and pair lives here, never in the data, so
  * regenerating the slice cannot lower it. `bias` turns the upstream next
  * prefetch address into the next instruction address; `exact_status` compares
  * SR as written by the instruction. */
@@ -31,20 +36,59 @@ typedef struct {
     const char *name;
     uint32_t pinned, bias;
     int exact_status;
+    pair_rule pairs[MAX_PAIRS];
 } family_rule;
 static const family_rule families[FAMILIES] = {
-    {"ADDA.l", 200, 4, 0}, {"ADD.l", 200, 4, 0}, {"ADD.w", 132, 4, 0}, {"AND.l", 200, 4, 0},
-    {"ASR.l", 200, 4, 0}, {"Bcc", 200, 4, 0}, {"BTST", 40, 4, 0}, {"CLR.l", 200, 4, 0},
-    {"CLR.w", 200, 4, 0}, {"CMPA.l", 200, 4, 0}, {"CMP.l", 200, 4, 0}, {"CMP.w", 28, 4, 0},
-    {"DBcc", 72, 4, 0}, {"DIVU", 200, 4, 0}, {"JSR", 200, 4, 0}, {"LEA", 200, 4, 0},
-    {"LSL.l", 200, 4, 0}, {"LSR.l", 200, 4, 0}, {"MOVEA.l", 200, 4, 0}, {"MOVEA.w", 34, 4, 0},
-    {"MOVE.b", 51, 4, 0}, {"MOVE.l", 200, 4, 0}, {"MOVE.w", 113, 4, 0}, {"MOVEM.l", 200, 4, 0},
-    {"MOVE.q", 200, 4, 0}, {"MOVEtoSR", 6, 4, 1}, {"MULU", 200, 4, 0}, {"NEG.b", 200, 4, 0},
-    {"NEG.l", 200, 4, 0}, {"NOP", 200, 4, 0}, {"NOT.b", 200, 4, 0}, {"PEA", 182, 4, 0},
-    {"RTS", 200, 4, 0}, {"STOP", 200, 0, 1}, {"SUBA.l", 200, 4, 0}, {"SUB.l", 200, 4, 0},
-    {"SWAP", 200, 4, 0}, {"TST.b", 200, 4, 0}, {"TST.w", 200, 4, 0}
+    {"ADDA.l", 200, 4, 0, {{0xf1f8,0xd1c8,100}, {0xf1f8,0xd1c0,100}}},
+    {"ADD.l", 200, 4, 0, {
+        {0xfff8,0x0680,10}, {0xf1f8,0xd090,37}, {0xf1f8,0xd088,37}, {0xf1f8,0xd080,37},
+        {0xf1f8,0xd0a8,37}, {0xf1f8,0x5088,36}, {0xf1ff,0x50b9,6}}},
+    {"ADD.w", 132, 4, 0, {{0xfff8,0x0640,12}, {0xf1f8,0xd040,120}}},
+    {"AND.l", 200, 4, 0, {{0xfff8,0x0280,19}, {0xf1f8,0xc080,91}, {0xf1f8,0xc0a8,90}}},
+    {"ASR.l", 200, 4, 0, {{0xf1f8,0xe080,200}}},
+    {"Bcc", 200, 4, 0, {
+        {0xff00,0x6400,29}, {0xff00,0x6500,29}, {0xff00,0x6e00,29}, {0xff00,0x6300,29},
+        {0xff00,0x6600,28}, {0xff00,0x6a00,28}, {0xff00,0x6000,28}, {0xffff,0x6000,0}}},
+    {"BTST", 40, 4, 0, {{0xfff8,0x0800,40}}},
+    {"CLR.l", 200, 4, 0, {{0xfff8,0x42a0,200}}},
+    {"CLR.w", 200, 4, 0, {{0xfff8,0x4240,200}}},
+    {"CMPA.l", 200, 4, 0, {{0xf1f8,0xb1c8,200}}},
+    {"CMP.l", 200, 4, 0, {{0xfff8,0x0c80,30}, {0xf1f8,0xb088,85}, {0xf1f8,0xb0a8,85}}},
+    {"CMP.w", 28, 4, 0, {{0xfff8,0x0c40,28}}},
+    {"DBcc", 72, 4, 0, {{0xfff8,0x51c8,72}}},
+    {"DIVU", 200, 4, 0, {{0xf1f8,0x80c0,200}}},
+    {"JSR", 200, 4, 0, {{0xfff8,0x4e90,160}, {0xffff,0x4eb9,40}}},
+    {"LEA", 200, 4, 0, {{0xf1ff,0x41f9,67}, {0xf1f8,0x41e8,67}, {0xf1f8,0x41f0,66}}},
+    {"LSL.l", 200, 4, 0, {{0xf1f8,0xe188,200}}},
+    {"LSR.l", 200, 4, 0, {{0xf1f8,0xe088,200}}},
+    {"MOVEA.l", 200, 4, 0, {{0xf1f8,0x2048,100}, {0xf1f8,0x2040,100}}},
+    {"MOVEA.w", 34, 4, 0, {{0xf1ff,0x307c,34}}},
+    {"MOVE.b", 51, 4, 0, {{0xf1f8,0x10e8,51}}},
+    {"MOVE.l", 200, 4, 0, {
+        {0xf1ff,0x203c,8}, {0xffff,0x23fc,1}, {0xf1f8,0x2018,17}, {0xf1f8,0x2010,17},
+        {0xf1f8,0x20c8,17}, {0xf1f8,0x2108,17}, {0xf1f8,0x2008,17}, {0xf1f8,0x2148,17},
+        {0xf1f8,0x2080,17}, {0xf1f8,0x2100,17}, {0xf1f8,0x2000,17}, {0xfff8,0x23c0,5},
+        {0xf1f8,0x2140,17}, {0xf1f8,0x2028,16}}},
+    {"MOVE.w", 113, 4, 0, {{0xf1f8,0x30c0,29}, {0xf1f8,0x3000,53}, {0xfff8,0x33c0,6}, {0xf1f8,0x3028,25}}},
+    {"MOVEM.l", 200, 4, 0, {{0xfff8,0x4cd8,100}, {0xfff8,0x48e0,100}}},
+    {"MOVE.q", 200, 4, 0, {{0xf100,0x7000,200}}},
+    {"MOVEtoSR", 6, 4, 1, {{0xffff,0x46fc,6}}},
+    {"MULU", 200, 4, 0, {{0xf1f8,0xc0c0,100}, {0xf1f8,0xc0e8,100}}},
+    {"NEG.b", 200, 4, 0, {{0xfff8,0x4400,200}}},
+    {"NEG.l", 200, 4, 0, {{0xfff8,0x4480,200}}},
+    {"NOP", 200, 4, 0, {{0xffff,0x4e71,200}}},
+    {"NOT.b", 200, 4, 0, {{0xfff8,0x4600,200}}},
+    {"PEA", 182, 4, 0, {{0xffff,0x4878,109}, {0xffff,0x4879,73}}},
+    {"RTS", 200, 4, 0, {{0xffff,0x4e75,200}}},
+    {"STOP", 200, 0, 1, {{0xffff,0x4e72,200}}},
+    {"SUBA.l", 200, 4, 0, {{0xf1f8,0x91c8,100}, {0xf1f8,0x91c0,100}}},
+    {"SUB.l", 200, 4, 0, {{0xf1f8,0x9088,50}, {0xf1f8,0x9080,50}, {0xf1f8,0x5188,50}, {0xf1f8,0x5180,50}}},
+    {"SWAP", 200, 4, 0, {{0xfff8,0x4840,200}}},
+    {"TST.b", 200, 4, 0, {{0xfff8,0x4a00,200}}},
+    {"TST.w", 200, 4, 0, {{0xfff8,0x4a40,200}}}
 };
 enum { MODE_NOT_LISTED, PRIVILEGE, ADDRESS_ERROR, UNSUPPORTED_STATUS, DIVIDE_BY_ZERO, REASONS };
+enum { UNDAMAGED, WRONG_PAIR, REPEAT_CASE };
 typedef struct {
     uint32_t total, filtered[REASONS], kept, selected, compared;
 } family_counts;
@@ -53,6 +97,7 @@ typedef struct {
 typedef struct {
     const family_rule *family;
     uint32_t index;
+    unsigned pair;
     int inverted;   /* --expect-wrong altered the expected D0 of this case. */
     uint32_t initial[REGISTERS], final[REGISTERS];
     unsigned initial_count, written_count;
@@ -242,7 +287,7 @@ static void read_case(reader *r, corpus_case *c)
 {
     unsigned i, changed;
     c->index = read_number(r, 2);
-    (void)read_number(r, 1); /* listed pair */
+    c->pair = read_number(r, 1);
     for (i = 0; i < REGISTERS; ++i) c->initial[i] = read_number(r, 4);
     memcpy(c->final, c->initial, sizeof(c->final));
     changed = read_number(r, 1);
@@ -268,10 +313,32 @@ static int malformed(const char *what)
     fprintf(stderr, "slice_malformed: %s\n", what);
     return 0;
 }
+static int rejected_case(const corpus_case *c, const char *why)
+{
+    fprintf(stderr, "%s: family=%s source=%lu pair=%u\n", why, c->family->name, (unsigned long)c->index, c->pair);
+    return 0;
+}
+/* The opcode must belong to the recorded pair and source indices must rise
+ * within a pair, so no case can stand in for another pair or appear twice. */
+static int check_case(const corpus_case *c, uint32_t *next_index, uint32_t *tally)
+{
+    const ram_word *opcode = find_word(c->initial_ram, c->initial_count, (c->initial[REG_PC]-4) & (FLAT_BYTES-1));
+    const pair_rule *p;
+
+    if (c->pair >= MAX_PAIRS || !opcode) return rejected_case(c, "wrong_pair");
+    p = &c->family->pairs[c->pair];
+    if (!p->mask || (opcode->word & p->mask) != p->value || (p->mask == 0xff00 && !(opcode->word & 0xff)))
+        return rejected_case(c, "wrong_pair");
+    if (c->index < next_index[c->pair]) return rejected_case(c, "repeated_case");
+    next_index[c->pair] = c->index+1;
+    ++tally[c->pair];
+    return 1;
+}
+
 /* With a null machine, check the whole slice. With a machine, also run the
  * selected families of an already checked slice. */
 static int walk(const uint8_t *bytes, size_t size, jw_machine *m, const int *wanted, family_counts *counts,
-                int invert_first)
+                int invert_first, int damage)
 {
     reader r = {bytes, size, 0, 0};
     int seen[FAMILIES] = {0};
@@ -289,7 +356,8 @@ static int walk(const uint8_t *bytes, size_t size, jw_machine *m, const int *wan
         const uint8_t *name = take(&r, length);
         const int found = name ? family_index(name, length) : -1;
         family_counts *f;
-        uint32_t i, accounted;
+        uint32_t i, accounted, next_index[MAX_PAIRS] = {0}, tally[MAX_PAIRS] = {0};
+        size_t first;
         corpus_case c;
 
         if (found < 0 || seen[found]) return malformed("unknown or repeated family");
@@ -308,11 +376,17 @@ static int walk(const uint8_t *bytes, size_t size, jw_machine *m, const int *wan
             accounted += f->filtered[i];
         }
         if (accounted != f->total) return malformed("kept plus filtered differs from total");
+        if (f->selected != (f->kept < SELECTED_MAXIMUM ? f->kept : SELECTED_MAXIMUM))
+            return malformed("selected is not every usable case up to the maximum");
         memset(&c, 0, sizeof(c));
         c.family = &families[found];
+        first = r.position;
         for (i = 0; i < f->selected; ++i) {
+            if (damage == REPEAT_CASE && i == 1) r.position = first;
             read_case(&r, &c);
             if (r.bad) return malformed("case");
+            if (damage == WRONG_PAIR && !i) c.pair ^= 1;
+            if (!check_case(&c, next_index, tally)) return 0;
             if (m && wanted[found]) {
                 c.inverted = invert_first;
                 if (invert_first) c.final[REG_D0] ^= 1;
@@ -321,6 +395,12 @@ static int walk(const uint8_t *bytes, size_t size, jw_machine *m, const int *wan
                 ++f->compared;
             }
         }
+        for (i = 0; i < MAX_PAIRS; ++i)
+            if (tally[i] != families[found].pairs[i].cases) {
+                fprintf(stderr, "pair_count: %s pair %lu has %lu cases, pinned %u\n", families[found].name,
+                        (unsigned long)i, (unsigned long)tally[i], (unsigned)families[found].pairs[i].cases);
+                return 0;
+            }
     }
     if (r.position != r.size) return malformed("trailing bytes");
     return 1;
@@ -394,7 +474,7 @@ int main(int argc, char **argv)
     family_counts counts[FAMILIES];
     uint32_t pinned[FAMILIES];
     int wanted[FAMILIES] = {0};
-    int only = 0, invert = 0, raise_floor = 0, truncate = 0, usage = argc < 2;
+    int only = 0, invert = 0, raise_floor = 0, truncate = 0, damage = UNDAMAGED, usage = argc < 2;
     jw_machine *m = NULL;
     uint8_t *slice;
     size_t size = 0;
@@ -408,11 +488,13 @@ int main(int argc, char **argv)
         } else if (!strcmp(argv[i], "--expect-wrong")) invert = 1;
         else if (!strcmp(argv[i], "--raise-floor")) raise_floor = 1;
         else if (!strcmp(argv[i], "--truncate")) truncate = 1;
+        else if (!strcmp(argv[i], "--wrong-pair")) damage = WRONG_PAIR;
+        else if (!strcmp(argv[i], "--repeat-case")) damage = REPEAT_CASE;
         else usage = 1;
     }
     if (usage) {
         fprintf(stderr, "usage: jw-test-m68000 SLICE [--only NAME[,NAME...]] "
-                        "[--expect-wrong | --raise-floor | --truncate]\n");
+                        "[--expect-wrong | --raise-floor | --truncate | --wrong-pair | --repeat-case]\n");
         return 2;
     }
     for (i = 0; i < FAMILIES; ++i) {
@@ -431,8 +513,8 @@ int main(int argc, char **argv)
     }
     if (truncate) --size;
     memset(counts, 0, sizeof(counts));
-    ok = self_check(m) && walk(slice, size, NULL, wanted, counts, 0) && check_floors(counts, pinned) &&
-         walk(slice, size, m, wanted, counts, invert);
+    ok = self_check(m) && walk(slice, size, NULL, wanted, counts, 0, damage) && check_floors(counts, pinned) &&
+         walk(slice, size, m, wanted, counts, invert, UNDAMAGED);
     if (ok) report(counts);
     jw_machine_destroy(m);
     free(flat);

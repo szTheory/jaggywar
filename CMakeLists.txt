@@ -455,6 +455,8 @@ endfunction()
 rejected(--expect-wrong wrong_expectation)
 rejected(--raise-floor below_floor)
 rejected(--truncate slice_malformed)
+rejected(--wrong-pair wrong_pair)
+rejected(--repeat-case repeated_case)
 function(pairs_rejected flag marker)
   execute_process(COMMAND \"$<TARGET_FILE:jw-test-cpu-pairs>\" \${flag}
     RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 15)

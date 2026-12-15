@@ -226,6 +226,11 @@ PEA 182. Cases are left out when their addressing mode is not listed, when STOP
 or MOVE to SR starts in user mode (privilege), when they raise an address error,
 when the written status sets T or clears S, or when they divide by zero.
 
+The check pins the compared count of each listed instruction pair, checks every
+opcode against its recorded pair and rejects a repeated case. Some pairs have
+little or no corpus evidence: `BRA.W` has no case in the slice, so only its
+hand-derived vector covers it, and `MOVE.L #imm,abs.L` has one case.
+
 The harness takes A7 from SSP or USP by the initial S bit, forces S and clears T
 and unused bits in the initial SR. Upstream PC values are four bytes past the
 instruction address, except that the final PC of STOP is already the next
