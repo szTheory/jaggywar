@@ -29,7 +29,7 @@ else()
   set(JW_UNAVAILABLE_FILE_ROUTE_TESTS)
   list(APPEND JW_REQUIRED_TESTS ${JW_FILE_ROUTE_TESTS})
 endif()
-list(APPEND JW_REQUIRED_TESTS jw_timed_guest_rebuild jw_timed_guest jw_catch_guest_rebuild jw_catch_game jw_catch_limits jw_colorcard_guest_rebuild jw_colorcard_guest jw_game_replay jw_bitmap320_guest_rebuild jw_bitmap320_guest jw_wrap_guest_controls jw_cpu_corpus jw_cpu_corpus_controls jw_cpu_pairs jw_compiled_devices)
+list(APPEND JW_REQUIRED_TESTS jw_timed_guest_rebuild jw_timed_guest jw_catch_guest_rebuild jw_catch_game jw_catch_limits jw_colorcard_guest_rebuild jw_colorcard_guest jw_game_replay jw_bitmap320_guest_rebuild jw_bitmap320_guest jw_wrap_guest_controls jw_cpu_corpus jw_cpu_corpus_controls jw_cpu_pairs jw_compiled_devices jw_compiled_guest jw_compiled_guest_controls)
 
 function(jw_c_target target)
   set_target_properties(${target} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
@@ -286,13 +286,31 @@ if(BUILD_TESTING)
     set_tests_properties(jw_bitmap320_capture PROPERTIES TIMEOUT 30 FIXTURES_REQUIRED jw_bitmap320_image)
   endif()
   if(JW_HOST_FILE_ROUTE_AVAILABLE)
-    add_test(NAME jw_compiled_guest_headless COMMAND "${CMAKE_COMMAND}"
+    add_test(NAME jw_compiled_guest_headless COMMAND "${CMAKE_COMMAND}" -DJW_MODE=headless
       "-DJW_WRAP_GUEST=$<TARGET_FILE:jaggywar-wrap-guest>" "-DJW_CLI=$<TARGET_FILE:jaggywar-headless>"
       "-DJW_SOURCE_DIR=${CMAKE_SOURCE_DIR}"
       "-DJW_TEST_DIR=${CMAKE_BINARY_DIR}/compiled-guest-headless/${JW_VERIFICATION_RUN_ID}"
       -P "${CMAKE_SOURCE_DIR}/tests/TestCompiledGuest.cmake")
     set_tests_properties(jw_compiled_guest_headless PROPERTIES TIMEOUT 30)
   endif()
+  # The host oracle compiles the recorded hello.c. Its stand-in jaguar.h comes
+  # first, and the upstream C library headers stay off the include path.
+  add_executable(jw-test-compiled tests/test_compiled.c)
+  target_include_directories(jw-test-compiled PRIVATE tests/compiled fixtures/compiled/jaguar-tools/examples)
+  target_link_libraries(jw-test-compiled PRIVATE jaggywar)
+  jw_c_target(jw-test-compiled)
+  foreach(mode api controls)
+    set(name jw_compiled_guest)
+    if(mode STREQUAL "controls")
+      set(name jw_compiled_guest_controls)
+    endif()
+    add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}" -DJW_MODE=${mode}
+      "-DJW_WRAP_GUEST=$<TARGET_FILE:jaggywar-wrap-guest>" "-DJW_CHECKER=$<TARGET_FILE:jw-test-compiled>"
+      "-DJW_SOURCE_DIR=${CMAKE_SOURCE_DIR}"
+      "-DJW_TEST_DIR=${CMAKE_BINARY_DIR}/compiled-guest-${mode}/${JW_VERIFICATION_RUN_ID}"
+      -P "${CMAKE_SOURCE_DIR}/tests/TestCompiledGuest.cmake")
+    set_tests_properties(${name} PROPERTIES TIMEOUT 60)
+  endforeach()
   add_test(NAME jw_wrap_guest_controls COMMAND "${CMAKE_COMMAND}"
     "-DJW_WRAP_GUEST=$<TARGET_FILE:jaggywar-wrap-guest>" "-DJW_SOURCE_DIR=${CMAKE_SOURCE_DIR}"
     "-DJW_TEST_DIR=${CMAKE_BINARY_DIR}/wrap-guest-controls/${JW_VERIFICATION_RUN_ID}"
