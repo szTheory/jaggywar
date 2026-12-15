@@ -432,6 +432,17 @@ and divide by zero remove none. The slices together are 2,411,445 bytes, within
 the 2.5 MiB cap. The cases are MAME-generated and MIT-licensed
 (`tests/SingleStepTests-MIT.txt`) like the other slices.
 
+The shifts and rotates follow the manual's operation diagrams. A register count
+is the value of the count register modulo 64, an immediate count field of 0 means
+8, and a memory form shifts a word in RAM by one bit. A count of 0 leaves the
+operand and the extend flag, clears C and V (ROXL and ROXR set C to X), and the
+rotates through X use a period of the operand size plus one bit. ASL sets V when
+the sign changes at any time during the shift. Counts above the operand size
+follow the manual and are also sampled by the corpus, which is MAME-generated, so
+the hand-derived boundary vectors (counts 0, 1, the size, size plus one, 31, 32,
+33, 63 and 64 of every operation and size) come from a one-bit-at-a-time model of
+the manual and not from the decoder.
+
 The manual lists the N and V flags of ABCD and SBCD as Undefined, and it does not
 define the result for invalid decimal digits. The decoder follows the corpus for
 those: N is bit 7 of the result, V is set by bit 7 of the result against bit 7 of
