@@ -21,10 +21,15 @@ parsed. Then run
 
     python3 -I tools/make_m68000_slice.py [--set SET] CORPUS_DIRECTORY OUTPUT
     python3 -I tools/make_m68000_slice.py --emit-pins SET CORPUS_DIRECTORY
+    python3 -I tools/make_m68000_slice.py --emit-forms SET
     python3 -I tools/make_m68000_slice.py --self-test
 
 SET defaults to base. --emit-pins prints the C pin initializers from the actual
 per-pair selection, to be reviewed and copied into tests/m68000_pins.h.
+--emit-forms prints one tests/cpu_breadth.h form row per named pair of the set,
+so the pin table and the form table come from one definition. Pairs of the
+effective-address sets carry a name, an instruction word count and the manual
+mnemonic as optional further elements: (mask, value, name, words, mnemonic).
 
 Exception rule. A case whose bus log holds an exception frame (three
 function-code-5 writes followed by two function-code-5 word reads at a and
@@ -55,6 +60,11 @@ WRITE, READ = 1, 2
 TOLERATED_EXCEPTIONS = ("DIVU", "DIVS")
 
 
+def require(condition, message):
+    if not condition:
+        raise SystemExit("m68000 slice: " + message)
+
+
 def bcc(high):
     """Byte displacement: the opcode low byte is nonzero."""
     return ("byte", 0x6000 | (high << 8))
@@ -76,6 +86,44 @@ def ea_pairs(value, modes, register_field=False):
             require(mode in mode7, "unknown mode " + mode)
             pairs.append((0xF1FF if register_field else 0xFFFF, value | 0x38 | mode7[mode]))
     return pairs
+
+
+MODE_TEXT = {0: "Dn", 2: "(An)", 3: "(An)+", 4: "-(An)", 5: "d16(An)", 6: "d8(An,Xn)", "absw": "abs.W",
+             "absl": "abs.L", "pcd16": "d16(PC)", "pcidx": "d8(PC,Xn)", "imm": "#imm"}
+# Effective-address groups of the manual: data, memory alterable, data alterable.
+DATA = [0, 2, 3, 4, 5, 6, "absw", "absl", "pcd16", "pcidx", "imm"]
+MALT = [2, 3, 4, 5, 6, "absw", "absl"]
+DALT = [0] + MALT
+
+
+def extension_words(mode, size):
+    """Extension words of an effective-address mode for an operand of `size` bytes."""
+    if mode == "imm":
+        return 2 if size == 4 else 1
+    if mode == "absl":
+        return 2
+    return 1 if mode in (5, 6, "absw", "pcd16", "pcidx") else 0
+
+
+def named_pairs(mnemonic, prm, shape, value, modes, size, register_field=False, skip=(), immediate=False):
+    """Pairs of one instruction form with names and word counts, in mode order.
+
+    shape is "ea,Dn", "Dn,ea", "#imm,ea" or "ea" and gives the name text; value
+    is the opcode word with mode and register zero; `prm` is the manual mnemonic
+    cited as evidence; `skip` lists modes left out
+    because another slice already owns the pair. Names follow tests/cpu_pairs.h,
+    size letter after the mnemonic."""
+    suffix = {1: "b", 2: "w", 4: "l"}[size]
+    out = []
+    for mode in modes:
+        if mode in skip:
+            continue
+        mask, word = ea_pairs(value, [mode], register_field)[0]
+        place = MODE_TEXT[mode]
+        text = {"ea,Dn": place + ",Dn", "Dn,ea": "Dn," + place, "#imm,ea": "#imm," + place, "ea": place}[shape]
+        words = 1 + extension_words(mode, size) + (extension_words("imm", size) if immediate else 0)
+        out.append((mask, word, mnemonic + suffix + " " + text, words, prm))
+    return out
 
 
 # (family, source SHA-256, pairs), or (family, source file stem, SHA-256, pairs)
@@ -206,7 +254,62 @@ STACK = [
      [(0xFFFF, 0x0A3C)]),
 ]
 
-SETS = {"base": BASE, "tracer": TRACER, "stack": STACK}
+
+def ea_family(name, stem, digest, groups):
+    """One family of the ea set; groups is a list of named_pairs() results."""
+    return (name, stem, digest, [pair for group in groups for pair in group])
+
+
+def logical(size, prm, mnemonic, immediate_mnemonic, to_register, to_memory, immediate, skip_register=(),
+            skip_memory=(), skip_immediate=()):
+    """The pair groups of OR, AND or EOR in one size. to_register is the base
+    opcode of `<ea>,Dn` over DATA (None for EOR), to_memory that of `Dn,<ea>`
+    (over MALT for OR and AND, DALT for EOR) and immediate that of the
+    immediate-to-effective-address form over DALT."""
+    groups = []
+    if to_register is not None:
+        groups.append(named_pairs(mnemonic, prm, "ea,Dn", to_register, DATA, size, True, skip_register))
+        groups.append(named_pairs(mnemonic, prm, "Dn,ea", to_memory, MALT, size, True, skip_memory))
+    else:
+        groups.append(named_pairs(mnemonic, prm, "Dn,ea", to_memory, DALT, size, True, skip_memory))
+    groups.append(named_pairs(immediate_mnemonic, prm + "I", "#imm,ea", immediate, DALT, size, False, skip_immediate,
+                              immediate=True))
+    return groups
+
+
+EA = [
+    ea_family("OR.b", "OR.b", "62add1222e705a287e23b4385ea45cc4ea9bd26f9b7c845d0cab06effaa9a1e3",
+              logical(1, "OR", "or", "ori", 0x8000, 0x8100, 0x0000)),
+    ea_family("OR.w", "OR.w", "4d741c955f7edae2a2f5f12129f05fc28342a0ad5798552b2f177affa2cfd0d8",
+              logical(2, "OR", "or", "ori", 0x8040, 0x8140, 0x0040)),
+    ea_family("OR.l", "OR.l", "649a3e0bc99758e01b237d28b7452f002fde28d770200034382f9d944a8182f4",
+              logical(4, "OR", "or", "ori", 0x8080, 0x8180, 0x0080)),
+    ea_family("EOR.b", "EOR.b", "87bef8de9bb884665e411dd59a501aa2c10348cbe71127c332a139228df20250",
+              logical(1, "EOR", "eor", "eori", None, 0xB100, 0x0A00)),
+    ea_family("EOR.w", "EOR.w", "065fdad8329184f0154e04a1b678df32eb62a260f46ae487c2f854dcd28cce9f",
+              logical(2, "EOR", "eor", "eori", None, 0xB140, 0x0A40)),
+    ea_family("EOR.l", "EOR.l", "5de170b5c84f7a85f05936651fdb7b8653b5aa5b26360aaad525f94aed9a0373",
+              logical(4, "EOR", "eor", "eori", None, 0xB180, 0x0A80)),
+    ea_family("AND.b", "AND.b", "dcc72a8ecf74ca6efc61a743ffdc475c448d8c0b517ae44b72044f6fc62246e4",
+              logical(1, "AND", "and", "andi", 0xC000, 0xC100, 0x0200)),
+    ea_family("AND.w", "AND.w", "72f0e3ff75f1fff5f2ad221d5dcae703d7aff3256e77338a1a1594174a415e43",
+              logical(2, "AND", "and", "andi", 0xC040, 0xC140, 0x0240)),
+    # The base slice already lists AND.L <ea>,Dn for Dn and d16(An) and ANDI.L Dn.
+    ea_family("AND.l+", "AND.l", "bde6f203725d64dcd0e09244f5c127a0323ab16037626075cc965a3782fbcb38",
+              logical(4, "AND", "and", "andi", 0xC080, 0xC180, 0x0280, skip_register=(0, 5),
+                      skip_immediate=(0,))),
+    ea_family("NOT.w", "NOT.w", "5ff8f1b45297c0aef0078075976ff1751c18557b1049f1c1f4d6eef2bf66445b",
+              [named_pairs("not", "NOT", "ea", 0x4640, DALT, 2)]),
+    ea_family("NOT.l", "NOT.l", "1809fb0b9dc2f657c453b5881da11bb5d813dcd2d909159bc4a8d3320591c3fc",
+              [named_pairs("not", "NOT", "ea", 0x4680, DALT, 4)]),
+    # The base slice already lists NOT.B Dn.
+    ea_family("NOT.b+", "NOT.b", "973f147aa25b58c3fc708edb240b884836ffdc472d5bc923f14b38d56d8680b9",
+              [named_pairs("not", "NOT", "ea", 0x4600, DALT, 1, False, (0,))]),
+    ea_family("DIVS", "DIVS", "7ed3590131098159d115b86b7be284750f7e410cea8d7e37a58f0f3f0a6b24ad",
+              [named_pairs("divs", "DIVS", "ea,Dn", 0x81C0, DATA, 2, True)]),
+]
+
+SETS = {"base": BASE, "tracer": TRACER, "stack": STACK, "ea": EA}
 
 
 def normalise(entry):
@@ -217,11 +320,6 @@ def normalise(entry):
     return entry
 
 FILTERS = ("mode_not_listed", "privilege", "address_error", "unsupported_status", "divide_by_zero")
-
-
-def require(condition, message):
-    if not condition:
-        raise SystemExit("m68000 slice: " + message)
 
 
 class Reader:
@@ -298,7 +396,8 @@ def read_tests(data):
 
 
 def pair_index(pairs, opcode):
-    for index, (mask, value) in enumerate(pairs):
+    for index, pair in enumerate(pairs):
+        mask, value = pair[0], pair[1]
         if mask == "byte":
             if opcode & 0xFF00 == value and opcode & 0x00FF:
                 return index
@@ -400,9 +499,23 @@ def extract(directory, family, stem, digest, pairs):
 
 
 def pin_fragment(family, selected, pairs, per_pair):
-    cells = ", ".join("{0x%04x,0x%04x,%d}" % (0xFF00 if mask == "byte" else mask, value, count)
-                      for (mask, value), count in zip(pairs, per_pair))
+    cells = ", ".join("{0x%04x,0x%04x,%d}" % (0xFF00 if pair[0] == "byte" else pair[0], pair[1], count)
+                      for pair, count in zip(pairs, per_pair))
     return '{"%s", %d, 4, 0, {%s}},' % (family, selected, cells)
+
+
+def form_rows(name):
+    """C initializers of the form rows of a set, one per named pair."""
+    rows = []
+    for family, _stem, _digest, pairs in named_set(name):
+        for pair in pairs:
+            require(len(pair) == 5, "pair without a name in " + family)
+            mask, value, text, words, prm = pair
+            rows.append('    {"%s", 0x%04x, 0x%04x, %d, "PRM %s; corpus %s", FORM_CORPUS|FORM_PENDING},'
+                        % (text, mask, value, words, prm, family))
+    names = [row.split('"')[1] for row in rows]
+    require(len(set(names)) == len(names), "repeated form name")
+    return rows
 
 
 def named_set(name):
@@ -433,6 +546,12 @@ def self_test():
     require(sorted(ea_pairs(0x4000, [0, 3, "absw", "imm"])) == [
         (0xFFF8, 0x4000), (0xFFF8, 0x4018), (0xFFFF, 0x4038), (0xFFFF, 0x403C)], "ea pairs")
     require(ea_pairs(0xD000, ["absl"], True) == [(0xF1FF, 0xD039)], "ea pairs register field")
+    pairs = named_pairs("ori", "ORI", "#imm,ea", 0x0080, [0, "absl"], 4, False, (0,), True)
+    require(pairs == [(0xFFFF, 0x00B9, "oril #imm,abs.L", 5, "ORI")], "named pairs")
+    require(named_pairs("or", "OR", "Dn,ea", 0x8100, MALT, 1, True)[1] == (0xF1F8, 0x8118, "orb Dn,(An)+", 1, "OR"),
+            "named pair register field")
+    require(pair_index([(0xF1F8, 0x8000, "x", 1, "OR"), (0xFFFF, 0x8039)], 0x8039) == 1, "pair index")
+    require(len(form_rows("ea")) == sum(len(entry[3]) for entry in named_set("ea")), "form rows")
     print("self-test ok")
 
 
@@ -446,6 +565,9 @@ def main(arguments):
             require(seen.setdefault(stem, digest) == digest, "source with two digests")
         for stem, digest in seen.items():
             print(stem, digest)
+        return
+    if len(arguments) == 2 and arguments[0] == "--emit-forms":
+        print("\n".join(form_rows(arguments[1])))
         return
     if len(arguments) == 3 and arguments[0] == "--emit-pins":
         for family, stem, digest, pairs in named_set(arguments[1]):

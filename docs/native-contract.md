@@ -331,6 +331,23 @@ other reason (addressing mode not listed, privilege, written status, divide by
 zero) removes none in these families. The cases are MAME-generated and
 MIT-licensed (`tests/SingleStepTests-MIT.txt`) like the other slices.
 
+The third addition is `tests/data/m68000-breadth-3.bin` (SHA-256
+`cfd51263e8c9a0c6f3c25e1b4bdeb4dc7e8f9a80b5496f7ca142bc14e57a5e2e`) from the
+same upstream commit, written with `--set ea`. It holds 13 families with 200
+compared cases each, 2,600 in all: OR, EOR and AND in byte, word and long size
+and NOT in each size, each with its immediate-to-effective-address form (ORI,
+EORI, ANDI), and DIVS. Every pair is one effective-address mode of one form
+(11 data modes, 7 memory-alterable modes or 8 data-alterable modes as the manual
+allows) and its compared count is pinned. AND.l+ and NOT.b+ read the AND.l and
+NOT.b source files again and leave out the pairs the first slice already lists
+(AND.L to Dn from Dn and d16(An), ANDI.L to Dn, NOT.B Dn), so no case is counted
+twice. Cases left out are raised address errors only: OR.w 1,062, OR.l 1,077,
+EOR.w 985, EOR.l 966, AND.w 1,069, AND.l+ 918, NOT.w 991, NOT.l 1,029 and DIVS 982,
+plus 401 AND.l and 388 NOT.b cases of pairs that belong to the first slice
+(addressing mode not listed); privilege, written status and divide by zero
+remove none. The cases are MAME-generated and MIT-licensed
+(`tests/SingleStepTests-MIT.txt`) like the other slices.
+
 The manual lists the N and V flags of ABCD and SBCD as Undefined, and it does not
 define the result for invalid decimal digits. The decoder follows the corpus for
 those: N is bit 7 of the result, V is set by bit 7 of the result against bit 7 of
@@ -355,6 +372,7 @@ files into a new directory outside the repository and run
 python3 -I tools/make_m68000_slice.py CORPUS_DIRECTORY tests/data/m68000-slice.bin
 python3 -I tools/make_m68000_slice.py --set tracer CORPUS_DIRECTORY tests/data/m68000-breadth-1.bin
 python3 -I tools/make_m68000_slice.py --set stack CORPUS_DIRECTORY tests/data/m68000-breadth-2.bin
+python3 -I tools/make_m68000_slice.py --set ea CORPUS_DIRECTORY tests/data/m68000-breadth-3.bin
 ```
 
 The script lists the files a set needs with `--list-sources SET`.
