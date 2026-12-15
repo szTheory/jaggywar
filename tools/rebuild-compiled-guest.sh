@@ -6,6 +6,8 @@
 # on macOS, which drops DYLD_LIBRARY_PATH when it starts /bin/sh.
 # Nothing is downloaded or installed, and no build output stays behind.
 set -eu
+# With CDPATH set, cd can print the directory and corrupt the paths below.
+unset CDPATH
 
 if [ "$#" -ne 2 ]; then
     echo 'usage: rebuild-compiled-guest.sh GCC_DIR BINUTILS_DIR' >&2
