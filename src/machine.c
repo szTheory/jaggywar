@@ -1,4 +1,4 @@
-#include "machine_internal.h"
+#include "cpu.h"
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
@@ -66,11 +66,6 @@ jw_status jw_machine_create(const jw_config *config, jw_machine **out)
     return *out ? JW_OK : JW_OUT_OF_MEMORY;
 }
 void jw_machine_destroy(jw_machine *machine) { free(machine); }
-static uint32_t be16(const uint8_t *p)
-{ return ((uint32_t)p[0] << 8) | (uint32_t)p[1]; }
-static uint32_t be32(const uint8_t *p)
-{ return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3]; }
-
 jw_status jw_machine_load(jw_machine *machine, const uint8_t *bytes, size_t size)
 {
     uint32_t load, entry, stack, count;
@@ -167,27 +162,8 @@ jw_status jw_machine_read_ram(const jw_machine *machine, uint32_t address, uint8
     return JW_OK;
 }
 
-static int ram_extent(uint32_t address, uint32_t width)
-{
-    return (width == 1 || !(address & 1)) && address < JW_ARENA_BYTES && width <= JW_ARENA_BYTES-address;
-}
-static int bus_read(const jw_machine *machine, const jw_state *candidate, uint32_t address, uint32_t width, uint32_t *value)
-{
-    if (ram_extent(address, width)) {
-        *value = width == 1 ? machine->ram[address] : width == 2 ? be16(machine->ram+address) : be32(machine->ram+address);
-        return 1;
-    }
-    if (width == 2 && address == 0xf000e0) { *value = (machine->state.tom.pending ? 8u : 0u) | (machine->state.tom.object_pending ? 4u : 0u); return 1; }
-    return jw_devices_read(machine, candidate, address, width, value);
-}
-static int bus_writable(const jw_machine *machine, uint32_t address, uint32_t width, uint32_t value)
-{
-    if (ram_extent(address, width)) return 1;
-    if (width != 2) return jw_devices_writable(machine,address,width,value);
-    if (address == 0xf00050 || address == 0xf00052 || address == 0xf000e2) return 1;
-    if (address == 0xf000e0) return !(value & ~UINT32_C(0x0c0c));
-    return jw_devices_writable(machine, address, width, value);
-}
+/* The flat CPU test build routes no write to a device. */
+#ifndef JW_TEST_FLAT_BUS
 static void tom_write(jw_tom_state *tom, uint32_t address, uint32_t value, int *restarted)
 {
     if (address == 0xf00050 || address == 0xf00052) {
@@ -202,128 +178,13 @@ static void tom_write(jw_tom_state *tom, uint32_t address, uint32_t value, int *
         if (value & 0x800) tom->pending = 0;
     } else if (address == 0xf000e2) tom->priority_restored = 1;
 }
+#endif
 static void tom_tick(jw_tom_state *tom, int restarted)
 {
     if (!tom->pit0 || restarted) return;
     if (--tom->countdown == 0) { tom->pending = 1; tom->countdown = tom->period; }
 }
-static void store_be(uint8_t *p, uint32_t width, uint32_t value)
-{
-    uint32_t i;
-    for (i = 0; i < width; ++i) p[i] = (uint8_t)(value >> (8*(width-1-i)));
-}
-static void move_flags(jw_state *s, uint32_t value, uint32_t sign)
-{
-    s->sr = (s->sr & ~UINT32_C(15)) | (value == 0 ? 4u : 0u) | (value & sign ? 8u : 0u);
-}
-static void arithmetic_flags(jw_state *s, uint32_t a, uint32_t b, uint32_t result, uint32_t mask, int subtract)
-{
-    uint32_t sign = (mask >> 1)+1, carry, overflow;
-    a &= mask; b &= mask; result &= mask;
-    carry = subtract ? a < b : b > mask-a;
-    overflow = (subtract ? ((a ^ b) & (a ^ result)) : (~(a ^ b) & (a ^ result))) & sign;
-    s->sr = (s->sr & ~UINT32_C(15)) | (result == 0 ? 4u : 0u) |
-        (result & sign ? 8u : 0u) | (overflow ? 2u : 0u) | carry;
-    if (!subtract) s->sr = (s->sr & ~UINT32_C(16)) | (carry ? 16u : 0u);
-}
-/* Exact development-profile additions. Return 0 for unsupported shapes, -1 for an
- * address fault, 1 for a validated candidate plus at most one staged write.
- * No instruction, including postincrement, mutates the machine here. */
-static int development_step(const jw_machine *m, jw_state *s, uint32_t op,
-                            uint32_t *address, uint32_t *width, uint32_t *value)
-{
-    uint32_t pc=s->pc-2,group=op>>12,n=(op>>9)&7,r=op&7,mode=(op>>3)&7;
-    if (group>=1 && group<=3) {
-        uint32_t size=group==1 ? 1u : group==3 ? 2u : 4u;
-        uint32_t mask=size==1 ? 255u : size==2 ? 65535u : UINT32_MAX;
-        uint32_t dest=(op>>6)&7,v;
-        /* Only Dn↔Dn, #imm→Dn and Dn↔(An)/(An)+; no memory-copy,
-         * MOVEA, A7 alias, index, displacement or absolute expansion. */
-        if (dest==0) {
-            if (mode==0) v=s->d[r]&mask;
-            else if ((mode==2 || mode==3) && r<7) {
-                *address=s->a[r];
-                if (!bus_read(m,s,*address,size,&v)) return -1;
-                if (mode==3) s->a[r]+=size;
-            } else if (mode==7 && r==4) {
-                uint32_t extension=size==1 ? 2u : size;
-                *address=pc+2;
-                if (!ram_extent(*address,extension)) return -1;
-                v=(size==4 ? be32(m->ram+*address) : be16(m->ram+*address))&mask;
-                s->pc+=extension;
-            } else return 0;
-            s->d[n]=(s->d[n]&~mask)|v;
-        } else if ((dest==2 || dest==3) && n<7 && mode==0) {
-            v=s->d[r]&mask;*address=s->a[n];
-            if (!bus_writable(m,*address,size,v)) return -1;
-            *width=size;*value=v;
-            if (dest==3) s->a[n]+=size;
-        } else return 0;
-        move_flags(s,v,(mask>>1)+1);
-    } else if (((op&0xf1ff)==0x41f9 || (op&0xf1f8)==0x41e8) && n<7) {
-        uint32_t v;
-        *address=pc+2;
-        if ((op&0x3f)==0x39) {
-            if (!ram_extent(*address,4)) return -1;
-            v=be32(m->ram+*address);s->pc+=4;
-        } else {
-            if (r==7) return 0;
-            if (!ram_extent(*address,2)) return -1;
-            v=be16(m->ram+*address);
-            if (v&0x8000) v|=UINT32_C(0xffff0000);
-            v+=s->a[r];s->pc+=2;
-        }
-        s->a[n]=v;
-    } else if ((op&0xf1f8)==0x5140 || (op&0xf1f8)==0x5180) {
-        uint32_t q=n ? n : 8u,mask=(op&0x80) ? UINT32_MAX : 65535u,old=s->d[r],v=(old-q)&mask;
-        s->d[r]=(old&~mask)|v;arithmetic_flags(s,old,q,v,mask,1);
-        /* SUBQ copies borrow into X; CMPI deliberately preserves X. */
-        s->sr=(s->sr&~UINT32_C(16))|((s->sr&1) ? 16u : 0u);
-    } else if (((op&0xf1f8)==0x5088 || (op&0xf1f8)==0x5188) && r<7) {
-        uint32_t q=n ? n : 8u;
-        s->a[r]=(op&0x100) ? s->a[r]-q : s->a[r]+q;
-    } else if ((op&0xfff8)==0x0240) {
-        uint32_t v;
-        *address=pc+2;if (!ram_extent(*address,2)) return -1;
-        v=(s->d[r]&be16(m->ram+*address))&65535;
-        s->d[r]=(s->d[r]&UINT32_C(0xffff0000))|v;
-        move_flags(s,v,0x8000);s->pc+=2;
-    } else if ((op&0xfff8)==0x51c8) {
-        uint32_t displacement,v=(s->d[r]-1)&65535;
-        *address=pc+2;if (!ram_extent(*address,2)) return -1;
-        displacement=be16(m->ram+*address);
-        if (displacement&0x8000) displacement|=UINT32_C(0xffff0000);
-        s->d[r]=(s->d[r]&UINT32_C(0xffff0000))|v;
-        s->pc=v==65535 ? pc+4 : pc+2+displacement;
-    } else if (group==6) {
-        uint32_t condition=(op>>8)&15,displacement=op&255;
-        int taken, less = ((s->sr&8)!=0) != ((s->sr&2)!=0);
-        if ((condition<2 || condition>7 || condition==6) && condition<12) return 0;
-        if (!displacement) {
-            *address=pc+2;if (!ram_extent(*address,2)) return -1;
-            displacement=be16(m->ram+*address);
-            if (displacement&0x8000) displacement|=UINT32_C(0xffff0000);
-            s->pc=pc+4;
-        } else if (displacement&128) displacement|=UINT32_C(0xffffff00);
-        switch (condition) {
-        case 2: taken=!(s->sr&5);break;
-        case 3: taken=(s->sr&5)!=0;break;
-        case 4: taken=!(s->sr&1);break;
-        case 5: taken=(s->sr&1)!=0;break;
-        case 7: taken=(s->sr&4)!=0;break;
-        case 12: taken=!less;break;
-        case 13: taken=less;break;
-        case 14: taken=!(s->sr&4) && !less;break;
-        default: taken=(s->sr&4)!=0 || less;break;
-        }
-        if (taken) s->pc=pc+2+displacement;
-    } else return 0;
-    /* A newly supported instruction validates its successor before any write;
-     * the old profile's historic end-of-arena behavior remains unchanged. */
-    if (!ram_extent(s->pc,2)) {*address=s->pc;return -1;}
-    return 1;
-}
-/* Decode into a small candidate and one bounded staged write. No guest
+/* Decode into a small candidate and a bounded write list. No guest
  * instruction commits a register or memory write before all checks succeed. */
 static int cpu_step(jw_machine *machine, const jw_input *input, int *timer_restarted)
 {
@@ -331,14 +192,17 @@ static int cpu_step(jw_machine *machine, const jw_input *input, int *timer_resta
     uint32_t pc = next.pc, op = 0, address = pc, width = 0, value = 0;
     jw_fault fault = JW_FAULT_ADDRESS;
     int valid_opcode = 0, development = 0;
+    jw_writes writes;
+    unsigned i;
     const jw_profile_desc *profile = jw_profile_lookup(machine->profile_id);
+    writes.count = 0;
     next.pads[0] = input->pads[0]; next.pads[1] = input->pads[1];
     if ((next.sr & 0x2000) == 0 || (next.sr & ~UINT32_C(0x271f))) { fault = JW_FAULT_STATUS; goto fail; }
-    if (!ram_extent(pc, 2)) goto fail;
-    op = be16(machine->ram+pc); valid_opcode = 1;
+    if (!mem_extent(pc, 2)) goto fail;
+    op = mem_read(machine, pc, 2); valid_opcode = 1;
     next.pc = pc+2;
     if (profile->development) {
-        development=development_step(machine,&next,op,&address,&width,&value);
+        development=jw_development_step(machine,&next,op,&address,&writes,&fault);
         if (development<0) goto fail;
     }
     if (development) {
@@ -346,33 +210,33 @@ static int cpu_step(jw_machine *machine, const jw_input *input, int *timer_resta
     } else if ((op & 0xf100) == 0x7000) {
         value = (op & 0x80) ? (op & 0xff) | UINT32_C(0xffffff00) : op & 0xff;
         next.d[(op >> 9) & 7] = value;
-        move_flags(&next, value, UINT32_C(0x80000000));
+        jw_move_flags(&next, value, UINT32_C(0x80000000));
     } else if ((op & 0xfff8) == 0x23c0) {
         address = pc+2;
-        if (!ram_extent(address, 4)) goto fail;
-        address = be32(machine->ram+address); width = 4;
+        if (!mem_extent(address, 4)) goto fail;
+        address = mem_read(machine, address, 4); width = 4;
         value = next.d[op & 7];
-        if (!bus_writable(machine, address, width, value)) goto fail;
+        if (!jw_bus_writable(machine, address, width, value)) goto fail;
         next.pc = pc+6;
-        move_flags(&next, value, UINT32_C(0x80000000));
+        jw_move_flags(&next, value, UINT32_C(0x80000000));
     } else if (op == 0x33fc || op == 0x23fc) {
         uint32_t immediate_width = op == 0x33fc ? 2u : 4u;
         address = pc+2;
-        if (!ram_extent(address, immediate_width+4)) goto fail;
-        value = immediate_width == 2 ? be16(machine->ram+address) : be32(machine->ram+address);
-        address = be32(machine->ram+pc+2+immediate_width); width = immediate_width;
-        if (!bus_writable(machine, address, width, value)) goto fail;
+        if (!mem_extent(address, immediate_width+4)) goto fail;
+        value = mem_read(machine, address, immediate_width);
+        address = mem_read(machine, pc+2+immediate_width, 4); width = immediate_width;
+        if (!jw_bus_writable(machine, address, width, value)) goto fail;
         next.pc = pc+6+immediate_width;
-        move_flags(&next, value, width == 2 ? UINT32_C(0x8000) : UINT32_C(0x80000000));
+        jw_move_flags(&next, value, width == 2 ? UINT32_C(0x8000) : UINT32_C(0x80000000));
     } else if ((op & 0xf1ff) == 0x3039 || (op & 0xf1ff) == 0x2039) {
         uint32_t n = (op >> 9) & 7, size = (op & 0x1000) ? 2u : 4u;
         address = pc+2;
-        if (!ram_extent(address, 4)) goto fail;
-        address = be32(machine->ram+address);
-        if (!bus_read(machine, &next, address, size, &value)) goto fail;
+        if (!mem_extent(address, 4)) goto fail;
+        address = mem_read(machine, address, 4);
+        if (!jw_bus_read(machine, &next, address, size, &value)) goto fail;
         next.d[n] = size == 2 ? (next.d[n] & UINT32_C(0xffff0000)) | value : value;
         next.pc = pc+6;
-        move_flags(&next, value, size == 2 ? UINT32_C(0x8000) : UINT32_C(0x80000000));
+        jw_move_flags(&next, value, size == 2 ? UINT32_C(0x8000) : UINT32_C(0x80000000));
     } else if ((op & 0xf1f8) == 0x5040 || (op & 0xf1f8) == 0x5080) {
         uint32_t n = op & 7, q = (op >> 9) & 7;
         uint32_t mask = (op & 0x80) ? UINT32_MAX : UINT32_C(0xffff);
@@ -380,50 +244,57 @@ static int cpu_step(jw_machine *machine, const jw_input *input, int *timer_resta
         if (!q) q = 8;
         value = (old+q) & mask;
         next.d[n] = (old & ~mask) | value;
-        arithmetic_flags(&next, old, q, value, mask, 0);
+        jw_arithmetic_flags(&next, old, q, value, mask, 0);
     } else if ((op & 0xfff8) == 0x0c40 || (op & 0xfff8) == 0x0c80) {
         uint32_t size = (op & 0x80) ? 4u : 2u;
         uint32_t mask = size == 2 ? UINT32_C(0xffff) : UINT32_MAX;
         address = pc+2;
-        if (!bus_read(machine, &next, address, size, &value)) goto fail;
-        arithmetic_flags(&next, next.d[op & 7], value, next.d[op & 7]-value, mask, 1);
+        if (!jw_bus_read(machine, &next, address, size, &value)) goto fail;
+        jw_arithmetic_flags(&next, next.d[op & 7], value, next.d[op & 7]-value, mask, 1);
         next.pc = pc+2+size;
     } else if ((op & 0xff00) == 0x6000 || (op & 0xff00) == 0x6600) {
         uint32_t displacement = op & 0xff, target;
         if (!displacement) {
             address = pc+2;
-            if (!ram_extent(address, 2)) goto fail;
-            displacement = be16(machine->ram+address);
+            if (!mem_extent(address, 2)) goto fail;
+            displacement = mem_read(machine, address, 2);
             if (displacement & 0x8000) displacement |= UINT32_C(0xffff0000);
             next.pc = pc+4;
         } else if (displacement & 0x80) displacement |= UINT32_C(0xffffff00);
         if ((op & 0xff00) == 0x6000 || !(next.sr & 4)) {
             target = pc+2+displacement; address = target;
-            if (!ram_extent(target, 2)) goto fail;
+            if (!mem_extent(target, 2)) goto fail;
             next.pc = target;
         }
     } else if (op == 0x4e73) {
         uint32_t restored_pc, restored_sr;
         address = next.sp;
-        if (!ram_extent(address, 6)) goto fail;
-        restored_sr = be16(machine->ram+address); restored_pc = be32(machine->ram+address+2);
+        if (!mem_extent(address, 6)) goto fail;
+        restored_sr = mem_read(machine, address, 2); restored_pc = mem_read(machine, address+2, 4);
         if (!(restored_sr & 0x2000) || (restored_sr & ~UINT32_C(0x271f))) { fault = JW_FAULT_STATUS; goto fail; }
         address = restored_pc;
-        if (!ram_extent(address, 2)) goto fail;
+        if (!mem_extent(address, 2)) goto fail;
         next.pc = restored_pc; next.sr = restored_sr; next.sp += 6;
     } else if (op == 0x4e72) {
         address = pc+2;
-        if (!ram_extent(address, 2)) goto fail;
-        value = be16(machine->ram+address);
+        if (!mem_extent(address, 2)) goto fail;
+        value = mem_read(machine, address, 2);
         /* Only supervisor, no trace, no reserved SR bits in this profile. */
         if ((value & 0x2000) == 0 || (value & ~UINT32_C(0x271f))) { fault = JW_FAULT_STATUS; goto fail; }
         next.sr = value; next.pc = pc+4; next.stopped = 1;
     } else if (op != 0x4e71) { fault = JW_FAULT_UNSUPPORTED_OPCODE; goto fail; }
-    if (width) {
-        if (ram_extent(address, width)) store_be(machine->ram+address, width, value);
-        else if (address==0xf00050 || address==0xf00052 || address==0xf000e0 || address==0xf000e2)
-            tom_write(&next.tom, address, value, timer_restarted);
-        else jw_devices_write(machine, &next, address, width, value);
+    if (width) jw_writes_add(&writes, address, width, value);
+    for (i = 0; i < writes.count; ++i) {
+        const jw_write *w = &writes.entry[i];
+#ifdef JW_TEST_FLAT_BUS
+        (void)timer_restarted;
+        mem_write(machine, w->address, w->width, w->value);
+#else
+        if (mem_extent(w->address, w->width)) mem_write(machine, w->address, w->width, w->value);
+        else if (w->address==0xf00050 || w->address==0xf00052 || w->address==0xf000e0 || w->address==0xf000e2)
+            tom_write(&next.tom, w->address, w->value, timer_restarted);
+        else jw_devices_write(machine, &next, w->address, w->width, w->value);
+#endif
     }
     machine->state = next;
     return 1;
@@ -438,12 +309,12 @@ fail:
 static int interrupt_step(jw_machine *machine)
 {
     jw_state *s = &machine->state;
-    uint32_t target = be32(machine->ram+0x100), frame = s->sp-6, address = s->sp;
-    if (s->sp < 6 || !ram_extent(frame, 6)) goto fail;
+    uint32_t target = mem_read(machine, 0x100, 4), frame = s->sp-6, address = s->sp;
+    if (s->sp < 6 || !mem_extent(frame, 6)) goto fail;
     address = target;
-    if (!ram_extent(target, 2)) goto fail;
-    store_be(machine->ram+frame, 2, s->sr);
-    store_be(machine->ram+frame+2, 4, s->pc);
+    if (!mem_extent(target, 2)) goto fail;
+    mem_write(machine, frame, 2, s->sr);
+    mem_write(machine, frame+2, 4, s->pc);
     s->sp = frame; s->pc = target; s->sr = (s->sr & ~UINT32_C(0x8700)) | 0x2200;
     s->stopped = 0; s->tom.priority_restored = 0;
     return 1;
