@@ -68,6 +68,16 @@ build/verify-debug/jaggywar-headless capture --profile 3 --content build/verify-
 The [native contract](docs/native-contract.md#320240-profile) describes
 selection and output. The SDL host and libretro core do not offer this profile.
 
+## Compiled C guest
+
+The canonical command also runs a recorded, independently authored C program on
+the emulated 68000. Headless, it stops within 100000 software steps with `JCOK`
+and the result 355149, and its final ball state matches a host compile of the
+same source. This is development direct load, not retail boot, with no video
+standard, cartridge, EEPROM, controller or accessory claim. CPU coverage is
+still partial. The [compiled guest guide](docs/development-guest.md#compiled-c-guest)
+records the sources, tools, run commands and terms.
+
 ## Linux libretro play
 
 The optional Linux x86-64 [libretro core](docs/libretro.md) runs the original
@@ -112,5 +122,7 @@ to keep local inputs and evidence. The public build and tests are self-contained
 
 Jaggywar is licensed under the [Apache License 2.0](LICENSE). Third-party files
 keep their own terms: the libretro API header
-(`src/libretro/libretro.h`, MIT) and the SingleStepTests notice in
-`tests/SingleStepTests-MIT.txt`. External tools and runtimes are not bundled.
+(`src/libretro/libretro.h`, MIT), the SingleStepTests notice in
+`tests/SingleStepTests-MIT.txt` and the compiled guest in `fixtures/compiled`
+(MIT-0 sources; the linked image also contains libgcc, see its
+[notices](fixtures/compiled/NOTICES.md)). External tools and runtimes are not bundled.
