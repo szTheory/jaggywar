@@ -16,7 +16,7 @@ set(JW_HOST_TESTS)
 set(JW_GAMEPLAY_TESTS)
 set(JW_GAMEPLAY_INSTALLED_AVAILABLE OFF)
 set(JW_GAMEPLAY_ARTIFACT_AVAILABLE OFF)
-set(JW_FILE_ROUTE_TESTS jw_cli_admit jw_cli_probe jw_headless_progress jw_headless_failures jw_progress_evidence_controls jw_av_capture jw_av_evidence_controls jw_installed_consumer jw_installed_package_controls jw_installed_evidence_controls jw_installed_baseline jw_local_artifact jw_installed_development_guest jw_development_guest_controls)
+set(JW_FILE_ROUTE_TESTS jw_cli_admit jw_cli_probe jw_headless_progress jw_headless_failures jw_progress_evidence_controls jw_av_capture jw_av_evidence_controls jw_installed_consumer jw_installed_package_controls jw_installed_evidence_controls jw_installed_baseline jw_local_artifact jw_installed_development_guest jw_development_guest_controls jw_compiled_guest_headless)
 set(JW_REQUIRED_TESTS jw_profile_lifecycle jw_cli_profile jw_loader jw_fixture jw_api_failures jw_cli_matrix jw_verification_controls jw_cpu_progress jw_cpu_vectors jw_fixture_rebuild jw_tom_progress jw_tom_boundaries jw_loaded_replay jw_input_matrix jw_video_fields jw_video_boundaries jw_video_expectation_controls jw_audio_transport jw_av_fixture_rebuild jw_cli_unavailable_host jw_prepared_ci jw_development_guest_rebuild jw_development_guest jw_development_guest_boundaries)
 list(APPEND JW_FILE_ROUTE_TESTS jw_gameplay_controls jw_gameplay_paths jw_diagnostic_binding jw_bitmap320_capture)
 if(WIN32)
@@ -284,6 +284,14 @@ if(BUILD_TESTING)
       "-DJW_TEST_DIR=${CMAKE_BINARY_DIR}/bitmap320-capture/${JW_VERIFICATION_RUN_ID}"
       -P "${CMAKE_SOURCE_DIR}/tests/TestBitmap320Capture.cmake")
     set_tests_properties(jw_bitmap320_capture PROPERTIES TIMEOUT 30 FIXTURES_REQUIRED jw_bitmap320_image)
+  endif()
+  if(JW_HOST_FILE_ROUTE_AVAILABLE)
+    add_test(NAME jw_compiled_guest_headless COMMAND "${CMAKE_COMMAND}"
+      "-DJW_WRAP_GUEST=$<TARGET_FILE:jaggywar-wrap-guest>" "-DJW_CLI=$<TARGET_FILE:jaggywar-headless>"
+      "-DJW_SOURCE_DIR=${CMAKE_SOURCE_DIR}"
+      "-DJW_TEST_DIR=${CMAKE_BINARY_DIR}/compiled-guest-headless/${JW_VERIFICATION_RUN_ID}"
+      -P "${CMAKE_SOURCE_DIR}/tests/TestCompiledGuest.cmake")
+    set_tests_properties(jw_compiled_guest_headless PROPERTIES TIMEOUT 30)
   endif()
   add_test(NAME jw_wrap_guest_controls COMMAND "${CMAKE_COMMAND}"
     "-DJW_WRAP_GUEST=$<TARGET_FILE:jaggywar-wrap-guest>" "-DJW_SOURCE_DIR=${CMAKE_SOURCE_DIR}"
