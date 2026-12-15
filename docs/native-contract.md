@@ -331,6 +331,14 @@ other reason (addressing mode not listed, privilege, written status, divide by
 zero) removes none in these families. The cases are MAME-generated and
 MIT-licensed (`tests/SingleStepTests-MIT.txt`) like the other slices.
 
+The manual lists the N and V flags of ABCD and SBCD as Undefined, and it does not
+define the result for invalid decimal digits. The decoder follows the corpus for
+those: N is bit 7 of the result, V is set by bit 7 of the result against bit 7 of
+the uncorrected binary value, and the decimal correction rules are written in
+`src/cpu_operand.h`. The hand-derived vectors state the values of those flags,
+but they are not accuracy evidence for them; the manual defines only the result,
+C, X and Z for valid digits.
+
 The check pins the compared count of each listed instruction pair, checks every
 opcode against its recorded pair and rejects a repeated case. Some pairs have
 little or no corpus evidence: `BRA.W` has no case in the slice, so only its
