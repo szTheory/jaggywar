@@ -317,9 +317,8 @@ profile 2 or 3 loads and runs its setup, then faults with
 USP) with the log still empty, and the profile 4 envelope itself is refused on
 profiles 1 to 3 with `unsupported_profile`.
 
-Where the manual leaves a result undefined, the guest's expectations state the
-project's choice, not manual evidence: divide by zero leaves the condition codes
-unchanged, and CHK.W clears Z, V and C. See the
+Divide by zero clears C, keeps X and preserves the undefined N, Z and V bits.
+CHK.W clears Z, V and C under the profile's rule for those undefined bits. See the
 [contract](native-contract.md#profile-4-guest-visible-exceptions).
 
 The recorded route checks the source, layout and hex identities and wraps the

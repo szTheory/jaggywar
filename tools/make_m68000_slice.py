@@ -715,16 +715,19 @@ def pin_fragment(family, selected, pairs, per_pair):
 
 def form_rows(name):
     """C initializers of the form rows of a set, one per named pair."""
-    rows = []
+    forms = {}
     for family, _stem, _digest, pairs in named_set(name):
         for pair in pairs:
             require(len(pair) == 5, "pair without a name in " + family)
-            mask, value, text, words, prm = pair
-            rows.append('    {"%s", 0x%04x, 0x%04x, %d, "PRM %s; corpus %s", FORM_CORPUS|FORM_PENDING},'
-                        % (text, mask, value, words, prm, family))
-    names = [row.split('"')[1] for row in rows]
-    require(len(set(names)) == len(names), "repeated form name")
-    return rows
+            text = pair[2]
+            known, families = forms.setdefault(text, (pair, []))
+            require(known == pair, "conflicting form name " + text)
+            families.append(family)
+    return [
+        '    {"%s", 0x%04x, 0x%04x, %d, "PRM %s; corpus %s", FORM_CORPUS|FORM_PENDING},'
+        % (text, mask, value, words, prm, ", ".join(families))
+        for (mask, value, text, words, prm), families in forms.values()
+    ]
 
 
 def named_set(name):
@@ -773,6 +776,8 @@ def self_test():
     require(filter_reason("STOP.run", user, privilege_frame) == "mode_not_listed", "run family drops a frame")
     require(filter_reason("STOP.frame", supervisor, []) == "mode_not_listed", "frame family drops an executed case")
     require(filter_reason("STOP.run", supervisor, []) is None, "run family keeps an executed case")
+    stop_forms = [row for row in form_rows("exceptions") if '"stop #imm"' in row]
+    require(len(stop_forms) == 1 and "STOP.frame, STOP.run" in stop_forms[0], "one form for both STOP families")
     require(filter_reason("CHK.p4", user, privilege_frame) is None, "both-kind family keeps a frame")
     require(filter_reason("CHK.p4", user, [(READ, 5, 0x1000, 2)]) is None, "both-kind family keeps a run")
     require(filter_reason("CHK.p4", user, [(4, 5, 0xC, 2)] + privilege_frame) == "address_error", "address error")

@@ -230,6 +230,8 @@ static int cpu_step(jw_machine *machine, const jw_input *input, int *timer_resta
         if (development < 0) {
             /* A zero divisor is an exception where the profile has them. */
             if (!profile->exceptions || fault != JW_FAULT_DIVIDE_BY_ZERO) goto fail;
+            /* DIVS and DIVU clear C. Preserve the undefined N, Z and V bits. */
+            next.sr &= ~UINT32_C(1);
             raised.vector = 5; raised.pc = next.pc;
             pending = 1; development = 1;
         }

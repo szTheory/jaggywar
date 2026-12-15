@@ -139,19 +139,17 @@ static const xrow xrows[] = {
      * with N set, SR $2700 -> $2708. */
     {"chk #imm", {0x41bc, 0x0010}, 0x2700, 0x8000, 0x18, 0x2400, {{D0, 0xffff}}, {{0}},
      0x7ffa, {0x27, 0x08, 0x00, 0x00, 0x10, 0x04}, 0x2708, 0x2400, 0x7ffa, {{0}}, 0, 0, 0},
-    /* DIVU.W D1,D0 ($80C1) with D1.W 0: vector 5, slot $14. The project leaves the
-     * condition codes and D0 unchanged on a zero divisor as a project choice;
-     * the pinned corpus has no divide-by-zero case, and the manual says C is
-     * cleared and N Z V are undefined, so this row follows neither. SR $2715 stacks
-     * as 27 15; stacked PC $1002. */
+    /* DIVU.W D1,D0 ($80C1) with D1.W 0: vector 5, slot $14. The manual clears C
+     * and leaves X unaffected. The profile preserves undefined N, Z and V.
+     * SR $2715 stacks as $2714; stacked PC $1002. */
     {"divu by zero", {0x80c1}, 0x2715, 0x8000, 0x14, 0x2500, {{D1, 0x55660000}}, {{0}},
-     0x7ffa, {0x27, 0x15, 0x00, 0x00, 0x10, 0x02}, 0x2715, 0x2500, 0x7ffa, {{0}}, 0, 0, 0},
+     0x7ffa, {0x27, 0x14, 0x00, 0x00, 0x10, 0x02}, 0x2714, 0x2500, 0x7ffa, {{0}}, 0, 0, 0},
     /* DIVS.W #0,D3 (1000 011 111 111 100 = $87FC): the immediate word makes the
      * instruction four bytes: stacked PC $1004. */
     {"divs #0", {0x87fc, 0x0000}, 0x2700, 0x8000, 0x14, 0x2500, {{0}}, {{0}},
      0x7ffa, {0x27, 0x00, 0x00, 0x00, 0x10, 0x04}, 0x2700, 0x2500, 0x7ffa, {{0}}, 0, 0, 0},
-    /* DIVS.W D1,D0 ($81C1) with D1.W 0: vector 5, slot $14; condition codes and D0
-     * unchanged (the same corpus-following rule as DIVU); stacked PC $1002. */
+    /* DIVS.W D1,D0 ($81C1) with D1.W 0: vector 5, slot $14; C already clear,
+     * D0 unchanged, stacked PC $1002. */
     {"divs by zero", {0x81c1}, 0x2700, 0x8000, 0x14, 0x2500, {{D1, 0}}, {{0}},
      0x7ffa, {0x27, 0x00, 0x00, 0x00, 0x10, 0x02}, 0x2700, 0x2500, 0x7ffa, {{0}}, 0, 0, 0},
     /* DIVS.W (A0)+,D3 ($87D8) with a zero word at $1800: the post-increment stays

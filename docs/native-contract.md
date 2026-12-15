@@ -129,15 +129,16 @@ directions (16) and ANDI, ORI and EORI to SR (3). It also gives meaning to words
 that profiles 1 to 3 refuse as unsupported. The [support page](supported.md#the-68000-cpu)
 lists the figures and the instructions that remain unimplemented.
 
-Each source below is delivered through the vector table and counts as one retired
-instruction. A delivery is complete when the machine has pushed the frame and
+Each source below is delivered through the vector table. An instruction that
+raises an exception counts as one retired instruction. TOM interrupt delivery
+counts as an interrupt entry. A delivery is complete when the machine has pushed the frame and
 loaded the handler address into the program counter; the handler's first
 instruction runs on the next step.
 
 | Source | Vector | Stacked program counter |
 |---|---|---|
 | Illegal instruction word (11,529 words, plain ILLEGAL `0x4afc` among them) | 4 | address of the word |
-| Divide by zero (DIVU.W, DIVS.W) | 5 | address after the instruction and its extension words |
+| Divide by zero (DIVU.W Dn,Dn or a supported DIVS.W form) | 5 | address after the instruction and its extension words |
 | CHK.W, taken when the data register word is below zero or above the bound | 6 | address after the instruction and its extension words |
 | TRAPV with V set | 7 | address after the instruction |
 | Privilege violation (a privileged word in user mode) | 8 | address of the word |
@@ -168,11 +169,10 @@ sets the user pointer with MOVE USP before it enters user mode. MOVE USP, a supe
 instruction, reads and writes the user pointer, and an exception entry from user
 mode pushes its frame on the supervisor stack.
 
-A guest enters user mode by clearing S with ANDI to SR, MOVE to SR or RTE, and
-leaves it only through an exception. The trace bit and the status bits outside T, S, the mask and the condition
-codes stay refused: a result that would set them faults with `JW_FAULT_STATUS`
-(RTE reads them from the stacked word), and bits the 68000 does not implement
-read as zero.
+A guest enters user mode when an instruction clears S and leaves it through an
+exception. SR writes mask out reserved bits and refuse a result with T set.
+RTE refuses a stacked status word with T or reserved bits set. Those refusals
+raise `JW_FAULT_STATUS`.
 
 ### Privilege
 
@@ -183,8 +183,9 @@ and executes in either mode. The privileged set is written independently in
 `src/legality.c` and in the test classification table, and the two agree on all
 65,536 words.
 
-In supervisor mode ORI, ANDI and EORI to SR, MOVE to and from SR (all data
-addressing modes), MOVE USP, STOP and RTE execute. RTE pops the status word and
+In supervisor mode ORI, ANDI and EORI to SR, MOVE to SR (data addressing modes),
+MOVE from SR (data-alterable addressing modes), MOVE USP, STOP and RTE execute.
+RTE pops the status word and
 then the program counter, restores the status word (swapping the stack pointers
 when S changes) and continues at the popped address; a popped status word with bits
 outside the implemented set faults with `JW_FAULT_STATUS`, and a frame outside RAM
@@ -218,10 +219,12 @@ not manual evidence.
   (the 100 CHK.W cases of the exceptions slice agree on all four). The hand row whose data register
   word is zero with a negative bound is a modelling choice: the corpus holds no case
   with that word zero and the manual calls Z undefined there.
-- Divide by zero leaves the condition codes and the destination unchanged. The manual
-  says C is cleared and N, Z and V are undefined for a zero divisor. The corpus holds
-  no divide-by-zero case, so neither the manual nor the corpus supports this choice
-  and the hand rows state it as the project rule.
+- Divide by zero clears C and preserves X as specified by the manual. The profile
+  preserves the destination and the undefined N, Z and V flags. The pinned corpus
+  contains no divide-by-zero case.
+- A supervisor-mode STOP with S clear in its immediate operand enters stopped
+  user mode, as in the MAME-generated STOP corpus. This edge has no direct
+  hardware verification here.
 - An exception-taking step is one retired instruction.
 
 ### Out of scope

@@ -40,7 +40,7 @@
  * exception (S still as it was, T clear), so user-mode frames carry S clear.
  * CHK sets N from the sign of Dn and clears it above the bound, keeps X; the
  * pinned corpus fixes Z, V and C clear (the manual leaves them undefined).
- * Divide by zero leaves the condition codes unchanged: a project choice. */
+ * Divide by zero clears C, keeps X and preserves the undefined N, Z and V. */
 static const uint32_t expected_log[] = {
     33,0x2700,0x1070,0x7000,0x1ffffa,    /* 106e trap #1, SR 0x2700, frame at 0x200000-6 */
     7,0x2702,0x1076,                      /* 1074 trapv with V set */
@@ -48,8 +48,8 @@ static const uint32_t expected_log[] = {
     6,0x2710,0x108a,                      /* 1088 10 > 5: N clear, X kept from 0x2715 */
     6,0x2718,0x1092,                      /* 1090 -3: N set */
     0x42,0x2710,                          /* 109e 3 within 5: no exception, N Z V C clear */
-    5,0x2715,0x10ae,                      /* 10ac divu.w by zero, codes unchanged */
-    5,0x2715,0x10b4,                      /* 10b2 divs.w by zero */
+    5,0x2714,0x10ae,                      /* 10ac divu.w by zero, C clear */
+    5,0x2714,0x10b4,                      /* 10b2 divs.w by zero, C clear */
     10,0x2700,0x10b8,                     /* line-A at its own address */
     11,0x2700,0x10ba,                     /* line-F */
     4,0x2700,0x10bc,                      /* plain illegal word 0x4afc */
@@ -60,14 +60,14 @@ static const uint32_t expected_log[] = {
     33,0x0700,0x1106,0x7000,0x1ffffa,    /* 1104 trap #1 in user mode, S clear */
     8,0x0700,0x110c,                      /* 110c move.l %a0,%usp in user mode */
     0x47,0x070b,                          /* 1118 MOVE from SR in user mode, CCR 0x0b */
-    32,0x0700,0x111e,0x23d16              /* 111c trap #0; sum of the twelve SR+PC pairs */
+    32,0x0700,0x111e,0x23d14              /* 111c trap #0; sum of the twelve SR+PC pairs */
 };
 enum {LOG_WORDS=sizeof(expected_log)/sizeof(expected_log[0]),LOG_ADDRESS=0x3000,ENVELOPE_BYTES=588,
       STEPS=232,EXCEPTIONS=12};
 /* Event lengths in log words, in order; tag below 0x40 is a vector. */
 static const unsigned event_words[]={5,3,1,3,3,2,3,3,3,3,3,2,2,2,2,5,3,2,4};
 /* Sum of SR and PC over the twelve frame events, worked from the list above. */
-static const uint32_t CHECKSUM=UINT32_C(0x23d16);
+static const uint32_t CHECKSUM=UINT32_C(0x23d14);
 enum {FINAL_PC=0x122c,FINAL_SP=0x200000-6,FINAL_USP=0x7000,FINAL_SR=0x2700,FINAL_A5=LOG_ADDRESS+4*LOG_WORDS,
       FIRST_EXCEPTION_PC=0x1066,SETUP_STEPS=11};
 static const struct {uint32_t slot,handler;} vectors[]={
@@ -253,11 +253,14 @@ static const char *field(const char *text,const char *key)
 static int headless(const char *path)
 {
     static char text[16384];
-    FILE *f=fopen(path,"rb");size_t size;const char *at;unsigned i;
+    FILE *f=fopen(path,"rb");size_t size;const char *at,*closing;unsigned i;int read_failed;
     static const struct {const char *key;unsigned long value;} numbers[]={
         {"total_steps",STEPS},{"retired_instructions",STEPS},{"pc",FINAL_PC},{"sp",FINAL_SP},{"sr",FINAL_SR},
         {"fault",0},{"interrupt_entries",0}};
-    CHECK(f);size=fread(text,1,sizeof(text)-1,f);CHECK(!ferror(f) && !fclose(f) && size>0);
+    CHECK(f);
+    size=fread(text,1,sizeof(text),f);
+    read_failed=ferror(f);
+    CHECK(fclose(f)==0 && !read_failed && size>0 && size<sizeof(text));
     text[size]=0;
     if(!strstr(text,"\"status\":\"ok\"") || !strstr(text,"\"stop_reason\":\"waiting\"") || !strstr(text,"\"completed\":true"))
         MISMATCH("headless run did not complete at the stop");
@@ -268,13 +271,14 @@ static int headless(const char *path)
     at=field(text,"observed");
     if(!at||*at!='"')MISMATCH("headless observed bytes missing");
     ++at;
+    closing=strchr(at,'"');
+    if(!closing||(size_t)(closing-at)!=8*LOG_WORDS)MISMATCH("headless observed length differs");
     for(i=0;i<LOG_WORDS;++i){
         char digits[9];char *end;unsigned long value;
         memcpy(digits,at+8*i,8);digits[8]=0;
         value=strtoul(digits,&end,16);
         if(*end||value!=expected_log[i])MISMATCH("headless log word %u is %s",i,digits);
     }
-    if(at[8*LOG_WORDS]!='"')MISMATCH("headless observed length differs");
     return 0;
 }
 

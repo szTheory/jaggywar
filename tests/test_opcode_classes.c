@@ -503,6 +503,11 @@ static int p4_entered(const jw_machine *m, unsigned mode, uint32_t word)
     for (i = 0; i < P4_VECTORS; ++i)
         if (m->state.pc == p4_handler(p4_vectors[i])) vector = (int)p4_vectors[i];
     if (vector < 0) return -1;
+    if (m->state.sp > sizeof(m->ram) - 6u) {
+        fprintf(stderr, "p4_frame: word=%04x mode=%u vector=%d sp=%x outside RAM\n",
+                (unsigned)word, mode, vector, (unsigned)m->state.sp);
+        return -2;
+    }
     {
         const uint8_t *frame = m->ram + m->state.sp;
         const uint32_t stacked_sr = ((uint32_t)frame[0] << 8) | frame[1];
