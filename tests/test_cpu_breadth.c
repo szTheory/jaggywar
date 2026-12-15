@@ -6,7 +6,7 @@
  * no other; the diagnostic profile refuses the form and changes nothing.
  * A coverage loop then requires a row for every vector form of the form table.
  *
- * usage: jw-test-cpu-breadth [--expect-wrong | --wrong-form | --drop-form | --partial-commit]
+ * usage: jw-test-cpu-breadth [--expect-wrong | --wrong-form | --wrong-divs | --drop-form | --partial-commit]
  * Every flag is a negative control and must exit 1. */
 #include "cpu_rows.h"
 #include "cpu_breadth.h"
@@ -215,6 +215,166 @@ static const row rows[] = {
      .words = {0x0a3c, 0x01ff}, .sr = 0x271a, .sr_after = 0x2705, .pc_after = 0x1004},
     {.name = "andi #$00,CCR keeps the interrupt mask", .diagnostic = OPCODE,
      .words = {0x023c, 0x0000}, .sr = 0x231f, .sr_after = 0x2300, .pc_after = 0x1004},
+
+    /* OR, AND, EOR and NOT, PRM section 4 (OR 4-150, AND 4-15, EOR 4-100, NOT
+     * 4-148): the sized logical result; N and Z come from the result at the
+     * operand size, V and C are cleared and X is not affected. Only the sized low
+     * part of a Dn changes. Source extension words precede destination ones. */
+    {.name = "or.b D1,D0: 0x44|0x88=0xcc, N set, upper bits kept, X kept, V and C cleared", .diagnostic = OPCODE,
+     .words = {0x8001}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
+     .regs_after = {{D0, 0x112233cc}}},
+    {.name = "or.b D1,D0 with X clear and V, C set leaves X clear", .diagnostic = OPCODE,
+     .words = {0x8001}, .sr = 0x2703, .sr_after = 0x2708, .pc_after = 0x1002,
+     .regs_after = {{D0, 0x112233cc}}},
+    {.name = "or.w D1,D0: 0x3344|0x7788=0x77cc, the upper word is kept", .diagnostic = OPCODE,
+     .words = {0x8041}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1002,
+     .regs_after = {{D0, 0x112277cc}}},
+    {.name = "or.l D1,D0: 0x11223344|0x55667788=0x556677cc", .diagnostic = OPCODE,
+     .words = {0x8081}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1002,
+     .regs_after = {{D0, 0x556677cc}}},
+    {.name = "or.w D1,D0: a zero word result sets Z although the upper words are nonzero", .diagnostic = OPCODE,
+     .words = {0x8041}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1002,
+     .regs = {{D0, 0x11220000}, {D1, 0x55660000}}},
+    {.name = "or.b D1,(A0): 0x0f|0x88=0x8f in memory", .diagnostic = OPCODE,
+     .words = {0x8310}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
+     .ram = {{0x1800, 1, 0x0f}}, .ram_after = {{0x1800, 1, 0x8f}}},
+    {.name = "or.w D1,(A1)+: 0x1234|0x7788=0x77bc, A1 steps by 2", .diagnostic = OPCODE,
+     .words = {0x8359}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1002,
+     .ram = {{0x1900, 2, 0x1234}}, .regs_after = {{A1, 0x1902}}, .ram_after = {{0x1900, 2, 0x77bc}}},
+    {.name = "or.l D1,-(A2): A2 drops by 4 and the long is updated there", .diagnostic = OPCODE,
+     .words = {0x83a2}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1002,
+     .ram = {{0x19fc, 4, 1}}, .regs_after = {{A2, 0x19fc}}, .ram_after = {{0x19fc, 4, 0x55667789}}},
+    {.name = "eor.w D1,d16(A0): 0xffff^0x7788=0x8877 at A0+0x10", .diagnostic = OPCODE,
+     .words = {0xb368, 0x0010}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1004,
+     .ram = {{0x1810, 2, 0xffff}}, .ram_after = {{0x1810, 2, 0x8877}}},
+    {.name = "eor.b D1,D0 to a data register: 0x44^0x88=0xcc", .diagnostic = OPCODE,
+     .words = {0xb300}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
+     .regs_after = {{D0, 0x112233cc}}},
+    {.name = "eor.l D1,(A3)+: the long is inverted by the source, A3 steps by 4", .diagnostic = OPCODE,
+     .words = {0xb39b}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
+     .ram = {{0x1b00, 4, 0xffffffff}}, .regs_after = {{A3, 0x1b04}}, .ram_after = {{0x1b00, 4, 0xaa998877}}},
+    {.name = "and.w D1,D0: 0x3344&0x7788=0x3300", .diagnostic = OPCODE,
+     .words = {0xc041}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1002,
+     .regs_after = {{D0, 0x11223300}}},
+    {.name = "and.b D1,d8(A0,D2.L): brief word 0x2804 addresses A0+D2+4", .diagnostic = OPCODE,
+     .words = {0xc330, 0x2804}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1004,
+     .regs = {{D2, 2}}, .ram = {{0x1806, 1, 0xf0}}, .ram_after = {{0x1806, 1, 0x80}}},
+    {.name = "and.b D1,d8(A0,D2.W): the word index is sign-extended and its upper half ignored", .diagnostic = OPCODE,
+     .words = {0xc330, 0x2008}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1004,
+     .regs = {{D2, 0x0001fffe}}, .ram = {{0x1806, 1, 0xf0}}, .ram_after = {{0x1806, 1, 0x80}}},
+    {.name = "or.b D1,abs.W: the extension word is the address", .diagnostic = OPCODE,
+     .words = {0x8338, 0x1820}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1004,
+     .ram = {{0x1820, 1, 0x01}}, .ram_after = {{0x1820, 1, 0x89}}},
+    {.name = "and.w D1,abs.L: two extension words give the address", .diagnostic = OPCODE,
+     .words = {0xc379, 0x0000, 0x1830}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1006,
+     .ram = {{0x1830, 2, 0xff0f}}, .ram_after = {{0x1830, 2, 0x7708}}},
+    {.name = "or.b D1,-(A7): the byte step on A7 is 2", .diagnostic = OPCODE,
+     .words = {0x8327}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
+     .ram = {{0x7ffe, 1, 0x01}}, .regs_after = {{A7, 0x7ffe}}, .ram_after = {{0x7ffe, 1, 0x89}}},
+    {.name = "or.b D1,(A7)+: the byte step on A7 is 2", .diagnostic = OPCODE,
+     .words = {0x831f}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
+     .ram = {{0x8000, 1, 0x01}}, .regs_after = {{A7, 0x8002}}, .ram_after = {{0x8000, 1, 0x89}}},
+    {.name = "and.w d16(PC),D0: the base is the extension word's own address", .diagnostic = OPCODE,
+     .words = {0xc07a, 0x0010}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1004,
+     .ram = {{0x1012, 2, 0x0ff0}}, .regs_after = {{D0, 0x11220340}}},
+    {.name = "or.b d16(PC),D3 with a negative displacement", .diagnostic = OPCODE,
+     .words = {0x863a, 0xfff0}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1004,
+     .ram = {{0x0ff2, 1, 0x80}}, .regs_after = {{D3, 0x83}}},
+    {.name = "or.l d8(PC,D1.W),D2: brief word 0x1706 with bits 10-8 set is read as index D1, displacement 6", .diagnostic = OPCODE,
+     .words = {0x84bb, 0x1706}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1004,
+     .regs = {{D1, 4}}, .ram = {{0x100c, 4, 0x00ff00ff}}, .regs_after = {{D2, 0x99ffbbff}}},
+    {.name = "or.b #imm,D0: the low byte of the immediate word is used", .diagnostic = OPCODE,
+     .words = {0x803c, 0x0c80}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1004,
+     .regs_after = {{D0, 0x112233c4}}},
+    {.name = "and.l #imm,D1: two immediate words", .diagnostic = OPCODE,
+     .words = {0xc2bc, 0xffff, 0x0f0f}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1006,
+     .regs_after = {{D1, 0x55660708}}},
+    /* ORI, ANDI and EORI, PRM section 4: the immediate precedes the destination's
+     * extension words; the byte immediate sits in the low byte of its word. */
+    {.name = "ori.l #imm,d16(A0): immediate first, then the displacement", .diagnostic = OPCODE,
+     .words = {0x00a8, 0x00ff, 0x0f0f, 0x0010}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1008,
+     .ram = {{0x1810, 4, 0x01020304}}, .ram_after = {{0x1810, 4, 0x01ff0f0f}}},
+    {.name = "andi.w #imm,abs.L: immediate first, then the address", .diagnostic = OPCODE,
+     .words = {0x0279, 0xf0f0, 0x0000, 0x1840}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1008,
+     .ram = {{0x1840, 2, 0xffff}}, .ram_after = {{0x1840, 2, 0xf0f0}}},
+    {.name = "eori.b #imm,D0: the upper byte of the immediate word is ignored", .diagnostic = OPCODE,
+     .words = {0x0a00, 0x01ff}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1004,
+     .regs_after = {{D0, 0x112233bb}}},
+    {.name = "ori.b #imm,(A7)+: the byte step on A7 is 2", .diagnostic = OPCODE,
+     .words = {0x001f, 0x0080}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1004,
+     .ram = {{0x8000, 1, 0x01}}, .regs_after = {{A7, 0x8002}}, .ram_after = {{0x8000, 1, 0x81}}},
+    {.name = "andi.l #imm,D2: 0x99aabbcc&0x0f0ff0f0", .diagnostic = OPCODE,
+     .words = {0x0282, 0x0f0f, 0xf0f0}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1006,
+     .regs_after = {{D2, 0x090ab0c0}}},
+    {.name = "not.b D0: 0x44 becomes 0xbb, upper bits kept", .diagnostic = OPCODE,
+     .words = {0x4600}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
+     .regs_after = {{D0, 0x112233bb}}},
+    {.name = "not.w D1: 0x7788 becomes 0x8877, upper word kept", .diagnostic = OPCODE,
+     .words = {0x4641}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
+     .regs_after = {{D1, 0x55668877}}},
+    {.name = "not.l D0", .diagnostic = OPCODE,
+     .words = {0x4680}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
+     .regs_after = {{D0, 0xeeddccbb}}},
+    {.name = "not.l D0 of all ones is zero: Z set", .diagnostic = OPCODE,
+     .words = {0x4680}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1002,
+     .regs = {{D0, 0xffffffff}}, .regs_after = {{D0, 0}}},
+    {.name = "not.w (A0)", .diagnostic = OPCODE,
+     .words = {0x4650}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
+     .ram = {{0x1800, 2, 0x00ff}}, .ram_after = {{0x1800, 2, 0xff00}}},
+    {.name = "not.b (A7)+: the byte step on A7 is 2", .diagnostic = OPCODE,
+     .words = {0x461f}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
+     .ram = {{0x8000, 1, 0x0f}}, .regs_after = {{A7, 0x8002}}, .ram_after = {{0x8000, 1, 0xf0}}},
+    {.name = "not.b -(A7): the byte step on A7 is 2 and an all-ones byte becomes zero", .diagnostic = OPCODE,
+     .words = {0x4627}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1002,
+     .ram = {{0x7ffe, 1, 0xff}}, .regs_after = {{A7, 0x7ffe}}, .ram_after = {{0x7ffe, 1, 0}}},
+    {.name = "not.l abs.W", .diagnostic = OPCODE,
+     .words = {0x46b8, 0x1850}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1004,
+     .ram = {{0x1850, 4, 0x0000ffff}}, .ram_after = {{0x1850, 4, 0xffff0000}}},
+    /* DIVS.W, PRM section 4 (4-93): a 32-bit dividend over a 16-bit divisor gives
+     * a 16-bit quotient in the low word and the remainder in the high word; the
+     * remainder takes the dividend's sign. N and Z come from the quotient; V is
+     * set when the quotient does not fit in 16 signed bits, and then the
+     * destination is unchanged. N and Z after an overflow are undefined in the
+     * manual and follow the corpus (N set, Z clear). */
+    {.name = "divs.w D1,D0: 100000/7 = 14285 remainder 5", .diagnostic = OPCODE,
+     .words = {0x81c1}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1002,
+     .regs = {{D0, 100000}, {D1, 7}}, .regs_after = {{D0, 0x000537cd}}},
+    {.name = "divs.w D1,D0: 100000/3 = 33333 overflows, D0 unchanged, N and V set, Z and C clear, X kept", .diagnostic = OPCODE,
+     .words = {0x81c1}, .sr = 0x271f, .sr_after = 0x271a, .pc_after = 0x1002,
+     .regs = {{D0, 100000}, {D1, 3}}},
+    {.name = "divs.w D1,D0: -7/2 = -3 remainder -1 (the dividend's sign)", .diagnostic = OPCODE,
+     .words = {0x81c1}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
+     .regs = {{D0, 0xfffffff9}, {D1, 2}}, .regs_after = {{D0, 0xfffffffd}}},
+    {.name = "divs.w D1,D0: 7/-2 = -3 remainder 1", .diagnostic = OPCODE,
+     .words = {0x81c1}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
+     .regs = {{D0, 7}, {D1, 0xfffe}}, .regs_after = {{D0, 0x0001fffd}}},
+    {.name = "divs.w D1,D0: -65536/2 = -32768 is the smallest quotient that fits", .diagnostic = OPCODE,
+     .words = {0x81c1}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
+     .regs = {{D0, 0xffff0000}, {D1, 2}}, .regs_after = {{D0, 0x00008000}}},
+    {.name = "divs.w D1,D0: 65536/2 = 32768 overflows", .diagnostic = OPCODE,
+     .words = {0x81c1}, .sr = 0x271f, .sr_after = 0x271a, .pc_after = 0x1002,
+     .regs = {{D0, 0x10000}, {D1, 2}}},
+    {.name = "divs.w D1,D0: -65538/2 = -32769 overflows", .diagnostic = OPCODE,
+     .words = {0x81c1}, .sr = 0x271f, .sr_after = 0x271a, .pc_after = 0x1002,
+     .regs = {{D0, 0xfffefffe}, {D1, 2}}},
+    {.name = "divs.w D1,D0: 0x80000000/-1 = 2^31 overflows without a host divide trap", .diagnostic = OPCODE,
+     .words = {0x81c1}, .sr = 0x2700, .sr_after = 0x270a, .pc_after = 0x1002,
+     .regs = {{D0, 0x80000000}, {D1, 0xffff}}},
+    {.name = "divs.w D1,D0: 1/3 = 0 remainder 1 sets Z", .diagnostic = OPCODE,
+     .words = {0x81c1}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1002,
+     .regs = {{D0, 1}, {D1, 3}}, .regs_after = {{D0, 0x00010000}}},
+    {.name = "divs.w d16(A0),D0: 100/-10 = -10", .diagnostic = OPCODE,
+     .words = {0x81e8, 0x0010}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1004,
+     .regs = {{D0, 100}}, .ram = {{0x1810, 2, 0xfff6}}, .regs_after = {{D0, 0x0000fff6}}},
+    {.name = "divs.w (A1)+,D2: 16/3 = 5 remainder 1, A1 steps by 2", .diagnostic = OPCODE,
+     .words = {0x85d9}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1002,
+     .regs = {{D2, 16}}, .ram = {{0x1900, 2, 3}}, .regs_after = {{D2, 0x00010005}, {A1, 0x1902}}},
+    {.name = "divs.w #imm,D0: 100/5 = 20", .diagnostic = OPCODE,
+     .words = {0x81fc, 0x0005}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1004,
+     .regs = {{D0, 100}}, .regs_after = {{D0, 0x00000014}}},
+    {.name = "divs.w d16(PC),D0: 10/-3 = -3 remainder 1", .diagnostic = OPCODE,
+     .words = {0x81fa, 0x0010}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1004,
+     .regs = {{D0, 10}}, .ram = {{0x1012, 2, 0xfffd}}, .regs_after = {{D0, 0x0001fffd}}},
 };
 
 /* Near misses that must fault in every profile: EXT accepts only the register
@@ -226,6 +386,13 @@ static const uint16_t unlisted[] = {
     0x4e76, 0x4e60, 0x4e74,         /* TRAPV, MOVE USP, RTD: neighbours of RTR and LINK */
     0xc180, 0xd1a0, 0x91a8,         /* the unlisted ADDX, SUBX and EXG opmodes */
     0x027c, 0x007c, 0x0a7c, 0x0a3d, /* the SR immediates and an unlisted immediate form */
+    /* Effective-address modes the manual does not allow stay refused (PRM section 2
+     * tables of each instruction): a PC-relative or immediate destination, an
+     * address register where only data is allowed, and the encodings of PACK,
+     * UNPK and CMPM that share the logical opcodes. */
+    0x837a, 0x837c, 0x8340, 0x8348, 0x0008, 0x0208, 0x0a08, 0x003a, 0x0a3a, 0x0a3b,
+    0xb13a, 0xb13c, 0xb108, 0xb148, 0x4608, 0x463a, 0x463c, 0x81c8, 0x81fd, 0x80c8,
+    0x8008, 0xc008, 0xc048, 0xc1c8,
 };
 
 /* A part-way failure commits nothing and reports the first failing address. */
@@ -282,6 +449,57 @@ static const failure failures[] = {
      .fault = JW_FAULT_ADDRESS, .address = 0x200000},
     {.name = "andi to CCR whose extension word is outside RAM", .words = {0x023c}, .pc = 0x1ffffe,
      .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    /* DIVS, PRM 4-93: a zero divisor is the project's JW_FAULT_DIVIDE_BY_ZERO at
+     * the instruction address (not a 68000 exception before profile 4), with no
+     * state change, including an (An)+ source whose increment must not happen. */
+    {.name = "divs.w D1,D0 with a zero divisor", .words = {0x81c1}, .regs = {{D1, 0x55660000}},
+     .fault = JW_FAULT_DIVIDE_BY_ZERO, .address = 0x1000},
+    {.name = "divs.w d16(A0),D0 with a zero divisor read through an extension word", .words = {0x81e8, 0x0010},
+     .fault = JW_FAULT_DIVIDE_BY_ZERO, .address = 0x1000},
+    {.name = "divs.w (A1)+,D0 with a zero divisor leaves A1 unchanged", .words = {0x81d9},
+     .fault = JW_FAULT_DIVIDE_BY_ZERO, .address = 0x1000},
+    {.name = "divs.w (A0),D0 from outside RAM", .words = {0x81d0}, .regs = {{A0, 0x200000}},
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    /* Read-modify-write destinations are RAM only: a device address faults with
+     * nothing read or written, so a device register is never touched twice. */
+    {.name = "ori.b #imm,(A0) at a device address", .words = {0x0010, 0x0001}, .regs = {{A0, 0xf00000}},
+     .fault = JW_FAULT_ADDRESS, .address = 0xf00000},
+    {.name = "andi.w #imm,(A0) at the palette", .words = {0x0250, 0x00ff}, .regs = {{A0, 0xf00400}},
+     .fault = JW_FAULT_ADDRESS, .address = 0xf00400},
+    {.name = "eor.l D0,(A0) at a device address", .words = {0xb190}, .regs = {{A0, 0xf00050}},
+     .fault = JW_FAULT_ADDRESS, .address = 0xf00050},
+    {.name = "not.w (A0) at a device address", .words = {0x4650}, .regs = {{A0, 0xf00402}},
+     .fault = JW_FAULT_ADDRESS, .address = 0xf00402},
+    {.name = "or.w D0,(A0)+ at the palette leaves A0 unchanged", .words = {0x8158}, .regs = {{A0, 0xf00400}},
+     .fault = JW_FAULT_ADDRESS, .address = 0xf00400},
+    {.name = "and.l D0,(A0) at the last long of RAM plus 2", .words = {0xc190}, .regs = {{A0, 0x1ffffe}},
+     .fault = JW_FAULT_ADDRESS, .address = 0x1ffffe},
+    {.name = "eor.w D0,(A0) at an odd address", .words = {0xb150}, .regs = {{A0, 0x1801}},
+     .fault = JW_FAULT_ADDRESS, .address = 0x1801},
+    {.name = "not.l (A0) at address 0x200000", .words = {0x4690}, .regs = {{A0, 0x200000}},
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "or.w D0,-(A1) whose decremented address is outside RAM leaves A1 unchanged", .words = {0x8161},
+     .regs = {{A1, 0x200002}}, .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "or.b D1,abs.W with a negative extension word", .words = {0x8338, 0x8000},
+     .fault = JW_FAULT_ADDRESS, .address = 0xffff8000},
+    {.name = "or.l #imm,D0 whose immediate crosses the end of RAM", .words = {0x80bc}, .pc = 0x1ffffc,
+     .fault = JW_FAULT_ADDRESS, .address = 0x1ffffe},
+    {.name = "ori.l #imm,d16(A0) whose immediate crosses the end of RAM", .words = {0x00a8}, .pc = 0x1ffffc,
+     .fault = JW_FAULT_ADDRESS, .address = 0x1ffffe},
+    {.name = "and.w d16(A0),D0 whose extension word is outside RAM", .words = {0xc068}, .pc = 0x1ffffe,
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "or.b D1,D0 whose successor is outside RAM", .words = {0x8001}, .pc = 0x1ffffe,
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "eor.b D1,D0 whose successor is outside RAM", .words = {0xb300}, .pc = 0x1ffffe,
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "and.w D1,D0 whose successor is outside RAM", .words = {0xc041}, .pc = 0x1ffffe,
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "not.l D0 whose successor is outside RAM", .words = {0x4680}, .pc = 0x1ffffe,
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "divs.w D1,D0 whose successor is outside RAM", .words = {0x81c1}, .pc = 0x1ffffe,
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "ori.b #imm,D0 whose successor is outside RAM", .words = {0x0000, 0x0001}, .pc = 0x1ffffc,
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
 };
 
 /* True when `post` equals `before` apart from the fault record. */
@@ -302,8 +520,8 @@ static int atomic_equal(const jw_machine *post, jw_machine *before)
 static int partial_commit(jw_machine *m, jw_machine *before)
 {
     const uint16_t movep[] = {0x03c8, 0x0000}, link[] = {0x4e56, 0xfff8};
+    const uint16_t orw[] = {0x8161}, divs[] = {0x81d9};
     unsigned noticed = 0;
-    jw_advance_result r;
     /* MOVEP.L to memory, fourth byte outside RAM: the first three bytes commit. */
     set_up(m, 2, movep, 2, 0x271f);
     m->state.a[0] = 0x1ffffa;
@@ -324,11 +542,27 @@ static int partial_commit(jw_machine *m, jw_machine *before)
         fprintf(stderr, "not_atomic: link updated A6 before the push failed\n");
         ++noticed;
     }
-    (void)r;
-    return noticed == 2 ? 1 : 0;
+    /* OR.W D0,-(A1) failing at the store: the predecrement must not be kept. */
+    set_up(m, 2, orw, 1, 0x271f);
+    m->state.a[1] = 0x200002;
+    CHECK(!failed_atomic(m, before, JW_FAULT_ADDRESS));
+    m->state.a[1] = 0x200000;
+    if (!atomic_equal(m, before)) {
+        fprintf(stderr, "not_atomic: or.w kept the -(A1) update when the store failed\n");
+        ++noticed;
+    }
+    /* DIVS.W (A1)+,D0 with a zero divisor: the postincrement must not be kept. */
+    set_up(m, 2, divs, 1, 0x271f);
+    CHECK(!failed_atomic(m, before, JW_FAULT_DIVIDE_BY_ZERO));
+    m->state.a[1] += 2;
+    if (!atomic_equal(m, before)) {
+        fprintf(stderr, "not_atomic: divs kept the (A1)+ update after a zero divisor\n");
+        ++noticed;
+    }
+    return noticed == 4 ? 1 : 0;
 }
 
-/* --expect-wrong, --wrong-form, --drop-form and --partial-commit are negative
+/* --expect-wrong, --wrong-form, --wrong-divs, --drop-form and --partial-commit are negative
  * controls; each must exit 1. */
 int main(int argc, char **argv)
 {
@@ -340,15 +574,19 @@ int main(int argc, char **argv)
     int expect_wrong = argc == 2 && !strcmp(argv[1], "--expect-wrong");
     int wrong_form = argc == 2 && !strcmp(argv[1], "--wrong-form");
     int partial = argc == 2 && !strcmp(argv[1], "--partial-commit");
-    int first_addx = -1;
+    int first_addx = -1, first_divs = -1;
+    int wrong_divs = argc == 2 && !strcmp(argv[1], "--wrong-divs");
     int drop_form = argc == 2 && !strcmp(argv[1], "--drop-form");
     int dropped = -1;
-    CHECK(argc == 1 || expect_wrong || wrong_form || drop_form || partial);
+    CHECK(argc == 1 || expect_wrong || wrong_form || wrong_divs || drop_form || partial);
     CHECK(other && jw_machine_create(&config, &m) == JW_OK);
     if (partial) return partial_commit(m, other);
     for (i = 0; i < sizeof(rows)/sizeof(rows[0]) && first_addx < 0; ++i)
         if (!strncmp(rows[i].name, "addx", 4)) first_addx = (int)i;
     CHECK(first_addx >= 0);
+    for (i = 0; i < sizeof(rows)/sizeof(rows[0]) && first_divs < 0; ++i)
+        if (!strncmp(rows[i].name, "divs", 4)) first_divs = (int)i;
+    CHECK(first_divs >= 0);
     for (j = 0; drop_form && j < BREADTH_FORMS; ++j)
         if ((breadth_forms[j].flags & FORM_VECTOR) && !(breadth_forms[j].flags & FORM_PENDING)) {
             dropped = (int)j;
@@ -358,11 +596,12 @@ int main(int argc, char **argv)
     for (i = 0; i < sizeof(rows)/sizeof(rows[0]); ++i) {
         row checked = rows[i];
         if (drop_form && breadth_matches(&breadth_forms[dropped], checked.words[0])) continue;
-        if ((expect_wrong && !i) || (wrong_form && (int)i == first_addx)) ++checked.regs_after[0].value;
+        const int perturbed = (expect_wrong && !i) || (wrong_form && (int)i == first_addx) ||
+                              (wrong_divs && (int)i == first_divs);
+        if (perturbed) ++checked.regs_after[0].value;
         for (profile = 1; profile <= 3; ++profile)
             if (run_row(m, other, &checked, profile)) {
-                if ((expect_wrong && !i) || (wrong_form && (int)i == first_addx))
-                    fprintf(stderr, "wrong_expectation\n");
+                if (perturbed) fprintf(stderr, "wrong_expectation\n");
                 fprintf(stderr, "row \"%s\" profile %lu: fault=%lu at %08lx pc=%08lx sr=%04lx\n", checked.name,
                         (unsigned long)profile, (unsigned long)m->state.fault,
                         (unsigned long)m->state.fault_address, (unsigned long)m->state.pc,

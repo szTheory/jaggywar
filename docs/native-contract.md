@@ -371,6 +371,15 @@ the uncorrected binary value, and the decimal correction rules are written in
 but they are not accuracy evidence for them; the manual defines only the result,
 C, X and Z for valid digits.
 
+After a DIVS overflow, where the quotient does not fit in 16 signed bits, the
+destination is unchanged and V is set; N and Z are undefined in the manual there,
+so they follow the corpus (N set, Z clear) and the hand vectors state them but do
+not present them as manual evidence. A zero divisor raises the project's
+`JW_FAULT_DIVIDE_BY_ZERO` at the instruction address with no state change, not a
+68000 exception, until profile 4. Read-modify-write destinations of OR, AND,
+EOR, NOT and their immediate forms are RAM only: a device address faults with
+`JW_FAULT_ADDRESS` and nothing is read or written.
+
 The check pins the compared count of each listed instruction pair, checks every
 opcode against its recorded pair and rejects a repeated case. Some pairs have
 little or no corpus evidence: `BRA.W` has no case in the slice, so only its
