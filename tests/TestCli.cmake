@@ -110,6 +110,7 @@ if(NOT result STREQUAL "0" OR NOT output MATCHES "usage:" OR
    NOT output MATCHES "profile 1: jaggywar-diagnostic-ntsc" OR
    NOT output MATCHES "profile 2: jaggywar-development-direct-load" OR
    NOT output MATCHES "profile 3: jaggywar-development-direct-load-320x240 \\(maximum video: 320x240\\)" OR
+   NOT output MATCHES "profile 4: jaggywar-development-direct-load-exceptions \\(maximum video: 160x120\\)" OR
    NOT output MATCHES "maximum video: 16x2")
   message(FATAL_ERROR "Missing usable help")
 endif()
@@ -132,8 +133,20 @@ if(NOT JW_PROGRESS AND NOT JW_FAILURES)
   field("${profile1_output}" name jaggywar-diagnostic-ntsc)
   field("${profile1_output}" max_video_width 16)
   field("${profile1_output}" max_video_height 2)
-  expect_json(4 unsupported_profile profile --profile 4)
-  expect_json(4 unsupported_profile admit --profile 4 --content "${valid}")
+  expect_json(4 unsupported_profile profile --profile 5)
+  expect_json(4 unsupported_profile admit --profile 5 --content "${valid}")
+  execute_process(COMMAND "${JW_CLI}" profile --profile 4
+    RESULT_VARIABLE profile4_result OUTPUT_VARIABLE profile4_output ERROR_VARIABLE profile4_errors TIMEOUT 5)
+  if(NOT profile4_result STREQUAL "0")
+    message(FATAL_ERROR "Exceptions profile query failed: ${profile4_result}: ${profile4_output}${profile4_errors}")
+  endif()
+  field("${profile4_output}" profile_id 4)
+  field("${profile4_output}" name jaggywar-development-direct-load-exceptions)
+  field("${profile4_output}" max_video_width 160)
+  field("${profile4_output}" max_video_height 120)
+  field("${profile4_output}" execution ON)
+  field("${profile4_output}" video ON)
+  field("${profile4_output}" audio ON)
   execute_process(COMMAND "${JW_CLI}" profile --profile 3
     RESULT_VARIABLE profile3_result OUTPUT_VARIABLE profile3_output ERROR_VARIABLE profile3_errors TIMEOUT 5)
   if(NOT profile3_result STREQUAL "0")

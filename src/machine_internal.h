@@ -12,6 +12,7 @@ typedef struct jw_profile_desc {
     int development;        /* Extended CPU forms and output yield. */
     uint64_t rgb16_attrs;   /* Object attribute phrase, zero if not offered. */
     uint64_t indexed_attrs; /* Object attribute phrase, zero if not offered. */
+    int exceptions;         /* Guest-visible exception delivery, user mode and the extra privileged and trap forms. */
 } jw_profile_desc;
 /* NULL for an unsupported profile ID. Static library storage. Never NULL for a
  * live instance's profile_id, which jw_machine_create validates. */

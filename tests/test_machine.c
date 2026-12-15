@@ -59,7 +59,7 @@ static int test_development_loader_boundaries(void)
     uint32_t profile;
     CHECK(image && before);
 
-    for (profile = JW_PROFILE_DIAGNOSTIC_NTSC; profile <= JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_320X240; ++profile) {
+    for (profile = JW_PROFILE_DIAGNOSTIC_NTSC; profile <= JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_EXCEPTIONS; ++profile) {
         jw_config config = {JW_API_VERSION, profile};
         size_t length;
         unsigned i;
@@ -72,8 +72,8 @@ static int test_development_loader_boundaries(void)
             {6, 8192, 2, 76, JW_MALFORMED_CONTENT},
             {8, UINT32_MAX, 4, 76, JW_UNSUPPORTED_PROFILE},
             /* Both other profile IDs. */
-            {8, profile % JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_320X240 + 1u, 4, 76, JW_UNSUPPORTED_PROFILE},
-            {8, (profile + 1u) % JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_320X240 + 1u, 4, 76, JW_UNSUPPORTED_PROFILE},
+            {8, profile % JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_EXCEPTIONS + 1u, 4, 76, JW_UNSUPPORTED_PROFILE},
+            {8, (profile + 1u) % JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_EXCEPTIONS + 1u, 4, 76, JW_UNSUPPORTED_PROFILE},
             {8, profile << 24, 4, 76, JW_UNSUPPORTED_PROFILE},
             {28, 1, 4, 76, JW_MALFORMED_CONTENT},
             {24, 0, 4, 76, JW_LIMIT_EXCEEDED},
@@ -560,7 +560,7 @@ int main(int argc, char **argv)
     }
     {
         jw_profile larger, cleared = {0};
-        jw_config config = {JW_API_VERSION, 4};
+        jw_config config = {JW_API_VERSION, 5};
         jw_machine *machine = NULL;
         CHECK(jw_profile_query(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_320X240, &larger) == JW_OK);
         CHECK(larger.profile_id == 3);
@@ -569,9 +569,18 @@ int main(int argc, char **argv)
         CHECK(larger.logical_input_ports == 2 && larger.logical_input_mask == JW_PAD_MASK);
         CHECK(larger.audio_available == 1 && larger.media_available == 0 && larger.snapshots_available == 0);
         memset(&larger, 0xa5, sizeof(larger));
-        CHECK(jw_profile_query(4, &larger) == JW_UNSUPPORTED_PROFILE);
+        CHECK(jw_profile_query(5, &larger) == JW_UNSUPPORTED_PROFILE);
         CHECK(memcmp(&larger, &cleared, sizeof(larger)) == 0);
         CHECK(jw_machine_create(&config, &machine) == JW_UNSUPPORTED_PROFILE && machine == NULL);
+    }
+    {
+        jw_profile exceptions;
+        CHECK(jw_profile_query(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_EXCEPTIONS, &exceptions) == JW_OK);
+        CHECK(exceptions.profile_id == 4);
+        CHECK(strcmp(exceptions.name, "jaggywar-development-direct-load-exceptions") == 0);
+        CHECK(exceptions.max_video_width == 160 && exceptions.max_video_height == 120);
+        CHECK(exceptions.logical_input_ports == 2 && exceptions.logical_input_mask == JW_PAD_MASK);
+        CHECK(exceptions.audio_available == 1 && exceptions.media_available == 0 && exceptions.snapshots_available == 0);
     }
     {
         jw_machine *machine = NULL;

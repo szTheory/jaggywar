@@ -11,11 +11,13 @@ extern void *jw_test_allocate(size_t size);
 #endif
 
 static const jw_profile_desc profiles[] = {
-    {JW_PROFILE_DIAGNOSTIC_NTSC, "jaggywar-diagnostic-ntsc", 16, 2, 0, 0, 0},
+    {JW_PROFILE_DIAGNOSTIC_NTSC, "jaggywar-diagnostic-ntsc", 16, 2, 0, 0, 0, 0},
     {JW_PROFILE_DEVELOPMENT_DIRECT_LOAD, "jaggywar-development-direct-load", 160, 120, 1,
-     UINT64_C(0x0000000280a0c000), UINT64_C(0x000100014050b000)},
+     UINT64_C(0x0000000280a0c000), UINT64_C(0x000100014050b000), 0},
     {JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_320X240, "jaggywar-development-direct-load-320x240", 320, 240, 1,
-     UINT64_C(0x000000050140c000), 0}
+     UINT64_C(0x000000050140c000), 0, 0},
+    {JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_EXCEPTIONS, "jaggywar-development-direct-load-exceptions", 160, 120, 1,
+     UINT64_C(0x0000000280a0c000), UINT64_C(0x000100014050b000), 1}
 };
 const jw_profile_desc *jw_profile_lookup(uint32_t id)
 {
@@ -120,6 +122,7 @@ jw_status jw_machine_reset(jw_machine *machine)
     machine->state.fault = JW_FAULT_NONE;
     machine->state.fault_pc = machine->state.fault_address = 0;
     machine->state.fault_opcode = machine->state.fault_opcode_valid = 0;
+    machine->state.inactive_sp = 0;
     if (machine->state.content == JW_LOADED) {
         memcpy(machine->ram + machine->state.load_address, machine->payload, machine->state.payload_bytes);
     }

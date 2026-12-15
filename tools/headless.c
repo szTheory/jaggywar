@@ -191,11 +191,12 @@ int main(int argc, char **argv)
              "  profile 1: jaggywar-diagnostic-ntsc (maximum video: 16x2)\n"
              "  profile 2: jaggywar-development-direct-load (maximum video: 160x120)\n"
              "  profile 3: jaggywar-development-direct-load-320x240 (maximum video: 320x240)\n"
-             "usage: jaggywar-headless profile --profile {1|2|3}\n"
-             "       jaggywar-headless admit --profile {1|2|3} --content PATH\n"
+             "  profile 4: jaggywar-development-direct-load-exceptions (maximum video: 160x120)\n"
+             "usage: jaggywar-headless profile --profile {1|2|3|4}\n"
+             "       jaggywar-headless admit --profile {1|2|3|4} --content PATH\n"
              "       jaggywar-headless probe --profile 1 --content PATH --steps N\n"
-             "       jaggywar-headless run --profile {1|2|3} --content PATH --steps N --pad0 MASK --pad1 MASK [--observe ADDRESS:COUNT [--expect HEXBYTES]]\n"
-             "       jaggywar-headless capture --profile {1|2|3} --content PATH --steps N --pad0 MASK --pad1 MASK");
+             "       jaggywar-headless run --profile {1|2|3|4} --content PATH --steps N --pad0 MASK --pad1 MASK [--observe ADDRESS:COUNT [--expect HEXBYTES]]\n"
+             "       jaggywar-headless capture --profile {1|2|3|4} --content PATH --steps N --pad0 MASK --pad1 MASK");
         return 0;
     }
     if (((argc == 6 && !strcmp(argv[1], "admit")) ||

@@ -12,6 +12,7 @@ extern "C" {
 #define JW_PROFILE_DIAGNOSTIC_NTSC UINT32_C(1)
 #define JW_PROFILE_DEVELOPMENT_DIRECT_LOAD UINT32_C(2)
 #define JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_320X240 UINT32_C(3)
+#define JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_EXCEPTIONS UINT32_C(4)
 #define JW_ARENA_BYTES UINT32_C(2097152)
 #define JW_MAX_PAYLOAD_BYTES UINT32_C(65536)
 #define JW_MAX_CONTENT_BYTES UINT32_C(65568)
@@ -75,7 +76,7 @@ typedef struct jw_profile {
 
 typedef enum jw_fault {
     JW_FAULT_NONE = 0, JW_FAULT_UNSUPPORTED_OPCODE, JW_FAULT_ADDRESS, JW_FAULT_STATUS, JW_FAULT_DEVICE,
-    JW_FAULT_DIVIDE_BY_ZERO
+    JW_FAULT_DIVIDE_BY_ZERO, JW_FAULT_EXCEPTION_DELIVERY
 } jw_fault;
 
 typedef struct jw_tom_state {
@@ -94,7 +95,11 @@ typedef struct jw_state {
     uint32_t sp;
     uint64_t total_steps;
     uint32_t d[8];
-    /* A0-A6 only. A7 has one representation: the existing supervisor sp. */
+    /* A0-A6 only. A7 has one representation: sp is the active A7. On profiles
+     * 1 to 3 it is always the supervisor stack pointer. On profile 4 it is the
+     * supervisor pointer while SR.S is set and the user pointer while S is
+     * clear, and inactive_sp holds the other pointer. inactive_sp is zero on
+     * profiles 1 to 3 and after create, load and reset. */
     uint32_t a[7];
     uint32_t sr, stopped, pads[2];
     uint64_t retired_instructions, interrupt_entries, idle_ticks, virtual_ticks;
@@ -105,6 +110,7 @@ typedef struct jw_state {
     uint64_t audio_pairs;
     jw_fault fault;
     uint32_t fault_pc, fault_address, fault_opcode, fault_opcode_valid;
+    uint32_t inactive_sp;
 } jw_state;
 
 typedef struct jw_input { uint32_t pads[2]; } jw_input;
