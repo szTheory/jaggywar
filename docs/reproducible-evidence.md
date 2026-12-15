@@ -24,7 +24,10 @@ evidence. They bind run/config/compiler/source/workload/runtime and tested
 binary/checker identities to the observed raw features, upload/readback/present,
 queued cue, cleanup and bounded work/lead metrics. The installed binary, core
 exports and portable report pass a private workspace-prefix scan; an injected
-known-prefix fixture must fail the same validator. Local detailed logs remain
+known-prefix fixture must fail the same validator. The report also records the
+source commit (the 40-hex HEAD the host was built from, or `unknown` when git is
+unavailable) and the validator requires it to equal the checkout's HEAD; exact
+content identity remains the source digest. Local detailed logs remain
 separate. No post-test binary stripping or rebuilding is part of qualification.
 
 The NativeHost install component contains only the exact built host and its
