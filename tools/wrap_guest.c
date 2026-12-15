@@ -134,7 +134,7 @@ static int read_hex(const char *path, uint8_t *bytes, size_t *size)
 static int usage(void)
 {
     fprintf(stderr, "usage: jw-wrap-guest --wrap RAW OUTPUT [OPTIONS] | --emit-recorded OUTPUT | --emit-hex HEX OUTPUT [RAW] [OPTIONS]\n"
-                    "OPTIONS: [--profile 2|3] [--load ADDRESS] [--entry ADDRESS] (decimal)\n");
+                    "OPTIONS: [--profile 2|3|4] [--load ADDRESS] [--entry ADDRESS] (decimal)\n");
     return 2;
 }
 
@@ -190,8 +190,10 @@ int main(int argc, char **argv)
         if (strcmp(name, "--profile") == 0 && !selected) {
             if (strcmp(value, "3") == 0)
                 profile = JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_320X240;
+            else if (strcmp(value, "4") == 0)
+                profile = JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_EXCEPTIONS;
             else if (strcmp(value, "2") != 0)
-                return refuse("--profile must be 2 or 3");
+                return refuse("--profile must be 2, 3 or 4");
             selected = 1;
         } else if (strcmp(name, "--load") == 0 && !loaded) {
             if (!parse_address(value, &load)) return refuse("--load must be a decimal address not above 2097152");
