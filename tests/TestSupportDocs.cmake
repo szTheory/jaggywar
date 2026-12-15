@@ -155,6 +155,15 @@ function(check_guide root)
   section_of("${guide}" "Recorded identities and rights" docs/development-guest.md rights)
   require_term("${rights}" "this minimal guest" "docs/development-guest.md rights section")
 
+  section_of("${guide}" "Exceptions guest" docs/development-guest.md exceptions)
+  foreach(term exceptions.s 201dad93dca1bb3981939c6361886516f58111addb1fcb1cdbee2a243cabe9b5
+      197c2ceabe5a0ac2d65369b386b74ef143ee02b1abec24ba1abaea4236358243
+      4a9f7fdc226c2a00d0ffec392e194f7ffba130bf960b69435224eea71044d480
+      JW_GUEST_SEMANTIC_MISMATCH "jw_exceptions_guest(_rebuild)?" "<tools directory>")
+    require_term("${exceptions}" "${term}" "docs/development-guest.md exceptions guest section")
+  endforeach()
+  require_term("${guide}" "`bitmap320` or `exceptions`" docs/development-guest.md)
+
   string(FIND "${guide}" "\n### Build and link\n" at)
   if(at EQUAL -1)
     message(FATAL_ERROR "JW_DOCS: docs/development-guest.md has no '### Build and link' section")
@@ -261,6 +270,9 @@ control(no-sed-edit docs/development-guest.md "-e 's/;/|/g' " "" "Build and link
 control(no-intro-exception docs/development-guest.md "Runtime Library Exception" "Exception" "intro does not contain 'Runtime Library Exception'")
 control(script-flag-drift tools/rebuild-compiled-guest.sh "-ffreestanding" "-ffreestanding -fwrapv" "does not contain '-fwrapv'")
 control(no-minimal-guest docs/development-guest.md "this minimal guest" "this guest" "does not contain 'this minimal guest'")
+control(no-exceptions-section docs/development-guest.md "## Exceptions guest" "## Exceptions" "has no section '## Exceptions guest'")
+control(exceptions-hash-drift docs/development-guest.md "197c2ceabe5a0ac2d65369b386b74ef143ee02b1abec24ba1abaea4236358243" "0000000000000000000000000000000000000000000000000000000000000000" "exceptions guest section does not contain '197c2ceabe5a0ac2d65369b386b74ef143ee02b1abec24ba1abaea4236358243'")
+control(no-exceptions-id docs/development-guest.md "`bitmap320` or `exceptions`" "`bitmap320`" "does not contain '`bitmap320` or `exceptions`'")
 control(no-profile4-support docs/supported.md "profile 4" "profile four" "section 'Boot and content' does not contain 'profile 4'")
 control(no-profile4-readme README.md "profile --profile 4" "profile --profile 5" "README.md does not contain 'profile --profile 4'")
 control(no-profile4-direct-load docs/direct-load.md "profile 4" "profile four" "docs/direct-load.md does not contain 'profile 4'")

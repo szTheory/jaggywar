@@ -178,7 +178,7 @@ and publication remains an owner decision. External tool notices and obligations
 built `JW_GUEST_CHECKER` executable. The checker receives `IMAGE --check` and
 `IMAGE --expect-wrong`; the latter must execute and reject a deliberately wrong
 expectation with a semantic marker. Metadata IDs are `timed`, `catch`,
-`colorcard` or `bitmap320`; source/hex names match the ID and use the existing `layout.ld`.
+`colorcard`, `bitmap320` or `exceptions`; source/hex names match the ID and use the existing `layout.ld`.
 Required keys cover source/layout/hex SHA256, raw/envelope lengths and SHA256,
 source/asset/image rights and independent oracle provenance. The recipe emits
 `ID.jgd` and `ID-guest-manifest.txt`, with fresh named build/log evidence, actual
@@ -186,7 +186,7 @@ tool identities, section/symbol disassembly and link maps. The minimal route
 retains its defaults and existing manifest keys. Spec files are trusted
 repository metadata, not admitted content. The wrapper accepts exact two-digit
 hex tokens and bounds payload and whitespace work before writing output.
-A spec may set `JW_GUEST_PROFILE` to `2` or `3`, which the recipe passes to the
+A spec may set `JW_GUEST_PROFILE` to `2`, `3` or `4`, which the recipe passes to the
 wrapper as `--profile`; a spec without it produces a profile-2 envelope.
 
 The software PIT period is `(255+1)*(511+1)=131072` ticks. At the nominal
@@ -274,6 +274,71 @@ as the other guests. Configure it with `-DJW_REBUILD_DEVELOPMENT_GUEST=ON` and
 tests. The POSIX capture test is not registered on Windows.
 
 The source, pattern and generated image are original project material for local
+development and testing. They are licensed under Apache-2.0. External tool notices and obligations remain separate.
+
+## Exceptions guest
+
+[`exceptions.s`](../fixtures/development/exceptions.s) is an original assembly
+guest for profile 4, `jaggywar-development-direct-load-exceptions`. It loads and
+enters at `0x1000`, installs nine vector slots (4, 5, 6, 7, 8, 10, 11, 32 and 33)
+and a user stack pointer with MOVE USP, then takes twelve exceptions. In
+supervisor mode these are a TRAP, a TRAPV with V set (a TRAPV with V clear takes
+none), two CHK.W traps (a third CHK.W within bounds takes none), DIVU.W and DIVS.W
+by zero, a line-A word, a line-F word and the plain ILLEGAL word. It also reads
+and writes the status register and the user stack pointer there. It then clears S
+with ANDI to SR and, in user mode, takes a TRAP and a privilege violation (MOVE to
+USP), reads the status register (MOVE from SR is not privileged) and ends with a
+TRAP whose handler logs the checksum and stops. Every handler logs its vector, the
+stacked status word and the stacked program counter and returns with RTE; the
+last one stops instead. The line-A, line-F, illegal and privilege handlers step
+the stacked program counter past the two-byte word first. It draws no asset and
+produces no video or audio.
+
+| Input or output | Identity |
+|---|---|
+| Assembly source | `exceptions.s`, SHA256 `201dad93dca1bb3981939c6361886516f58111addb1fcb1cdbee2a243cabe9b5` |
+| Linker layout | `layout.ld`, SHA256 `31d2d8128ed0623ed26f858d4c2d3f29bfafaf733456993c3b93a6265849a582` |
+| Readable payload | `exceptions.hex`, SHA256 `197c2ceabe5a0ac2d65369b386b74ef143ee02b1abec24ba1abaea4236358243` |
+| Raw payload | 556 bytes, SHA256 `3e4e4d49933cc6d9d5e951edd98644fb2649aa006977c2454a280480a2f33d85` |
+| Wrapped envelope | 588 bytes, SHA256 `4a9f7fdc226c2a00d0ffec392e194f7ffba130bf960b69435224eea71044d480` |
+
+The [spec](../fixtures/development/exceptions.cmake) is the authoritative record.
+The oracle, `tests/test_exceptions_guest.c`, holds the whole 54-word log, the
+final registers, the vector table and the last frame as literals worked from the
+assembler listing and the manual's frame layout, not copied from machine output.
+The guest finishes in 232 software steps, the count of its executed instructions,
+and the checker also requires identical end states when the same image runs in
+chunks of 1, 17, 257 and 1,000,000 steps and after a reset. Two controls prove the
+checker can fail: `IMAGE --expect-wrong` runs with one logged word wrongly expected and must exit 1
+with the `JW_GUEST_SEMANTIC_MISMATCH` marker, and a corrupted headless report must
+fail the same way. As a contrast, the same payload with its header rewritten to
+profile 2 or 3 loads and runs its setup, then faults with
+`JW_FAULT_UNSUPPORTED_OPCODE` at the first exception-class instruction (MOVE to
+USP) with the log still empty, and the profile 4 envelope itself is refused on
+profiles 1 to 3 with `unsupported_profile`.
+
+Where the manual leaves a result undefined, the guest's expectations state the
+project's choice, not manual evidence: divide by zero leaves the condition codes
+unchanged, and CHK.W clears Z, V and C. See the
+[contract](native-contract.md#profile-4-guest-visible-exceptions).
+
+The recorded route checks the source, layout and hex identities and wraps the
+readable bytes without running an assembler:
+
+```sh
+cmake -S . -B build/guest-recorded -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON
+cmake --build build/guest-recorded
+ctest --test-dir build/guest-recorded --output-on-failure --no-tests=error \
+  -R '^jw_exceptions_guest(_rebuild)?$'
+```
+
+The actual route assembles and links the source twice with the same pinned tools
+as the other guests. Configure it with `-DJW_REBUILD_DEVELOPMENT_GUEST=ON` and
+`-DJW_GUEST_TOOLS_DIR=<tools directory>` as in [rebuild routes](#rebuild-routes),
+then run the same tests. `jw_exceptions_guest_headless` runs the image through
+`jaggywar-headless` on POSIX and is not registered on Windows.
+
+The source, log words and generated image are original project material for local
 development and testing. They are licensed under Apache-2.0. External tool notices and obligations remain separate.
 
 ## Original catch game and packaged evidence
