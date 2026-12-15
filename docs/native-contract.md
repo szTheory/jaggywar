@@ -251,8 +251,12 @@ instruction and addressing-mode pair and the refusal cases.
 Instruction and word/long accesses are explicit big-endian RAM accesses, even aligned and completely
 inside 0..0x1fffff. Addresses above the 24-bit space are rejected, not masked.
 Selected TOM timer/interrupt, controller, OP video and serial-audio word-registers
-are additionally mapped. These are software mappings; no RAM mirroring, physical
-capacity, retail reset or cycle accuracy is claimed.
+are additionally mapped. Profiles 2 and 3 also accept a 16-bit write of any value
+to 0xF00058 (BG) and a 32-bit write of zero to 0xF02114 (G_CTRL) and 0xF1A114
+(D_CTRL). The values are discarded. Other widths and values, reads and the
+diagnostic profile fault, and no background color, GPU or DSP behavior is
+modeled. These are software mappings; no RAM mirroring, physical capacity,
+retail reset or cycle accuracy is claimed.
 A failed instruction commits no PC/register/RAM write. Its fault record persists
 until reset/load. Earlier completed work remains; actual_steps, retired count,
 fault PC/opcode/address distinguish partial execution from invalid API calls.

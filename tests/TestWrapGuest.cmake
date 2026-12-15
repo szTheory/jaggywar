@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
-# Refusal controls for the wrapper's --profile option and the recipe's
-# JW_GUEST_PROFILE value.
+# Refusal controls for the wrapper's --profile, --load and --entry options and
+# the recipe's JW_GUEST_PROFILE value.
 foreach(required JW_WRAP_GUEST JW_SOURCE_DIR JW_TEST_DIR)
   if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
     message(FATAL_ERROR "Wrapper controls are missing ${required}")
@@ -51,6 +51,51 @@ foreach(option --profile --profile=3)
   refuse(--emit-recorded ${option})
 endforeach()
 refuse(--emit-recorded out.jgd --profile 3)
+
+# --load and --entry write header bytes 12..23 after load, entry and stack. The
+# compiled image is 8956 bytes; the arena is 2097152.
+set(compiled "${JW_SOURCE_DIR}/fixtures/compiled/hello.hex")
+function(header name expected)
+  set(image "${JW_TEST_DIR}/accepted/${name}.jgd")
+  execute_process(COMMAND "${JW_WRAP_GUEST}" --emit-hex "${compiled}" "${image}" ${ARGN}
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE errors TIMEOUT 5)
+  if(NOT result STREQUAL "0" OR NOT EXISTS "${image}")
+    message(FATAL_ERROR "Wrapper refused ${name}: ${result}\n${output}${errors}")
+  endif()
+  file(READ "${image}" addresses OFFSET 12 LIMIT 12 HEX)
+  if(NOT addresses STREQUAL expected)
+    message(FATAL_ERROR "Wrapper wrote addresses ${addresses} for ${name}, wanted ${expected}")
+  endif()
+endfunction()
+header(addresses-default 000010000000100000200000)
+header(addresses-compiled 000040000000413400200000 --load 16384 --entry 16692)
+header(profile-last 000040000000413400200000 --load 16384 --entry 16692 --profile 3)
+header(profile-first 000040000000413400200000 --profile 3 --entry 16692 --load 16384)
+header(last-entry 00004000000062fa00200000 --load 16384 --entry 25338)
+header(last-load 001fdd04001fdd0400200000 --load 2088196 --entry 2088196)
+
+function(refuse_addresses)
+  refuse(--emit-hex "${compiled}" out.jgd ${ARGN})
+  refuse(--emit-hex "${compiled}" out.jgd out.raw ${ARGN})
+endfunction()
+refuse_addresses(--load 16384 --load 16384 --entry 16692)
+refuse_addresses(--load 16384 --entry 16692 --entry 16692)
+refuse_addresses(--load)
+refuse_addresses(--entry)
+foreach(value 0x4000 -1 +1 16384x)
+  refuse_addresses(--load "${value}" --entry 16692)
+  refuse_addresses(--load 16384 --entry "${value}")
+endforeach()
+refuse_addresses(--load 16385 --entry 16692)
+refuse_addresses(--load 4094 --entry 4096)
+refuse_addresses(--load 2088198 --entry 2088198)
+refuse_addresses(--load 16384 --entry 16693)
+refuse_addresses(--load 16384 --entry 16382)
+refuse_addresses(--load 16384 --entry 25340)
+refuse_addresses(--load 16384)
+refuse(--wrap "${raw}" out.jgd --load 4094)
+refuse(--emit-recorded out.jgd --load 4096)
+refuse(--emit-recorded out.jgd --entry 4096)
 
 # The recipe includes a spec as repository code, so the illegal value needs a
 # contained spec in a scratch source tree.

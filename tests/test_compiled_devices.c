@@ -1,0 +1,141 @@
+/* The three device writes the compiled guest needs, and their refusals. The
+ * development profiles accept a 16-bit write to BG ($F00058) and a 32-bit zero
+ * write to G_CTRL ($F02114) and D_CTRL ($F1A114) and discard the value. Every
+ * other width, value, register and read faults atomically, and the diagnostic
+ * profile faults on all three. */
+#include "jaggywar/jaggywar.h"
+#include "machine_compare.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define ORIGIN UINT32_C(0x1000)
+
+typedef struct {
+    const char *name;
+    uint16_t words[6];
+    size_t count;
+    uint32_t setup;     /* Instructions stepped before the one under test. */
+    uint32_t address;   /* Device address of the access under test. */
+    uint32_t sr_after;  /* Accepted rows only. */
+} row;
+
+#define W(address, value) {0x33fc, (value), (address) >> 16, (address) & 0xffff}, 4, 0, (address)
+#define L(address, value) {0x23fc, (value) >> 16, (value) & 0xffff, (address) >> 16, (address) & 0xffff}, 5, 0, (address)
+
+/* MOVE sets N and Z from the operand and clears V and C. Reset SR is $2700. */
+static const row accepted[] = {
+    {"move.w #$1234,BG", W(UINT32_C(0xf00058), 0x1234), 0x2700},
+    {"move.w #$8000,BG", W(UINT32_C(0xf00058), 0x8000), 0x2708},
+    {"move.l #0,G_CTRL", L(UINT32_C(0xf02114), UINT32_C(0)), 0x2704},
+    {"move.l #0,D_CTRL", L(UINT32_C(0xf1a114), UINT32_C(0)), 0x2704},
+};
+
+static const row refused[] = {
+    {"move.l #0,BG", L(UINT32_C(0xf00058), UINT32_C(0)), 0},
+    {"move.w #0,G_CTRL", W(UINT32_C(0xf02114), 0), 0},
+    {"move.w #0,D_CTRL", W(UINT32_C(0xf1a114), 0), 0},
+    {"move.l #1,G_CTRL", L(UINT32_C(0xf02114), UINT32_C(1)), 0},
+    {"move.l #1,D_CTRL", L(UINT32_C(0xf1a114), UINT32_C(1)), 0},
+    {"move.l #$80000000,G_CTRL", L(UINT32_C(0xf02114), UINT32_C(0x80000000)), 0},
+    {"move.l #$80000000,D_CTRL", L(UINT32_C(0xf1a114), UINT32_C(0x80000000)), 0},
+    {"move.w #0,$F00056", W(UINT32_C(0xf00056), 0), 0},
+    {"move.w #0,$F0005A", W(UINT32_C(0xf0005a), 0), 0},
+    {"move.l #0,$F02110", L(UINT32_C(0xf02110), UINT32_C(0)), 0},
+    {"move.l #0,$F1A110", L(UINT32_C(0xf1a110), UINT32_C(0)), 0},
+    {"move.l #0,$F02116", L(UINT32_C(0xf02116), UINT32_C(0)), 0},
+    /* lea BG,A1 then move.b 0(A0),(A1)+ */
+    {"move.b d16(A0),(A1)+ to BG", {0x43f9, 0x00f0, 0x0058, 0x12e8, 0x0000}, 5, 1, UINT32_C(0xf00058), 0},
+    {"move.w BG,D0", {0x3039, 0x00f0, 0x0058}, 3, 0, UINT32_C(0xf00058), 0},
+    {"move.l G_CTRL,D0", {0x2039, 0x00f0, 0x2114}, 3, 0, UINT32_C(0xf02114), 0},
+    {"move.l D_CTRL,D0", {0x2039, 0x00f1, 0xa114}, 3, 0, UINT32_C(0xf1a114), 0},
+};
+
+static void put_be32(uint8_t *out, uint32_t value)
+{
+    out[0] = (uint8_t)(value >> 24); out[1] = (uint8_t)(value >> 16);
+    out[2] = (uint8_t)(value >> 8); out[3] = (uint8_t)value;
+}
+
+/* A fresh machine holding the row's words at ORIGIN, past its setup. */
+static jw_machine *prepare(const row *r, uint32_t profile)
+{
+    uint8_t image[32 + sizeof(r->words)] = {'J', 'G', 'D', '1', 0, 1, 0, 32};
+    jw_config config = {JW_API_VERSION, profile};
+    jw_input input = {{0, 0}};
+    jw_advance_result result;
+    jw_machine *machine = NULL;
+    size_t i;
+    put_be32(image + 8, profile);
+    put_be32(image + 12, ORIGIN);
+    put_be32(image + 16, ORIGIN);
+    put_be32(image + 20, UINT32_C(0x200000));
+    put_be32(image + 24, (uint32_t)(2 * r->count));
+    for (i = 0; i < r->count; ++i) {
+        image[32 + 2 * i] = (uint8_t)(r->words[i] >> 8);
+        image[33 + 2 * i] = (uint8_t)r->words[i];
+    }
+    if (jw_machine_create(&config, &machine) != JW_OK ||
+        jw_machine_load(machine, image, 32 + 2 * r->count) != JW_OK ||
+        (r->setup && (jw_machine_advance(machine, r->setup, &input, &result) != JW_OK ||
+                      result.actual_steps != r->setup))) {
+        jw_machine_destroy(machine);
+        return NULL;
+    }
+    return machine;
+}
+
+/* Step the access once and require exactly the expected machine. */
+static int check(const row *r, uint32_t profile, int accept)
+{
+    jw_input input = {{0, 0}};
+    jw_advance_result result;
+    jw_machine *machine = prepare(r, profile), *expected = malloc(sizeof(*expected));
+    jw_status status;
+    int ok = 0;
+    if (!machine || !expected) goto done;
+    memcpy(expected, machine, sizeof(*expected));
+    status = jw_machine_advance(machine, 1, &input, &result);
+    if (accept) {
+        expected->state.pc += 2 * (uint32_t)r->count;
+        expected->state.sr = r->sr_after;
+        ++expected->state.total_steps;
+        ++expected->state.retired_instructions;
+        ++expected->state.virtual_ticks;
+        ok = status == JW_OK && result.actual_steps == 1 && same_machine(expected, machine);
+    } else {
+        expected->state.fault = JW_FAULT_ADDRESS;
+        expected->state.fault_pc = expected->state.pc;
+        expected->state.fault_address = r->address;
+        expected->state.fault_opcode = r->words[r->setup ? 3 : 0];
+        expected->state.fault_opcode_valid = 1;
+        ok = status == JW_GUEST_FAULT && result.actual_steps == 0 && same_machine(expected, machine);
+    }
+done:
+    if (!ok)
+        fprintf(stderr, "profile %u: %s was not %s (fault %d at $%06X, pc $%06X, sr $%04X)\n",
+                (unsigned)profile, r->name, accept ? "accepted" : "refused",
+                machine ? (int)machine->state.fault : -1,
+                machine ? (unsigned)machine->state.fault_address : 0u,
+                machine ? (unsigned)machine->state.pc : 0u,
+                machine ? (unsigned)machine->state.sr : 0u);
+    jw_machine_destroy(machine);
+    free(expected);
+    return ok;
+}
+
+int main(void)
+{
+    uint32_t profile;
+    size_t i;
+    int failed = 0;
+    for (profile = 2; profile <= 3; ++profile) {
+        for (i = 0; i < sizeof(accepted) / sizeof(accepted[0]); ++i)
+            failed |= !check(&accepted[i], profile, 1);
+        for (i = 0; i < sizeof(refused) / sizeof(refused[0]); ++i)
+            failed |= !check(&refused[i], profile, 0);
+    }
+    for (i = 0; i < sizeof(accepted) / sizeof(accepted[0]); ++i)
+        failed |= !check(&accepted[i], 1, 0);
+    return failed;
+}
