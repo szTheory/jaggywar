@@ -357,14 +357,14 @@ foreach(kind consumer-binary consumer-source image prefix child-result)
   jw_guard_receipt_path("${backup}")
   file(MAKE_DIRECTORY "${backup}")
   get_filename_component(filename "${victim}" NAME)
-  get_filename_component(parent "${victim}" DIRECTORY)
   jw_guard_receipt_path("${backup}/${filename}")
   file(COPY "${victim}" DESTINATION "${backup}")
   jw_write_receipt("${victim}" "changed-current-input")
   control_child("current-${kind}" refusal "${marker}"
     "${CMAKE_COMMAND}" -DJW_GAMEPLAY_CHECK_CURRENT=ON "-DJW_SOURCE=${JW_SOURCE}" "-DJW_BINARY=${JW_BINARY}"
     "-DJW_RUN_ID=${JW_RUN_ID}" -P "${JW_SOURCE}/cmake/GameplayEvidence.cmake")
-  file(COPY "${backup}/${filename}" DESTINATION "${parent}")
+  # COPY can skip an existing destination with the same whole-second timestamp.
+  file(RENAME "${backup}/${filename}" "${victim}")
 endforeach()
 # A valid competing package in both ambient paths must not rescue a missing
 # explicit prefix, and an explicit foreign config must be refused immediately.
