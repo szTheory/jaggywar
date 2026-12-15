@@ -46,6 +46,8 @@ static const row refused[] = {
     {"move.l #0,$F02116", L(UINT32_C(0xf02116), UINT32_C(0)), 0},
     /* lea BG,A1 then move.b 0(A0),(A1)+ */
     {"move.b d16(A0),(A1)+ to BG", {0x43f9, 0x00f0, 0x0058, 0x12e8, 0x0000}, 5, 1, UINT32_C(0xf00058), 0},
+    {"move.b #0 to G_CTRL", {0x43f9, 0x00f0, 0x2114, 0x12e8, 0x0000}, 5, 1, UINT32_C(0xf02114), 0},
+    {"move.b #0 to D_CTRL", {0x43f9, 0x00f1, 0xa114, 0x12e8, 0x0000}, 5, 1, UINT32_C(0xf1a114), 0},
     {"move.w BG,D0", {0x3039, 0x00f0, 0x0058}, 3, 0, UINT32_C(0xf00058), 0},
     {"move.l G_CTRL,D0", {0x2039, 0x00f0, 0x2114}, 3, 0, UINT32_C(0xf02114), 0},
     {"move.l D_CTRL,D0", {0x2039, 0x00f1, 0xa114}, 3, 0, UINT32_C(0xf1a114), 0},
