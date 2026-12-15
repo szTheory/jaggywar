@@ -305,7 +305,7 @@ function(jw_prepare_local_artifact)
     message(FATAL_ERROR "artifact: qualified prefix changed during copy")
   endif()
   include("${JW_BINARY}/VerificationMetadata.cmake")
-  set(manifest "{\"schema\":1,\"software_version\":\"0.0.0\",\"profile\":1,\"boot\":\"original JGD1 direct load\",\"steps\":120,\"pad0\":0,\"pad1\":0,\"publication_authorized\":false,\"license\":\"pending owner selection\",\"files\":[]}")
+  set(manifest "{\"schema\":1,\"software_version\":\"0.0.0\",\"profile\":1,\"boot\":\"original JGD1 direct load\",\"steps\":120,\"pad0\":0,\"pad1\":0,\"publication_authorized\":false,\"license\":\"Apache-2.0\",\"files\":[]}")
   string(JSON manifest SET "${manifest}" source "${source_json}")
   foreach(pair compiler_id compiler_version host_system host_processor build_config)
     string(TOUPPER "${pair}" variable)
@@ -320,10 +320,10 @@ function(jw_prepare_local_artifact)
     string(JSON manifest SET "${manifest}" instrumented false)
   endif()
   set(rights [==[
-    {"original_source_and_guest":"project-authored; license/distribution pending owner",
-     "embedded_bitmap_palette":"original literal project data; no imported asset; distribution pending owner",
-     "generated_jgd1_image":"built from original fixtures/av.c; separate digest; distribution pending owner",
-     "generated_core_tool_binaries":"derived from project source; toolchain/runtime redistribution review pending",
+    {"original_source_and_guest":"project-authored; Apache-2.0",
+     "embedded_bitmap_palette":"original literal project data; no imported asset; Apache-2.0",
+     "generated_jgd1_image":"built from original fixtures/av.c; separate digest; Apache-2.0",
+     "generated_core_tool_binaries":"derived from project source under Apache-2.0; toolchain/runtime redistribution review pending",
      "compiler_tools":"not bundled; versions recorded; no toolchain redistribution claim",
      "third_party_notices":"no imported core, firmware, SDK, retail game or asset; external references are citations"}
   ]==])

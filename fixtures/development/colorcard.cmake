@@ -11,7 +11,7 @@ set(JW_GUEST_LAYOUT_SHA256 "31d2d8128ed0623ed26f858d4c2d3f29bfafaf733456993c3b93
 set(JW_GUEST_HEX_SHA256 "7c62d95d0fb39015a92315d2eaf0bf137b8ab9c454582a6edc4f77c4d4da7b23")
 set(JW_GUEST_SOURCE_RIGHTS "Separately authored original project development diagnostic assembly")
 set(JW_GUEST_ASSET_RIGHTS "Original independently drawn four rectangles and input marker - no game or external assets")
-set(JW_GUEST_IMAGE_RIGHTS "Original instructions data bitmap and JGD1 header - distribution license pending owner decision")
+set(JW_GUEST_IMAGE_RIGHTS "Original instructions data bitmap and JGD1 header - Apache-2.0")
 set(JW_GUEST_ORACLE "Independent per-coordinate literal XRGB rectangle rules active-low state and single stereo pair with source-counted ticks")
 
 # Independent chart schedule. One committed instruction/IRQ/idle is one

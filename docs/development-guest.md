@@ -125,11 +125,10 @@ The MOVEQ/STOP source is original project-authored material for local
 development and testing. No firmware, game, SDK runtime, external asset or
 third-party guest program is included. The generated image consists of these
 instructions, two linker alignment bytes and the JGD1 header. The source and
-generated-image distribution license remains an owner decision; public
-availability does not grant rights. GNU Binutils is an external build input
+generated image are licensed under Apache-2.0. GNU Binutils is an external build input
 with its own GPL/LGPL and bundled-notice obligations. The tools are not linked
-into Jaggywar or bundled with the image. No project distribution license is
-inferred from the tool license. The architectural oracle is the linked NXP /
+into Jaggywar or bundled with the image. The project license does not
+derive from the tool license. The architectural oracle is the linked NXP /
 Motorola manual; GNU disassembly verifies the selected layout, while the
 software step count is Jaggywar policy.
 
@@ -163,8 +162,8 @@ rights and source-derived schedule/extents. The existing pinned Binutils tools
 build twice in fresh directories when `JW_REBUILD_DEVELOPMENT_GUEST=ON`. OFF
 validates recorded hex without looking up tools or accessing the network. This
 route adds no toolchain or package. Source, data and generated image are original
-development material; publication/distribution licensing remains a separate
-owner decision. External tool notices and obligations remain separate.
+development material; it is licensed under Apache-2.0,
+and publication remains an owner decision. External tool notices and obligations remain separate.
 
 `BuildDevelopmentGuest.cmake` accepts repository-owned `JW_GUEST_SPEC` and a
 built `JW_GUEST_CHECKER` executable. The checker receives `IMAGE --check` and
@@ -266,8 +265,7 @@ as the other guests. Configure it with `-DJW_REBUILD_DEVELOPMENT_GUEST=ON` and
 tests. The POSIX capture test is not registered on Windows.
 
 The source, pattern and generated image are original project material for local
-development and testing. Their distribution license is pending an owner
-decision. External tool notices and obligations remain separate.
+development and testing. They are licensed under Apache-2.0. External tool notices and obligations remain separate.
 
 ## Original catch game and packaged evidence
 
@@ -307,5 +305,5 @@ is not asserted to be a drop-in source-build checker.
 Original source/art/cues, generated image, compiler, external Binutils,
 generated Core/host binaries and external SDL runtime have distinct provenance
 and rights records. Tools/runtime/system files and protected content are not
-bundled. Local owner delivery is authorized; project license, redistribution
-review, publication, visibility and release-channel decisions remain open.
+bundled. Project material is licensed under Apache-2.0. Binary redistribution review,
+publication and release-channel decisions remain open.
