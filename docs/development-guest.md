@@ -307,3 +307,100 @@ generated Core/host binaries and external SDL runtime have distinct provenance
 and rights records. Tools/runtime/system files and protected content are not
 bundled. Project material is licensed under Apache-2.0. Binary redistribution review,
 publication and release-channel decisions remain open.
+
+## Compiled C guest
+
+This is development direct load, not retail boot. No video standard, cartridge, EEPROM, controller or accessory behavior is claimed.
+
+The guest is an independently authored C program, `examples/hello.c`, that
+moves eight balls for 200 steps and returns a sum of their final positions. It
+has no picture or controls. It stops Tom and Jerry and sets the background
+colour; those three writes are accepted and discarded, and no GPU, DSP or
+background behavior is claimed. Steps are software units, not Jaguar cycles.
+
+### Sources and tools
+
+The sources come from [jaguar-tools](https://github.com/budfolk/jaguar-tools) at
+revision `d1ed211e505f66b8a651c4a9da3fe6d3cf21757f` and are committed unedited
+under [`fixtures/compiled/jaguar-tools`](../fixtures/compiled/jaguar-tools):
+`examples/hello.c`, `rt/crt0.s`, `rt/crt_end.s`, `rt/libc.c` and four headers.
+Their digests are in [`hello.cmake`](../fixtures/compiled/hello.cmake) and are
+checked before the guest is wrapped.
+
+| Tool | Identity |
+|---|---|
+| GCC | Homebrew `m68k-elf-gcc` 16.2.0, arm64 Tahoe bottle SHA256 `5dee058453b8d2a9054914b5709c45897af9765926b775c1a5f0349df04d74a7` |
+| Binutils | Homebrew `m68k-elf-binutils` 2.47, arm64 Tahoe bottle SHA256 `b6e009de7d9ac6019bded258de92fbf01c5315deb84296320b076c29d9643c57` |
+
+### Build and link
+
+The start files are written for `jagc`. GNU `as` needs four syntax edits and no
+instruction changes: `;` comments become `|`, `$` hex numbers become `0x`,
+`.68000` lines are deleted and `.dc.b 'JCRT'` becomes `.ascii "JCRT"`. With
+`$GCC` and `$BINUTILS` naming the two tool directories, `$SRC` the recorded
+`jaguar-tools` directory and the edited start files in the current directory:
+
+```sh
+as68k() {
+  "$BINUTILS/bin/m68k-elf-as" -m68000 --register-prefix-optional "$@"
+}
+cc68k() {
+  "$GCC/bin/m68k-elf-gcc" "-B$BINUTILS/m68k-elf/bin/" -m68000 -Os -ffreestanding -nostdinc \
+    -I "$SRC/rt/include" -isystem "$("$GCC/bin/m68k-elf-gcc" -print-file-name=include)" "$@"
+}
+as68k -o crt0.o crt0.s
+as68k -o crt_end.o crt_end.s
+cc68k -c "$SRC/examples/hello.c" -o hello.o
+cc68k -fno-tree-loop-distribute-patterns -ffunction-sections -c "$SRC/rt/libc.c" -o libc.o
+LIBGCC=$("$GCC/bin/m68k-elf-gcc" -m68000 -print-libgcc-file-name)
+$BINUTILS/bin/m68k-elf-ld -Ttext=0x4000 -e c_start --gc-sections -o image.elf \
+  crt0.o hello.o libc.o "$LIBGCC" crt_end.o
+$BINUTILS/bin/m68k-elf-objcopy -O binary image.elf image.bin
+```
+
+The flat image keeps the linker's own zero-filled gap before `.data`; `.bss` is
+not stored.
+
+| Output | Identity |
+|---|---|
+| `libgcc.a` (m68000) | SHA256 `66b2cdf781314e57b6e6a76645a228901d4e4ab897d6121034908e5a749f1018` |
+| Linked ELF | SHA256 `10f0db5b213280139acdaedd68bb77a6818215c1573cc70f763e9b0ddf2d57a6`, entry `0x4134` |
+| Flat image | 8956 bytes, SHA256 `ae2f679afbbc0a62f06f4520cd7ef176790dbffa403a26009d9e78eb2de591a9` |
+| [`hello.hex`](../fixtures/compiled/hello.hex) | SHA256 `716b6d10f383d24bacdd8621d372a3e64172e99ea0947fb7462075d7cd0e4427` |
+| Envelope (profile 2) | 8988 bytes, SHA256 `204e389bde2df6f1f36f50479b50f99b3b31905f623c5075801efc37ed723165` |
+
+### Run
+
+The canonical command builds the tools. The image loads at `0x4000` and enters
+at `0x4134`, both given in decimal:
+
+```sh
+build/verify-debug/jaggywar-wrap-guest --emit-hex fixtures/compiled/hello.hex build/verify-debug/hello.jgd --load 16384 --entry 16692
+build/verify-debug/jaggywar-headless run --profile 2 --content build/verify-debug/hello.jgd --steps 100000 --pad0 0 --pad1 0 --observe 25324:16 --expect 4a434f4b00056b4d0000000000000001
+```
+
+Within the 100000-step bound the program stops with `JCOK`, the return value
+355149, zero and a run count of one at address 25324. The test suite also
+compares the eight balls that follow with a host compile of the same `hello.c`.
+
+### Optional rebuild
+
+The required checks use the recorded bytes and need no cross toolchain. With the
+two tool directories unpacked, this rebuilds the image and compares its size and
+SHA256 with the recorded values. It downloads nothing.
+
+```sh
+sh tools/rebuild-compiled-guest.sh "$GCC" "$BINUTILS"
+```
+
+If the unpacked macOS programs need extra shared libraries, list their
+directories in `JW_M68K_LIBRARY_PATH`.
+
+### Terms
+
+The image combines MIT-0 modules (the upstream start files, C library and
+example program) with libgcc under the GNU General Public License version 3 or
+later with the GCC Runtime Library Exception, version 3.1.
+[`NOTICES.md`](../fixtures/compiled/NOTICES.md) carries both notices;
+[`COPYING.RUNTIME`](../fixtures/compiled/COPYING.RUNTIME) and
+[`COPYING3`](../fixtures/compiled/COPYING3) are the full texts.

@@ -1,0 +1,296 @@
+#!/usr/bin/env python3
+"""Extract the compared SingleStepTests m68000 cases into one binary slice.
+
+Upstream: https://github.com/SingleStepTests/m68000 at commit
+64b253116a3de04aaac4346c43680960dc9b67e5, files v1/NAME.json.bin, MIT license
+(tests/SingleStepTests-MIT.txt). Download them into a new empty directory
+outside the repository and run
+
+    python3 -I tools/make_m68000_slice.py CORPUS_DIRECTORY OUTPUT
+
+Every source file is checked against its pinned SHA-256 before parsing.
+Standard library only. The output layout is read by tests/test_m68000.c.
+"""
+import hashlib
+import os
+import struct
+import sys
+
+COMMIT = "64b253116a3de04aaac4346c43680960dc9b67e5"
+SELECTED_MAXIMUM = 200
+REGISTERS = 19          # d0-d7, a0-a6, usp, ssp, sr, pc
+SR = 17
+MAX_FILE_BYTES = 16 * 1024 * 1024
+MAX_TESTS = 100000
+MAX_NAME = 256
+MAX_WORDS = 64
+MAX_TRANSACTIONS = 4096
+
+
+def bcc(high):
+    """Byte displacement: the opcode low byte is nonzero."""
+    return ("byte", 0x6000 | (high << 8))
+
+
+# (family, source SHA-256, pairs). A pair is (mask, value) on the opcode word.
+FAMILIES = [
+    ("ADDA.l", "a68dc7807e3705d56c9fd0615316c9fd17aed120fce74ef26fe4b796dfd0b3b2",
+     [(0xF1F8, 0xD1C8), (0xF1F8, 0xD1C0)]),
+    ("ADD.l", "cc19a1d614a9ce4a68e3e85a108a3d88811348a748b38950372c09bd947e711e",
+     [(0xFFF8, 0x0680), (0xF1F8, 0xD090), (0xF1F8, 0xD088), (0xF1F8, 0xD080), (0xF1F8, 0xD0A8),
+      (0xF1F8, 0x5088), (0xF1FF, 0x50B9)]),
+    ("ADD.w", "bd596a3d2ed49b0e9619643dd1d85b07b05993465fde440ab011221561e629a2",
+     [(0xFFF8, 0x0640), (0xF1F8, 0xD040)]),
+    ("AND.l", "bde6f203725d64dcd0e09244f5c127a0323ab16037626075cc965a3782fbcb38",
+     [(0xFFF8, 0x0280), (0xF1F8, 0xC080), (0xF1F8, 0xC0A8)]),
+    ("ASR.l", "81c9ae3dd7be601e2d6b4ddd58b97ab42bd06cc4cdc0cadef35e7fe46fe0ac01",
+     [(0xF1F8, 0xE080)]),
+    ("Bcc", "1f3df93507e9be800d8cced3d7f9f59d2b562e3f23b46badc23b5bb459383ed9",
+     [bcc(0x64), bcc(0x65), bcc(0x6E), bcc(0x63), bcc(0x66), bcc(0x6A), bcc(0x60), (0xFFFF, 0x6000)]),
+    ("BTST", "085509a4341a447a3b9c83ffd73bda15402ddb409e30e875e507a290ac32b074",
+     [(0xFFF8, 0x0800)]),
+    ("CLR.l", "f41e6a53171fb720d14ca8897e4ccc5c70aff6f78c6f241da9d4ddcba6058d0f",
+     [(0xFFF8, 0x42A0)]),
+    ("CLR.w", "e7ac8f9efb9c71f88bc3930844e5b2f27eb61635761ab9a36ada767185acdd7a",
+     [(0xFFF8, 0x4240)]),
+    ("CMPA.l", "efd3c67626c60e4ec07e6174b8f98a8b302ba712310a041e3a516154524a40b2",
+     [(0xF1F8, 0xB1C8)]),
+    ("CMP.l", "fa6c930fc6ac273308a29d1a3e535dc3be4632071299a572b7da934e5cb743d8",
+     [(0xFFF8, 0x0C80), (0xF1F8, 0xB088), (0xF1F8, 0xB0A8)]),
+    ("CMP.w", "628adb87b4aa54c8f050ceb5be543139204461eb56502c15abaaa68560785d38",
+     [(0xFFF8, 0x0C40)]),
+    ("DBcc", "69464a7cfc6bfdff0edb7ef4a0c8e49baa15d9809913c3261de29e76c263ca0a",
+     [(0xFFF8, 0x51C8)]),
+    ("DIVU", "91358e1e9296a0d130c08416fef2db866de6fdc6b1876e342d90ac3ef0038c6f",
+     [(0xF1F8, 0x80C0)]),
+    ("JSR", "41943a8c373c29736aa70986553f31bb03d6be5f4a70aed1ce383ec05bdd0f67",
+     [(0xFFF8, 0x4E90), (0xFFFF, 0x4EB9)]),
+    ("LEA", "4f30ade96e6cf65c0628b940858899f1e0db2b40b014207509c9881c4b72be29",
+     [(0xF1FF, 0x41F9), (0xF1F8, 0x41E8), (0xF1F8, 0x41F0)]),
+    ("LSL.l", "559f2d0bc1d729d2342a5a8ce3e8fe9a58eb47e29a8c4305ed861b7e5e7f6abb",
+     [(0xF1F8, 0xE188)]),
+    ("LSR.l", "2b8f9bbed2b781fa7282bb93cb834ad4f9ee737dd24bbdea9265f5460142a1a9",
+     [(0xF1F8, 0xE088)]),
+    ("MOVEA.l", "3329a76915e9b78dbf8ef0db4260339ab0458c9b4bfb22aabddfcf0f534c344c",
+     [(0xF1F8, 0x2048), (0xF1F8, 0x2040)]),
+    ("MOVEA.w", "2de2210c3d129584c292faf6d2124af1d59c2ab715ff9025f642bdf5e230c23e",
+     [(0xF1FF, 0x307C)]),
+    ("MOVE.b", "b4400d361e6ef1f6dada70c613e95039161ad8142dfcb64b5cfa27bd5ee24959",
+     [(0xF1F8, 0x10E8)]),
+    ("MOVE.l", "5b3c5b8de96ca76bfc2b12033541f31048d12a17172f6f286f59314450e8cc15",
+     [(0xF1FF, 0x203C), (0xFFFF, 0x23FC), (0xF1F8, 0x2018), (0xF1F8, 0x2010), (0xF1F8, 0x20C8),
+      (0xF1F8, 0x2108), (0xF1F8, 0x2008), (0xF1F8, 0x2148), (0xF1F8, 0x2080), (0xF1F8, 0x2100),
+      (0xF1F8, 0x2000), (0xFFF8, 0x23C0), (0xF1F8, 0x2140), (0xF1F8, 0x2028)]),
+    ("MOVE.w", "11c25e839789cb3902d12c0901b707fc5d039008424013375a03d6216efdf653",
+     [(0xF1F8, 0x30C0), (0xF1F8, 0x3000), (0xFFF8, 0x33C0), (0xF1F8, 0x3028)]),
+    ("MOVEM.l", "b89ca3a4acbdd0e303a41d9fccfb67184dc7706d50cbab48c116e19a5f592bdd",
+     [(0xFFF8, 0x4CD8), (0xFFF8, 0x48E0)]),
+    ("MOVE.q", "bfbe824891e79b72b7163cf40f2c338a40ce50510926cee2981ecc55fb687c13",
+     [(0xF100, 0x7000)]),
+    ("MOVEtoSR", "cf7ce17aacfc6be5a9db9456bd7d7d70206c13e456691245011064e6c0a43d75",
+     [(0xFFFF, 0x46FC)]),
+    ("MULU", "9995eb90ff8c4293c7f6440d667ef47a2e6f34d01f2389b07d38d58740ceb7e1",
+     [(0xF1F8, 0xC0C0), (0xF1F8, 0xC0E8)]),
+    ("NEG.b", "8f4e24d794d6f6d3c824398848b95e6fdfab0af7d2bcf1399d1c68a58b9bf683",
+     [(0xFFF8, 0x4400)]),
+    ("NEG.l", "52bbcf950c31a102340283135284798680f936789955e7918c0b55e69898e215",
+     [(0xFFF8, 0x4480)]),
+    ("NOP", "9cebf91f85b38304e2496c87613621cbb983d0274a083295492ca25e2331c2b2",
+     [(0xFFFF, 0x4E71)]),
+    ("NOT.b", "973f147aa25b58c3fc708edb240b884836ffdc472d5bc923f14b38d56d8680b9",
+     [(0xFFF8, 0x4600)]),
+    ("PEA", "13f7db5a0c05df2b381778ccdfd228f3751d0f36a104803e5fc4d5d0545c0d88",
+     [(0xFFFF, 0x4878), (0xFFFF, 0x4879)]),
+    ("RTS", "772f0bde0b6c82227edbcd374364f6ae07da6c5fa01ca469a368a053d57c5b63",
+     [(0xFFFF, 0x4E75)]),
+    ("STOP", "c4a394a54af3dc2f8d3db57ab0bbc0cf291bef47af7f5e2b5381b73752573de3",
+     [(0xFFFF, 0x4E72)]),
+    ("SUBA.l", "788a2d5fac9563260f7771456425f484e812887a45a77b82d33cea1e70df4022",
+     [(0xF1F8, 0x91C8), (0xF1F8, 0x91C0)]),
+    ("SUB.l", "564976803df46dca0db22fcbdcc8ddfbd87d10ad6dcf62ed63f7c963b13da0e8",
+     [(0xF1F8, 0x9088), (0xF1F8, 0x9080), (0xF1F8, 0x5188), (0xF1F8, 0x5180)]),
+    ("SWAP", "c68b48eca1bbfc9c43d9fd671a5b4bff2ca85b6c4a30415271da54317608205e",
+     [(0xFFF8, 0x4840)]),
+    ("TST.b", "289681ae49b0a58b412663488c288bade03748638399aeeb4ed8fdd64d17dc2d",
+     [(0xFFF8, 0x4A00)]),
+    ("TST.w", "0d16c2cfd8112aa82fbdda4883635ba31dba5810e14288762e0744429c2c7a78",
+     [(0xFFF8, 0x4A40)]),
+]
+
+FILTERS = ("mode_not_listed", "privilege", "address_error", "unsupported_status", "divide_by_zero")
+
+
+def require(condition, message):
+    if not condition:
+        raise SystemExit("m68000 slice: " + message)
+
+
+class Reader:
+    def __init__(self, data):
+        self.data = data
+        self.position = 0
+
+    def take(self, layout):
+        size = struct.calcsize(layout)
+        require(size <= len(self.data) - self.position, "truncated source")
+        values = struct.unpack_from(layout, self.data, self.position)
+        self.position += size
+        return values
+
+    def count(self, maximum):
+        (value,) = self.take("<I")
+        require(value <= maximum, "count out of bounds")
+        return value
+
+    def block(self, magic):
+        start = self.position
+        length, found = self.take("<II")
+        require(found == magic, "bad block magic")
+        return start, length
+
+    def end(self, block):
+        require(self.position - block[0] == block[1], "block length mismatch")
+
+
+def read_state(reader):
+    block = reader.block(0x01234567)
+    registers = list(reader.take("<%dI" % REGISTERS))
+    prefetch = reader.take("<II")
+    require(all(word <= 0xFFFF for word in prefetch), "prefetch word")
+    ram = {}
+    for _ in range(reader.count(MAX_WORDS)):
+        address, word = reader.take("<IH")
+        require(address < 0x1000000 and not address & 1 and address not in ram, "RAM address")
+        ram[address] = word
+    reader.end(block)
+    return registers, prefetch, ram
+
+
+def read_transactions(reader):
+    """Return the (kind, function code, address) of every bus transaction."""
+    block = reader.block(0x456789AB)
+    reader.take("<I")   # cycle count
+    bus = []
+    for _ in range(reader.count(MAX_TRANSACTIONS)):
+        kind, _cycles = reader.take("<BI")
+        require(kind <= 5, "transaction kind")
+        if kind:
+            function, address, _data, _upper, _lower = reader.take("<5I")
+            bus.append((kind, function, address))
+    reader.end(block)
+    return bus
+
+
+def read_tests(data):
+    reader = Reader(data)
+    magic, count = reader.take("<II")
+    require(magic == 0x1A3F5D71 and count <= MAX_TESTS, "file header")
+    for _ in range(count):
+        block = reader.block(0xABC12367)
+        name = reader.block(0x89ABCDEF)
+        reader.take("%ds" % reader.count(MAX_NAME))
+        reader.end(name)
+        initial = read_state(reader)
+        final = read_state(reader)
+        bus = read_transactions(reader)
+        reader.end(block)
+        yield initial, final, bus
+    require(reader.position == len(data), "trailing bytes")
+
+
+def pair_index(pairs, opcode):
+    for index, (mask, value) in enumerate(pairs):
+        if mask == "byte":
+            if opcode & 0xFF00 == value and opcode & 0x00FF:
+                return index
+        elif opcode & mask == value:
+            return index
+    return None
+
+
+def filter_reason(family, initial, bus):
+    registers, prefetch, _ram = initial
+    opcode = prefetch[0]
+    writes_status = opcode in (0x4E72, 0x46FC)
+    if writes_status and not registers[SR] & 0x2000:
+        return "privilege"
+    if any(kind in (4, 5) for kind, _function, _address in bus):
+        return "address_error"
+    # A supervisor data read below 0x400 is an exception vector fetch.
+    vectors = [address for kind, function, address in bus if kind == 2 and function == 5 and address < 0x400]
+    if vectors:
+        require(family == "DIVU" and 0x14 in vectors, "unexpected exception in " + family)
+        return "divide_by_zero"
+    if writes_status:
+        status = prefetch[1] & 0xA71F
+        if not status & 0x2000 or status & 0x8000:
+            return "unsupported_status"
+    return None
+
+
+def pack_words(words):
+    require(len(words) <= 255, "word list")
+    return struct.pack(">B", len(words)) + b"".join(
+        struct.pack(">BHH", address >> 16, address & 0xFFFF, word) for address, word in words)
+
+
+def pack_case(index, pair, initial, final):
+    changed = [(register, value) for register, value in enumerate(final[0]) if value != initial[0][register]]
+    require(all(address in final[2] for address in initial[2]), "final RAM drops an initial word")
+    written = [(address, word) for address, word in final[2].items() if initial[2].get(address) != word]
+    return (struct.pack(">HB%dIB" % REGISTERS, index, pair, *initial[0], len(changed))
+            + b"".join(struct.pack(">BI", register, value) for register, value in changed)
+            + pack_words(list(initial[2].items())) + pack_words(written))
+
+
+def select(survivors):
+    """Round-robin across the pairs, each pair in file order."""
+    chosen = []
+    depth = 0
+    while len(chosen) < SELECTED_MAXIMUM and any(depth < len(queue) for queue in survivors):
+        for queue in survivors:
+            if depth < len(queue) and len(chosen) < SELECTED_MAXIMUM:
+                chosen.append(queue[depth])
+        depth += 1
+    return chosen
+
+
+def extract(directory, family, digest, pairs):
+    with open(os.path.join(directory, family + ".json.bin"), "rb") as source:
+        data = source.read(MAX_FILE_BYTES + 1)
+    require(len(data) <= MAX_FILE_BYTES, "oversized source " + family)
+    require(hashlib.sha256(data).hexdigest() == digest, "digest mismatch for " + family)
+    counts = dict.fromkeys(FILTERS, 0)
+    survivors = [[] for _ in pairs]
+    total = 0
+    for index, (initial, final, bus) in enumerate(read_tests(data)):
+        total += 1
+        pair = pair_index(pairs, initial[1][0])
+        reason = "mode_not_listed" if pair is None else filter_reason(family, initial, bus)
+        if reason:
+            counts[reason] += 1
+        else:
+            survivors[pair].append((index, pair, initial, final))
+    chosen = select(survivors)
+    name = family.encode("ascii")
+    out = [struct.pack(">B", len(name)), name, bytes.fromhex(digest),
+           struct.pack(">8I", total, *(counts[reason] for reason in FILTERS),
+                       sum(len(queue) for queue in survivors), len(chosen))]
+    out.extend(pack_case(*case) for case in chosen)
+    print("%-8s total=%d kept=%d selected=%d" % (family, total, sum(len(q) for q in survivors), len(chosen))
+          + "".join(" %s=%d" % (reason, counts[reason]) for reason in FILTERS))
+    return b"".join(out)
+
+
+def main(arguments):
+    require(len(arguments) == 2, "usage: make_m68000_slice.py CORPUS_DIRECTORY OUTPUT")
+    directory, output = arguments
+    blob = b"JWSS" + struct.pack(">H", 1) + COMMIT.encode("ascii") + struct.pack(">H", len(FAMILIES))
+    blob += b"".join(extract(directory, *family) for family in FAMILIES)
+    with open(output, "wb") as target:
+        target.write(blob)
+    print("%s %d bytes sha256=%s" % (os.path.basename(output), len(blob), hashlib.sha256(blob).hexdigest()))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

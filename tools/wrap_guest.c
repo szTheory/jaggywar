@@ -43,7 +43,7 @@ static int write_bytes(const char *path, const uint8_t *bytes, size_t size)
     return failed;
 }
 static int write_envelope(const char *path, const uint8_t *payload, size_t size,
-                          uint32_t profile)
+                          uint32_t profile, uint32_t load, uint32_t entry)
 {
     uint8_t envelope[JW_MAX_CONTENT_BYTES];
     if (size < JW_GUEST_RAW_MIN_BYTES || size > JW_MAX_PAYLOAD_BYTES) {
@@ -55,8 +55,8 @@ static int write_envelope(const char *path, const uint8_t *payload, size_t size,
     put_be16(envelope + 4, 1);
     put_be16(envelope + 6, JW_GUEST_HEADER_BYTES);
     put_be32(envelope + 8, profile);
-    put_be32(envelope + 12, 0x1000);
-    put_be32(envelope + 16, 0x1000);
+    put_be32(envelope + 12, load);
+    put_be32(envelope + 16, entry);
     put_be32(envelope + 20, 0x200000);
     put_be32(envelope + 24, (uint32_t)size);
     memcpy(envelope + JW_GUEST_HEADER_BYTES, payload, size);
@@ -133,8 +133,32 @@ static int read_hex(const char *path, uint8_t *bytes, size_t *size)
 
 static int usage(void)
 {
-    fprintf(stderr, "usage: jw-wrap-guest --wrap RAW OUTPUT [--profile 2|3] | --emit-recorded OUTPUT | --emit-hex HEX OUTPUT [RAW] [--profile 2|3]\n");
+    fprintf(stderr, "usage: jw-wrap-guest --wrap RAW OUTPUT [OPTIONS] | --emit-recorded OUTPUT | --emit-hex HEX OUTPUT [RAW] [OPTIONS]\n"
+                    "OPTIONS: [--profile 2|3] [--load ADDRESS] [--entry ADDRESS] (decimal)\n");
     return 2;
+}
+
+/* Unsigned decimal digits only. No header address exceeds the arena, so larger
+ * values are refused before they can overflow. */
+static int parse_address(const char *text, uint32_t *out)
+{
+    uint32_t value = 0;
+    size_t n;
+    for (n = 0; text[n]; ++n) {
+        if (text[n] < '0' || text[n] > '9') return 0;
+        value = value * 10 + (uint32_t)(text[n] - '0');
+        if (value > JW_ARENA_BYTES) return 0;
+    }
+    *out = value;
+    return n != 0;
+}
+
+/* The same load and entry bounds the loader applies, checked before any file
+ * is written. size is already within the payload limit, far below the arena. */
+static int loadable(uint32_t load, uint32_t entry, size_t size)
+{
+    if ((load & 1) || load < 0x1000 || load > JW_ARENA_BYTES - size) return 0;
+    return !(entry & 1) && entry >= load && entry - load <= size - 2;
 }
 
 int main(int argc, char **argv)
@@ -142,34 +166,50 @@ int main(int argc, char **argv)
     uint8_t payload[JW_MAX_PAYLOAD_BYTES];
     size_t size;
     uint32_t profile = JW_PROFILE_DEVELOPMENT_DIRECT_LOAD;
-    int i, selected = 0;
+    uint32_t load = 0x1000, entry = 0x1000;
+    int i, selected = 0, loaded = 0, entered = 0;
 
-    /* A trailing --profile selects the header value for --wrap and --emit-hex. */
-    if (argc >= 4 && strcmp(argv[argc - 2], "--profile") == 0) {
-        if (strcmp(argv[argc - 1], "3") == 0)
-            profile = JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_320X240;
-        else if (strcmp(argv[argc - 1], "2") != 0)
-            return usage();
+    /* Trailing option pairs, in any order, set header values for --wrap and
+     * --emit-hex. Each may appear once. */
+    while (argc >= 4) {
+        const char *name = argv[argc - 2], *value = argv[argc - 1];
+        if (strcmp(name, "--profile") == 0 && !selected) {
+            if (strcmp(value, "3") == 0)
+                profile = JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_320X240;
+            else if (strcmp(value, "2") != 0)
+                return usage();
+            selected = 1;
+        } else if (strcmp(name, "--load") == 0 && !loaded) {
+            if (!parse_address(value, &load)) return usage();
+            loaded = 1;
+        } else if (strcmp(name, "--entry") == 0 && !entered) {
+            if (!parse_address(value, &entry)) return usage();
+            entered = 1;
+        } else
+            break;
         argc -= 2;
-        selected = 1;
     }
-    /* No path may look like an option, so a misspelled or valueless --profile
+    /* No path may look like an option, so a misspelled or valueless option
      * cannot become an output file with the default header. */
     for (i = 2; i < argc; ++i)
         if (strncmp(argv[i], "--", 2) == 0)
             return usage();
-    if (argc == 3 && !selected && strcmp(argv[1], "--emit-recorded") == 0) {
+    if (argc == 3 && !selected && !loaded && !entered &&
+        strcmp(argv[1], "--emit-recorded") == 0) {
         return write_envelope(argv[2], jw_development_minimal_bytes,
-                              JW_DEVELOPMENT_MINIMAL_PAYLOAD_BYTES, profile);
+                              JW_DEVELOPMENT_MINIMAL_PAYLOAD_BYTES, profile,
+                              load, entry);
     }
     if (argc == 4 && strcmp(argv[1], "--wrap") == 0) {
         if (read_raw(argv[2], payload, &size) != 0) return 1;
-        return write_envelope(argv[3], payload, size, profile);
+        if (!loadable(load, entry, size)) return usage();
+        return write_envelope(argv[3], payload, size, profile, load, entry);
     }
     if ((argc == 4 || argc == 5) && strcmp(argv[1], "--emit-hex") == 0) {
         if (read_hex(argv[2], payload, &size) != 0) return 1;
+        if (!loadable(load, entry, size)) return usage();
         if (argc == 5 && write_bytes(argv[4], payload, size) != 0) return 1;
-        return write_envelope(argv[3], payload, size, profile);
+        return write_envelope(argv[3], payload, size, profile, load, entry);
     }
 
     return usage();

@@ -1,0 +1,76 @@
+#ifndef JW_CPU_H
+#define JW_CPU_H
+#include "machine_internal.h"
+
+/* One instruction stages its memory writes here and commits them only after
+ * every check has passed. MOVEM.L of 16 registers is the largest transfer. */
+#define JW_MAX_WRITES 16u
+/* The status-register bits of a 68000: T, S, interrupt mask and CCR. */
+#define JW_SR_IMPLEMENTED UINT32_C(0xa71f)
+typedef struct jw_write { uint32_t address, width, value; } jw_write;
+typedef struct jw_writes { jw_write entry[JW_MAX_WRITES]; unsigned count; } jw_writes;
+
+/* Callers stage no more than JW_MAX_WRITES entries per instruction. */
+static inline void jw_writes_add(jw_writes *writes, uint32_t address, uint32_t width, uint32_t value)
+{
+    jw_write *w = &writes->entry[writes->count++];
+    w->address = address; w->width = width; w->value = value;
+}
+
+static inline uint32_t be16(const uint8_t *p)
+{ return ((uint32_t)p[0] << 8) | (uint32_t)p[1]; }
+static inline uint32_t be32(const uint8_t *p)
+{ return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3]; }
+static inline void store_be(uint8_t *p, uint32_t width, uint32_t value)
+{
+    uint32_t i;
+    for (i = 0; i < width; ++i) p[i] = (uint8_t)(value >> (8*(width-1-i)));
+}
+
+/* Flat 24-bit memory of the CPU test build. Only a test harness defines these;
+ * the shipped library never references them. */
+uint8_t jw_flat_load(uint32_t address);
+void jw_flat_store(uint32_t address, uint8_t byte);
+
+/* Every CPU bounds check and access goes through these three functions. */
+static inline int mem_extent(uint32_t address, uint32_t width)
+{
+#ifdef JW_TEST_FLAT_BUS
+    return width == 1 || !(address & 1);
+#else
+    return (width == 1 || !(address & 1)) && address < JW_ARENA_BYTES && width <= JW_ARENA_BYTES-address;
+#endif
+}
+static inline uint32_t mem_read(const jw_machine *machine, uint32_t address, uint32_t width)
+{
+#ifdef JW_TEST_FLAT_BUS
+    uint32_t i, value = 0;
+    (void)machine;
+    for (i = 0; i < width; ++i) value = (value << 8) | jw_flat_load((address+i) & UINT32_C(0xffffff));
+    return value;
+#else
+    return width == 1 ? machine->ram[address] : width == 2 ? be16(machine->ram+address) : be32(machine->ram+address);
+#endif
+}
+static inline void mem_write(jw_machine *machine, uint32_t address, uint32_t width, uint32_t value)
+{
+#ifdef JW_TEST_FLAT_BUS
+    uint32_t i;
+    (void)machine;
+    for (i = 0; i < width; ++i)
+        jw_flat_store((address+i) & UINT32_C(0xffffff), (uint8_t)(value >> (8*(width-1-i))));
+#else
+    store_be(machine->ram+address, width, value);
+#endif
+}
+
+int jw_bus_read(const jw_machine *machine, const jw_state *candidate, uint32_t address, uint32_t width, uint32_t *value);
+int jw_bus_writable(const jw_machine *machine, uint32_t address, uint32_t width, uint32_t value);
+void jw_move_flags(jw_state *state, uint32_t value, uint32_t sign);
+void jw_arithmetic_flags(jw_state *state, uint32_t a, uint32_t b, uint32_t result, uint32_t mask, int subtract);
+/* Development-profile instruction forms. Returns 0 for an unsupported shape, -1
+ * for a fault of *fault_kind at *fault_address, and 1 for a validated candidate
+ * state plus staged writes. Never mutates the machine. */
+int jw_development_step(const jw_machine *machine, jw_state *candidate, uint32_t opcode,
+                        uint32_t *fault_address, jw_writes *writes, jw_fault *fault_kind);
+#endif

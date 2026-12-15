@@ -52,7 +52,13 @@ int jw_devices_writable(const jw_machine *machine,uint32_t address,uint32_t widt
         uint32_t pointer=(value<<16)|(value>>16);
         return !machine->state.video_mode && !(pointer&15) && pointer<=JW_ARENA_BYTES-24;
     }
+    /* Accepted and discarded by the development profiles: the compiled
+     * workload stops Tom and Jerry (G_CTRL, D_CTRL) and sets the background
+     * (BG). No GPU, DSP or background behavior is modeled. */
+    if(width==4 && (address==0xf02114 || address==0xf1a114))
+        return !value && jw_profile_lookup(machine->profile_id)->development;
     if(width!=2) return 0;
+    if(address==0xf00058) return jw_profile_lookup(machine->profile_id)->development;
     if(address==0xf00028) return value==0 || value==7;
     if(address>=0xf00400 && address<=0xf007fe && !(address&1)) return 1;
     return address==0xf14000 && !(value&~UINT32_C(0x81ff));

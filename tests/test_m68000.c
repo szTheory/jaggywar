@@ -1,0 +1,529 @@
+/* Single-instruction comparison against SingleStepTests m68000 cases through a
+ * flat 24-bit memory. The cases are MAME-generated semantics evidence; they do
+ * not qualify prefetch, bus timing or physical hardware. Upstream revision
+ * 64b253116a3de04aaac4346c43680960dc9b67e5, MIT notice in
+ * SingleStepTests-MIT.txt. The cases are read from the slice written by
+ * tools/make_m68000_slice.py.
+ *
+ * usage: jw-test-m68000 SLICE [--only NAME[,NAME...]]
+ *        [--expect-wrong | --raise-floor | --truncate | --wrong-pair | --repeat-case
+ *         | --unused-case]
+ * The last six are controls that must make the comparison fail. */
+#include "cpu.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define FLAT_BYTES UINT32_C(0x1000000)
+#define MAX_WORDS 64u
+#define MAX_STORES 256u
+#define MAX_SLICE_BYTES (4u*1024u*1024u)
+#define FAMILIES 39u
+#define MAX_PAIRS 14u
+#define SELECTED_MAXIMUM 200u
+#define UPSTREAM_COMMIT "64b253116a3de04aaac4346c43680960dc9b67e5"
+
+enum { REG_D0, REG_A0 = 8, REG_USP = 15, REG_SSP, REG_SR, REG_PC, REGISTERS };
+
+typedef struct { uint32_t address, word; } ram_word;
+/* One listed instruction pair: a mask and value on the opcode word and its exact
+ * compared count. Mask FF00 is a byte displacement, so the low byte is nonzero. */
+typedef struct { uint16_t mask, value, cases; } pair_rule;
+/* The compared count of each family and pair lives here, never in the data, so
+ * regenerating the slice cannot lower it. `bias` turns the upstream next
+ * prefetch address into the next instruction address; `exact_status` compares
+ * SR as written by the instruction. */
+typedef struct {
+    const char *name;
+    uint32_t pinned, bias;
+    int exact_status;
+    pair_rule pairs[MAX_PAIRS];
+} family_rule;
+static const family_rule families[FAMILIES] = {
+    {"ADDA.l", 200, 4, 0, {{0xf1f8,0xd1c8,100}, {0xf1f8,0xd1c0,100}}},
+    {"ADD.l", 200, 4, 0, {
+        {0xfff8,0x0680,10}, {0xf1f8,0xd090,37}, {0xf1f8,0xd088,37}, {0xf1f8,0xd080,37},
+        {0xf1f8,0xd0a8,37}, {0xf1f8,0x5088,36}, {0xf1ff,0x50b9,6}}},
+    {"ADD.w", 132, 4, 0, {{0xfff8,0x0640,12}, {0xf1f8,0xd040,120}}},
+    {"AND.l", 200, 4, 0, {{0xfff8,0x0280,19}, {0xf1f8,0xc080,91}, {0xf1f8,0xc0a8,90}}},
+    {"ASR.l", 200, 4, 0, {{0xf1f8,0xe080,200}}},
+    {"Bcc", 200, 4, 0, {
+        {0xff00,0x6400,29}, {0xff00,0x6500,29}, {0xff00,0x6e00,29}, {0xff00,0x6300,29},
+        {0xff00,0x6600,28}, {0xff00,0x6a00,28}, {0xff00,0x6000,28}, {0xffff,0x6000,0}}},
+    {"BTST", 40, 4, 0, {{0xfff8,0x0800,40}}},
+    {"CLR.l", 200, 4, 0, {{0xfff8,0x42a0,200}}},
+    {"CLR.w", 200, 4, 0, {{0xfff8,0x4240,200}}},
+    {"CMPA.l", 200, 4, 0, {{0xf1f8,0xb1c8,200}}},
+    {"CMP.l", 200, 4, 0, {{0xfff8,0x0c80,30}, {0xf1f8,0xb088,85}, {0xf1f8,0xb0a8,85}}},
+    {"CMP.w", 28, 4, 0, {{0xfff8,0x0c40,28}}},
+    {"DBcc", 72, 4, 0, {{0xfff8,0x51c8,72}}},
+    {"DIVU", 200, 4, 0, {{0xf1f8,0x80c0,200}}},
+    {"JSR", 200, 4, 0, {{0xfff8,0x4e90,160}, {0xffff,0x4eb9,40}}},
+    {"LEA", 200, 4, 0, {{0xf1ff,0x41f9,67}, {0xf1f8,0x41e8,67}, {0xf1f8,0x41f0,66}}},
+    {"LSL.l", 200, 4, 0, {{0xf1f8,0xe188,200}}},
+    {"LSR.l", 200, 4, 0, {{0xf1f8,0xe088,200}}},
+    {"MOVEA.l", 200, 4, 0, {{0xf1f8,0x2048,100}, {0xf1f8,0x2040,100}}},
+    {"MOVEA.w", 34, 4, 0, {{0xf1ff,0x307c,34}}},
+    {"MOVE.b", 51, 4, 0, {{0xf1f8,0x10e8,51}}},
+    {"MOVE.l", 200, 4, 0, {
+        {0xf1ff,0x203c,8}, {0xffff,0x23fc,1}, {0xf1f8,0x2018,17}, {0xf1f8,0x2010,17},
+        {0xf1f8,0x20c8,17}, {0xf1f8,0x2108,17}, {0xf1f8,0x2008,17}, {0xf1f8,0x2148,17},
+        {0xf1f8,0x2080,17}, {0xf1f8,0x2100,17}, {0xf1f8,0x2000,17}, {0xfff8,0x23c0,5},
+        {0xf1f8,0x2140,17}, {0xf1f8,0x2028,16}}},
+    {"MOVE.w", 113, 4, 0, {{0xf1f8,0x30c0,29}, {0xf1f8,0x3000,53}, {0xfff8,0x33c0,6}, {0xf1f8,0x3028,25}}},
+    {"MOVEM.l", 200, 4, 0, {{0xfff8,0x4cd8,100}, {0xfff8,0x48e0,100}}},
+    {"MOVE.q", 200, 4, 0, {{0xf100,0x7000,200}}},
+    {"MOVEtoSR", 6, 4, 1, {{0xffff,0x46fc,6}}},
+    {"MULU", 200, 4, 0, {{0xf1f8,0xc0c0,100}, {0xf1f8,0xc0e8,100}}},
+    {"NEG.b", 200, 4, 0, {{0xfff8,0x4400,200}}},
+    {"NEG.l", 200, 4, 0, {{0xfff8,0x4480,200}}},
+    {"NOP", 200, 4, 0, {{0xffff,0x4e71,200}}},
+    {"NOT.b", 200, 4, 0, {{0xfff8,0x4600,200}}},
+    {"PEA", 182, 4, 0, {{0xffff,0x4878,109}, {0xffff,0x4879,73}}},
+    {"RTS", 200, 4, 0, {{0xffff,0x4e75,200}}},
+    {"STOP", 200, 0, 1, {{0xffff,0x4e72,200}}},
+    {"SUBA.l", 200, 4, 0, {{0xf1f8,0x91c8,100}, {0xf1f8,0x91c0,100}}},
+    {"SUB.l", 200, 4, 0, {{0xf1f8,0x9088,50}, {0xf1f8,0x9080,50}, {0xf1f8,0x5188,50}, {0xf1f8,0x5180,50}}},
+    {"SWAP", 200, 4, 0, {{0xfff8,0x4840,200}}},
+    {"TST.b", 200, 4, 0, {{0xfff8,0x4a00,200}}},
+    {"TST.w", 200, 4, 0, {{0xfff8,0x4a40,200}}}
+};
+enum { MODE_NOT_LISTED, PRIVILEGE, ADDRESS_ERROR, UNSUPPORTED_STATUS, DIVIDE_BY_ZERO, REASONS };
+enum { UNDAMAGED, WRONG_PAIR, REPEAT_CASE, UNUSED_CASE };
+typedef struct {
+    uint32_t total, filtered[REASONS], kept, selected, compared;
+} family_counts;
+
+/* The upstream final RAM list is the initial list updated by `written`. */
+typedef struct {
+    const family_rule *family;
+    uint32_t index;
+    unsigned pair;
+    int inverted;   /* --expect-wrong altered the expected D0 of this case. */
+    uint32_t initial[REGISTERS], final[REGISTERS];
+    unsigned initial_count, written_count;
+    ram_word initial_ram[MAX_WORDS], written[MAX_WORDS];
+} corpus_case;
+
+static uint8_t *flat;
+static uint32_t stores[MAX_STORES];
+static unsigned store_count;
+
+uint8_t jw_flat_load(uint32_t address) { return flat[address & (FLAT_BYTES-1)]; }
+void jw_flat_store(uint32_t address, uint8_t byte)
+{
+    address &= FLAT_BYTES-1;
+    flat[address] = byte;
+    if (store_count < MAX_STORES) stores[store_count] = address;
+    ++store_count;
+}
+
+static void put_word(uint32_t address, uint32_t word)
+{
+    flat[address & (FLAT_BYTES-1)] = (uint8_t)(word >> 8);
+    flat[(address+1) & (FLAT_BYTES-1)] = (uint8_t)word;
+}
+static uint32_t get_word(uint32_t address)
+{ return ((uint32_t)flat[address & (FLAT_BYTES-1)] << 8) | flat[(address+1) & (FLAT_BYTES-1)]; }
+
+static int mismatch(const corpus_case *c, const char *field, uint32_t expected, uint32_t actual)
+{
+    if (c->inverted && !strcmp(field, "d0")) fprintf(stderr, "wrong_expectation: ");
+    fprintf(stderr, "mismatch family=%s source=%lu field=%s expected=%08lx actual=%08lx\n", c->family->name,
+            (unsigned long)c->index, field, (unsigned long)expected, (unsigned long)actual);
+    return 0;
+}
+static int step_one(jw_machine *m)
+{
+    const jw_input input = {{0, 0}};
+    jw_advance_result result;
+    return jw_machine_advance(m, 1, &input, &result) == JW_OK && result.retired_instructions == 1;
+}
+static void prepare(jw_machine *m)
+{
+    m->state.content = JW_LOADED;
+    m->state.stopped = 0;
+    m->state.fault = JW_FAULT_NONE;
+    store_count = 0;
+}
+static const ram_word *find_word(const ram_word *list, unsigned count, uint32_t address)
+{
+    unsigned i;
+    for (i = 0; i < count; ++i)
+        if (list[i].address == address) return &list[i];
+    return NULL;
+}
+static int compare(const corpus_case *c, const jw_machine *m)
+{
+    static const char *const names[] = {"d0","d1","d2","d3","d4","d5","d6","d7","a0","a1","a2","a3","a4","a5","a6"};
+    const jw_state *s = &m->state;
+    const uint32_t stack = (c->initial[REG_SR] & 0x2000) ? REG_SSP : REG_USP;
+    const uint32_t sr = c->family->exact_status ? c->final[REG_SR] : (c->final[REG_SR] | 0x2000) & 0x271f;
+    const uint32_t pc = c->final[REG_PC]-c->family->bias;
+    const uint32_t stopped = !strcmp(c->family->name, "STOP");
+    unsigned i;
+    for (i = 0; i < 8; ++i)
+        if (s->d[i] != c->final[REG_D0+i]) return mismatch(c, names[i], c->final[REG_D0+i], s->d[i]);
+    for (i = 0; i < 7; ++i)
+        if (s->a[i] != c->final[REG_A0+i]) return mismatch(c, names[8+i], c->final[REG_A0+i], s->a[i]);
+    if (s->sp != c->final[stack]) return mismatch(c, "sp", c->final[stack], s->sp);
+    if (s->sr != sr) return mismatch(c, "sr", sr, s->sr);
+    if (s->pc != pc) return mismatch(c, "pc", pc, s->pc);
+    if (s->stopped != stopped) return mismatch(c, "stopped", stopped, s->stopped);
+    for (i = 0; i < c->written_count; ++i)
+        if (get_word(c->written[i].address) != c->written[i].word)
+            return mismatch(c, "written_ram", c->written[i].word, get_word(c->written[i].address));
+    for (i = 0; i < c->initial_count; ++i) {
+        const uint32_t address = c->initial_ram[i].address;
+        if (!find_word(c->written, c->written_count, address) && get_word(address) != c->initial_ram[i].word)
+            return mismatch(c, "kept_ram", c->initial_ram[i].word, get_word(address));
+    }
+    if (store_count > MAX_STORES) return mismatch(c, "store_count", MAX_STORES, store_count);
+    for (i = 0; i < store_count; ++i) {
+        const uint32_t address = stores[i] & ~UINT32_C(1);
+        if (!find_word(c->written, c->written_count, address) && !find_word(c->initial_ram, c->initial_count, address))
+            return mismatch(c, "unlisted_store", 0, stores[i]);
+    }
+    return 1;
+}
+/* One instruction on one reused machine; only touched memory is cleared. */
+static int run_case(jw_machine *m, const corpus_case *c)
+{
+    const uint32_t stack = (c->initial[REG_SR] & 0x2000) ? REG_SSP : REG_USP;
+    unsigned i;
+    int ok;
+    for (i = 0; i < c->initial_count; ++i) put_word(c->initial_ram[i].address, c->initial_ram[i].word);
+    prepare(m);
+    memcpy(m->state.d, &c->initial[REG_D0], sizeof(m->state.d));
+    memcpy(m->state.a, &c->initial[REG_A0], sizeof(m->state.a));
+    m->state.sp = c->initial[stack];
+    m->state.sr = (c->initial[REG_SR] | 0x2000) & 0x271f;
+    m->state.pc = c->initial[REG_PC]-4;
+    ok = step_one(m) ? compare(c, m) : mismatch(c, "fault", JW_FAULT_NONE, (uint32_t)m->state.fault);
+    for (i = 0; i < c->initial_count; ++i) put_word(c->initial_ram[i].address, 0);
+    for (i = 0; i < store_count && i < MAX_STORES; ++i) flat[stores[i]] = 0;
+    return ok;
+}
+
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "flat self-check line %d: %s\n", __LINE__, #x); return 0; } } while (0)
+
+static int devices_untouched(const jw_machine *m)
+{
+    size_t i;
+    for (i = 0; i < 256; ++i)
+        if (m->devices.palette[i]) return 0;
+    return !m->state.tom.pit0 && !m->state.tom.pit1 && !m->state.tom.period && !m->devices.joystick;
+}
+static int flat_step(jw_machine *m, const uint16_t *words, unsigned count)
+{
+    unsigned i;
+    for (i = 0; i < count; ++i) put_word(0x1000+2*i, words[i]);
+    prepare(m);
+    m->state.pc = 0x1000;
+    m->state.sr = 0x2700;
+    return step_one(m);
+}
+/* Device addresses are ordinary memory in this build. */
+static int self_check(jw_machine *m)
+{
+    static const uint16_t pea[] = {0x4879, 0x1234, 0x5678};
+    static const uint16_t pit[] = {0x33fc, 0xabcd, 0x00f0, 0x0050};
+    static const uint16_t palette[] = {0x33fc, 0x1234, 0x00f0, 0x0400};
+    static const uint16_t load[] = {0x3039, 0x00f1, 0x4000};
+    m->state.sp = 0x00f00054;
+    CHECK(flat_step(m, pea, 3));
+    CHECK(m->state.sp == 0x00f00050 && get_word(0x00f00050) == 0x1234 && get_word(0x00f00052) == 0x5678);
+    CHECK(devices_untouched(m));
+    CHECK(flat_step(m, pit, 4));
+    CHECK(get_word(0x00f00050) == 0xabcd);
+    CHECK(devices_untouched(m));
+    CHECK(flat_step(m, palette, 4));
+    CHECK(get_word(0x00f00400) == 0x1234);
+    CHECK(devices_untouched(m));
+    put_word(0x00f14000, 0xbeef);
+    m->state.d[0] = 0x55550000;
+    CHECK(flat_step(m, load, 3));
+    CHECK(m->state.d[0] == 0x5555beef);
+    memset(flat, 0, FLAT_BYTES);
+    return 1;
+}
+
+/* Bounded big-endian reader. The first short or out-of-range read sets `bad`
+ * and every later read returns zero. */
+typedef struct {
+    const uint8_t *bytes;
+    size_t size, position;
+    int bad;
+} reader;
+
+static const uint8_t *take(reader *r, size_t count)
+{
+    const uint8_t *p;
+    if (r->bad || count > r->size-r->position) { r->bad = 1; return NULL; }
+    p = r->bytes+r->position;
+    r->position += count;
+    return p;
+}
+static uint32_t read_number(reader *r, size_t width)
+{
+    const uint8_t *p = take(r, width);
+    uint32_t value = 0;
+    size_t i;
+    if (p)
+        for (i = 0; i < width; ++i) value = (value << 8) | p[i];
+    return value;
+}
+static void read_words(reader *r, ram_word *list, unsigned *count)
+{
+    unsigned i;
+    *count = read_number(r, 1);
+    if (*count > MAX_WORDS) { r->bad = 1; *count = 0; }
+    for (i = 0; i < *count; ++i) {
+        list[i].address = read_number(r, 3);
+        list[i].word = read_number(r, 2);
+        if (list[i].address & 1) r->bad = 1;
+    }
+}
+static void read_case(reader *r, corpus_case *c)
+{
+    unsigned i, changed;
+    c->index = read_number(r, 2);
+    c->pair = read_number(r, 1);
+    for (i = 0; i < REGISTERS; ++i) c->initial[i] = read_number(r, 4);
+    memcpy(c->final, c->initial, sizeof(c->final));
+    changed = read_number(r, 1);
+    if (changed > REGISTERS) { r->bad = 1; changed = 0; }
+    for (i = 0; i < changed; ++i) {
+        const uint32_t id = read_number(r, 1), value = read_number(r, 4);
+        if (id >= REGISTERS) r->bad = 1;
+        else c->final[id] = value;
+    }
+    read_words(r, c->initial_ram, &c->initial_count);
+    read_words(r, c->written, &c->written_count);
+}
+static int family_index(const uint8_t *name, size_t length)
+{
+    unsigned i;
+    for (i = 0; i < FAMILIES; ++i)
+        if (strlen(families[i].name) == length && !memcmp(families[i].name, name, length)) return (int)i;
+    return -1;
+}
+
+static int malformed(const char *what)
+{
+    fprintf(stderr, "slice_malformed: %s\n", what);
+    return 0;
+}
+static int rejected_case(const corpus_case *c, const char *why)
+{
+    fprintf(stderr, "%s: family=%s source=%lu pair=%u\n", why, c->family->name, (unsigned long)c->index, c->pair);
+    return 0;
+}
+/* The opcode must belong to the recorded pair and source indices must rise
+ * within a pair, so no case can stand in for another pair or appear twice. */
+static int check_case(const corpus_case *c, uint32_t *next_index, uint32_t *tally)
+{
+    const ram_word *opcode = find_word(c->initial_ram, c->initial_count, (c->initial[REG_PC]-4) & (FLAT_BYTES-1));
+    const pair_rule *p;
+
+    if (c->pair >= MAX_PAIRS || !opcode) return rejected_case(c, "wrong_pair");
+    p = &c->family->pairs[c->pair];
+    if (!p->mask || (opcode->word & p->mask) != p->value || (p->mask == 0xff00 && !(opcode->word & 0xff)))
+        return rejected_case(c, "wrong_pair");
+    if (c->index < next_index[c->pair]) return rejected_case(c, "repeated_case");
+    next_index[c->pair] = c->index+1;
+    ++tally[c->pair];
+    return 1;
+}
+
+/* With a null machine, check the whole slice. With a machine, also run the
+ * selected families of an already checked slice. */
+static int walk(const uint8_t *bytes, size_t size, jw_machine *m, const int *wanted, family_counts *counts,
+                int invert_first, int damage)
+{
+    reader r = {bytes, size, 0, 0};
+    int seen[FAMILIES] = {0};
+    const uint8_t *magic = take(&r, 4), *commit;
+    uint32_t version, family_count, n;
+
+    version = read_number(&r, 2);
+    commit = take(&r, strlen(UPSTREAM_COMMIT));
+    family_count = read_number(&r, 2);
+    if (r.bad || memcmp(magic, "JWSS", 4) || version != 1 ||
+        memcmp(commit, UPSTREAM_COMMIT, strlen(UPSTREAM_COMMIT)) || family_count != FAMILIES)
+        return malformed("header");
+    for (n = 0; n < FAMILIES; ++n) {
+        const uint32_t length = read_number(&r, 1);
+        const uint8_t *name = take(&r, length);
+        const int found = name ? family_index(name, length) : -1;
+        family_counts *f;
+        uint32_t i, accounted, next_index[MAX_PAIRS] = {0}, tally[MAX_PAIRS] = {0};
+        size_t first;
+        corpus_case c;
+
+        if (found < 0 || seen[found]) return malformed("unknown or repeated family");
+        seen[found] = 1;
+        f = &counts[found];
+        (void)take(&r, 32); /* source digest */
+        f->total = read_number(&r, 4);
+        for (i = 0; i < REASONS; ++i) f->filtered[i] = read_number(&r, 4);
+        f->kept = read_number(&r, 4);
+        f->selected = read_number(&r, 4);
+        /* One more usable case than the slice took: a short family no longer
+         * selects every one. */
+        if (damage == UNUSED_CASE) { ++f->total; ++f->kept; }
+        if (r.bad || f->total > 100000 || f->kept > f->total || f->selected > f->kept)
+            return malformed("family counts");
+        accounted = f->kept;
+        for (i = 0; i < REASONS; ++i) {
+            if (f->filtered[i] > f->total) return malformed("filter count");
+            accounted += f->filtered[i];
+        }
+        if (accounted != f->total) return malformed("kept plus filtered differs from total");
+        if (f->selected != (f->kept < SELECTED_MAXIMUM ? f->kept : SELECTED_MAXIMUM))
+            return malformed("selected is not every usable case up to the maximum");
+        memset(&c, 0, sizeof(c));
+        c.family = &families[found];
+        first = r.position;
+        for (i = 0; i < f->selected; ++i) {
+            if (damage == REPEAT_CASE && i == 1) r.position = first;
+            read_case(&r, &c);
+            if (r.bad) return malformed("case");
+            if (damage == WRONG_PAIR && !i) c.pair ^= 1;
+            if (!check_case(&c, next_index, tally)) return 0;
+            if (m && wanted[found]) {
+                c.inverted = invert_first;
+                if (invert_first) c.final[REG_D0] ^= 1;
+                invert_first = 0;
+                if (!run_case(m, &c)) return 0;
+                ++f->compared;
+            }
+        }
+        for (i = 0; i < MAX_PAIRS; ++i)
+            if (tally[i] != families[found].pairs[i].cases) {
+                fprintf(stderr, "pair_count: %s pair %lu has %lu cases, pinned %u\n", families[found].name,
+                        (unsigned long)i, (unsigned long)tally[i], (unsigned)families[found].pairs[i].cases);
+                return 0;
+            }
+    }
+    if (r.position != r.size) return malformed("trailing bytes");
+    return 1;
+}
+static int check_floors(const family_counts *counts, const uint32_t *pinned)
+{
+    unsigned i;
+    for (i = 0; i < FAMILIES; ++i) {
+        if (counts[i].selected < pinned[i]) {
+            fprintf(stderr, "below_floor: %s has %lu cases, pinned %lu\n", families[i].name,
+                    (unsigned long)counts[i].selected, (unsigned long)pinned[i]);
+            return 0;
+        }
+        if (counts[i].selected != pinned[i]) {
+            fprintf(stderr, "above_pinned: %s has %lu cases, pinned %lu\n", families[i].name,
+                    (unsigned long)counts[i].selected, (unsigned long)pinned[i]);
+            return 0;
+        }
+    }
+    return 1;
+}
+static void report(const family_counts *counts)
+{
+    unsigned i;
+    for (i = 0; i < FAMILIES; ++i) {
+        const family_counts *f = &counts[i];
+        printf("%s compared=%lu selected=%lu kept=%lu total=%lu mode_not_listed=%lu privilege=%lu "
+               "address_error=%lu unsupported_status=%lu divide_by_zero=%lu\n",
+               families[i].name, (unsigned long)f->compared, (unsigned long)f->selected,
+               (unsigned long)f->kept, (unsigned long)f->total,
+               (unsigned long)f->filtered[MODE_NOT_LISTED], (unsigned long)f->filtered[PRIVILEGE],
+               (unsigned long)f->filtered[ADDRESS_ERROR], (unsigned long)f->filtered[UNSUPPORTED_STATUS],
+               (unsigned long)f->filtered[DIVIDE_BY_ZERO]);
+    }
+}
+static int select_families(const char *list, int *wanted)
+{
+    while (*list) {
+        const size_t length = strcspn(list, ",");
+        const int found = family_index((const uint8_t *)list, length);
+        if (found < 0) {
+            fprintf(stderr, "unknown family: %.*s\n", (int)length, list);
+            return 0;
+        }
+        wanted[found] = 1;
+        list += length;
+        if (*list == ',') ++list;
+    }
+    return 1;
+}
+static uint8_t *read_slice(const char *path, size_t *size)
+{
+    uint8_t *bytes = malloc(MAX_SLICE_BYTES+1u);
+    FILE *file = bytes ? fopen(path, "rb") : NULL;
+    int failed = !file;
+    if (file) {
+        *size = fread(bytes, 1, MAX_SLICE_BYTES+1u, file);
+        failed = ferror(file) || *size > MAX_SLICE_BYTES;
+        fclose(file);
+    }
+    if (failed) {
+        free(bytes);
+        return NULL;
+    }
+    return bytes;
+}
+
+int main(int argc, char **argv)
+{
+    const jw_config config = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD};
+    family_counts counts[FAMILIES];
+    uint32_t pinned[FAMILIES];
+    int wanted[FAMILIES] = {0};
+    int only = 0, invert = 0, raise_floor = 0, truncate = 0, damage = UNDAMAGED, usage = argc < 2;
+    jw_machine *m = NULL;
+    uint8_t *slice;
+    size_t size = 0;
+    unsigned i;
+    int ok;
+
+    for (i = 2; !usage && i < (unsigned)argc; ++i) {
+        if (!strcmp(argv[i], "--only") && !only && i+1 < (unsigned)argc && *argv[i+1]) {
+            only = 1;
+            usage = !select_families(argv[++i], wanted);
+        } else if (!strcmp(argv[i], "--expect-wrong")) invert = 1;
+        else if (!strcmp(argv[i], "--raise-floor")) raise_floor = 1;
+        else if (!strcmp(argv[i], "--truncate")) truncate = 1;
+        else if (!strcmp(argv[i], "--wrong-pair")) damage = WRONG_PAIR;
+        else if (!strcmp(argv[i], "--repeat-case")) damage = REPEAT_CASE;
+        else if (!strcmp(argv[i], "--unused-case")) damage = UNUSED_CASE;
+        else usage = 1;
+    }
+    if (usage) {
+        fprintf(stderr, "usage: jw-test-m68000 SLICE [--only NAME[,NAME...]] "
+                        "[--expect-wrong | --raise-floor | --truncate | --wrong-pair | --repeat-case "
+                        "| --unused-case]\n");
+        return 2;
+    }
+    for (i = 0; i < FAMILIES; ++i) {
+        if (!only) wanted[i] = 1;
+        pinned[i] = families[i].pinned;
+    }
+    for (i = 0; raise_floor && i < FAMILIES; ++i)
+        if (wanted[i]) { ++pinned[i]; break; }
+    slice = read_slice(argv[1], &size);
+    flat = calloc(FLAT_BYTES, 1);
+    if (!slice || !size || !flat || jw_machine_create(&config, &m) != JW_OK) {
+        fprintf(stderr, "setup failed\n");
+        free(slice);
+        free(flat);
+        return 2;
+    }
+    if (truncate) --size;
+    memset(counts, 0, sizeof(counts));
+    ok = self_check(m) && walk(slice, size, NULL, wanted, counts, 0, damage) && check_floors(counts, pinned) &&
+         walk(slice, size, m, wanted, counts, invert, UNDAMAGED);
+    if (ok) report(counts);
+    jw_machine_destroy(m);
+    free(flat);
+    free(slice);
+    return ok ? 0 : 1;
+}
