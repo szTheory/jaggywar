@@ -1,4 +1,5 @@
 #include "cpu.h"
+#include "cpu_operand.h"
 
 int jw_bus_read(const jw_machine *machine, const jw_state *candidate, uint32_t address, uint32_t width, uint32_t *value)
 {
@@ -279,6 +280,147 @@ static void shift_long(jw_state *s, uint32_t op)
     jw_move_flags(s,result,UINT32_C(0x80000000));
     s->sr=(s->sr&~UINT32_C(16))|(carry ? 17u : 0u);
 }
+/* The register and stack shaped forms of the integer breadth work: ADDX, SUBX,
+ * ABCD, SBCD, EXG, MOVEP, LINK, UNLK, BSR, RTR and ANDI, ORI and EORI to CCR.
+ * Each is matched by exact masks so no unlisted neighbour is accepted. */
+static int breadth_match(uint32_t op)
+{
+    const uint32_t line = op&0xf1f8;
+    switch (line) {
+    case 0xd100: case 0xd108: case 0xd140: case 0xd148: case 0xd180: case 0xd188:
+    case 0x9100: case 0x9108: case 0x9140: case 0x9148: case 0x9180: case 0x9188:
+    case 0xc100: case 0xc108: case 0x8100: case 0x8108:
+    case 0xc140: case 0xc148: case 0xc188:
+    case 0x0108: case 0x0148: case 0x0188: case 0x01c8:
+        return 1;
+    }
+    return (op&0xfff8)==0x4e50 || (op&0xfff8)==0x4e58 || (op&0xff00)==0x6100 ||
+           op==0x4e77 || op==0x023c || op==0x003c || op==0x0a3c;
+}
+/* ADDX, SUBX, ABCD and SBCD. Both operands are read before the destination is
+ * written; in the -(Ay),-(Ax) form the source register is decremented first. */
+static int extended_step(const jw_machine *m, jw_state *s, uint32_t op,
+                         uint32_t *address, jw_writes *writes)
+{
+    const uint32_t line=op&0xf1f8,n=(op>>9)&7,r=op&7,memory=(op&8)!=0;
+    const int decimal=line==0xc100 || line==0xc108 || line==0x8100 || line==0x8108;
+    const int subtract=(op>>12)==9 || (op>>12)==8;
+    const uint32_t size=decimal ? 1u : 1u<<((op>>6)&3);
+    uint32_t source,destination,result,target=0;
+    if (memory) {
+        *address=jw_op_predecrement(s,r,size);
+        if (!jw_op_read(m,*address,size,&source,address)) return -1;
+        target=jw_op_predecrement(s,n,size);
+        *address=target;
+        if (!jw_op_read(m,target,size,&destination,address)) return -1;
+    } else {
+        source=s->d[r];destination=s->d[n];
+    }
+    result=decimal ? jw_op_decimal(s,destination,source,subtract)
+                   : jw_op_extended(s,destination,source,size,subtract);
+    if (memory) return jw_op_write(writes,target,size,result,address) ? 1 : -1;
+    s->d[n]=(s->d[n]&~jw_op_mask(size))|(result&jw_op_mask(size));
+    return 1;
+}
+/* MOVEP moves alternate bytes, high-order first, from An plus a signed 16-bit
+ * displacement; an odd base is legal. Every target is validated before the
+ * first byte is staged, so a failing last byte commits nothing. */
+static int movep_step(const jw_machine *m, jw_state *s, uint32_t op, uint32_t *address,
+                      jw_writes *writes)
+{
+    const uint32_t n=(op>>9)&7,r=op&7,count=(op&0x40) ? 4u : 2u,to_memory=op&0x80;
+    uint32_t base,i,value=0;
+    *address=s->pc;
+    if (!mem_extent(*address,2)) return -1;
+    base=*jw_op_an(s,r)+jw_op_sign16(mem_read(m,*address,2));
+    s->pc+=2;
+    if (to_memory) {
+        for (i=0;i<count;++i)
+            if (!mem_extent(base+2*i,1)) {*address=base+2*i;return -1;}
+        for (i=0;i<count;++i)
+            jw_writes_add(writes,base+2*i,1,s->d[n]>>(8*(count-1-i)));
+    } else {
+        for (i=0;i<count;++i) {
+            uint32_t byte;
+            if (!jw_op_read(m,base+2*i,1,&byte,address)) return -1;
+            value=(value<<8)|byte;
+        }
+        s->d[n]=count==4 ? value : (s->d[n]&UINT32_C(0xffff0000))|value;
+    }
+    return 1;
+}
+/* LINK, UNLK, BSR, RTR and the CCR immediates. */
+static int stack_step(const jw_machine *m, jw_state *s, uint32_t op, uint32_t *address,
+                      jw_writes *writes)
+{
+    const uint32_t pc=s->pc-2,r=op&7;
+    uint32_t value,other;
+    if ((op&0xfff8)==0x4e50) {
+        *address=s->pc;
+        if (!mem_extent(*address,2)) return -1;
+        other=jw_op_sign16(mem_read(m,*address,2));
+        s->pc+=2;
+        value=*jw_op_an(s,r);
+        s->sp-=4;
+        if (!jw_op_write(writes,s->sp,4,value,address)) return -1;
+        *jw_op_an(s,r)=s->sp;
+        s->sp+=other;
+    } else if ((op&0xfff8)==0x4e58) {
+        const uint32_t base=*jw_op_an(s,r);
+        if (!jw_op_read(m,base,4,&value,address)) return -1;
+        if (r==7) s->sp=value;
+        else {s->sp=base+4;s->a[r]=value;}
+    } else if ((op&0xff00)==0x6100) {
+        uint32_t displacement=op&255,resume=pc+2;
+        if (!displacement) {
+            *address=pc+2;
+            if (!mem_extent(*address,2)) return -1;
+            displacement=jw_op_sign16(mem_read(m,*address,2));
+            resume=pc+4;
+        } else displacement=jw_op_sign8(displacement);
+        s->sp-=4;
+        if (!jw_op_write(writes,s->sp,4,resume,address)) return -1;
+        s->pc=pc+2+displacement;
+    } else if (op==0x4e77) {
+        uint32_t word;
+        if (!jw_op_read(m,s->sp,2,&word,address)) return -1;
+        if (!jw_op_read(m,s->sp+2,4,&value,address)) return -1;
+        s->sr=(s->sr&~UINT32_C(31))|(word&31);
+        s->sp+=6;
+        s->pc=value;
+    } else {
+        /* The immediate is the low byte of the extension word; only the five
+         * condition-code bits change. */
+        *address=s->pc;
+        if (!mem_extent(*address,2)) return -1;
+        other=mem_read(m,*address,2)&31;
+        s->pc+=2;
+        value=s->sr&31;
+        value=op==0x023c ? value&other : op==0x003c ? value|other : value^other;
+        s->sr=(s->sr&~UINT32_C(31))|(value&31);
+    }
+    return 1;
+}
+static int breadth_step(const jw_machine *m, jw_state *s, uint32_t op, uint32_t *address,
+                        jw_writes *writes)
+{
+    const uint32_t line=op&0xf1f8;
+    if (line==0xc140 || line==0xc148 || line==0xc188) {
+        /* EXG swaps the whole registers: Dn,Dn, An,An or Dn,An. */
+        const uint32_t n=(op>>9)&7,r=op&7;
+        uint32_t held;
+        if (line==0xc140) {held=s->d[n];s->d[n]=s->d[r];s->d[r]=held;}
+        else if (line==0xc148) {held=*jw_op_an(s,n);*jw_op_an(s,n)=*jw_op_an(s,r);*jw_op_an(s,r)=held;}
+        else {held=s->d[n];s->d[n]=*jw_op_an(s,r);*jw_op_an(s,r)=held;}
+        return 1;
+    }
+    if (line==0x0108 || line==0x0148 || line==0x0188 || line==0x01c8) return movep_step(m,s,op,address,writes);
+    if (line==0xd100 || line==0xd108 || line==0xd140 || line==0xd148 || line==0xd180 ||
+        line==0xd188 || line==0x9100 || line==0x9108 || line==0x9140 || line==0x9148 ||
+        line==0x9180 || line==0x9188 || line==0xc100 || line==0xc108 || line==0x8100 || line==0x8108)
+        return extended_step(m,s,op,address,writes);
+    return stack_step(m,s,op,address,writes);
+}
 int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
                         uint32_t *address, jw_writes *writes, jw_fault *fault_kind)
 {
@@ -287,6 +429,9 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
     if (group>=1 && group<=3) {
         int moved=move_step(m,s,op,address,writes);
         if (moved<=0) return moved;
+    } else if (breadth_match(op)) {
+        int done=breadth_step(m,s,op,address,writes);
+        if (done<=0) return done;
     } else if ((op&0xf1ff)==0x41f9 || (op&0xf1f8)==0x41e8 || (op&0xf1f8)==0x41f0) {
         /* LEA abs.L, d16(An) and d8(An,Xn). */
         uint32_t v;

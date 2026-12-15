@@ -236,6 +236,25 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `rte`
 - `extw`: Dn
 - `extl`: Dn
+- `addxb`: Dn,Dn; -(An),-(An)
+- `addxw`: Dn,Dn; -(An),-(An)
+- `addxl`: Dn,Dn; -(An),-(An)
+- `subxb`: Dn,Dn; -(An),-(An)
+- `subxw`: Dn,Dn; -(An),-(An)
+- `subxl`: Dn,Dn; -(An),-(An)
+- `abcd`: Dn,Dn; -(An),-(An)
+- `sbcd`: Dn,Dn; -(An),-(An)
+- `exg`: Dn,Dn; An,An; Dn,An
+- `movepw`: d16(An),Dn; Dn,d16(An)
+- `movepl`: d16(An),Dn; Dn,d16(An)
+- `link`: An,#d16
+- `unlk`: An
+- `bsrs`
+- `bsrw`
+- `rtr`
+- `andib`: #imm,CCR
+- `orib`: #imm,CCR
+- `eorib`: #imm,CCR
 <!-- jw:cpu-forms:end -->
 
 A7 is an ordinary operand wherever An appears in the LEA, MOVEA, MOVEM, JSR,
