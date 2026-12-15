@@ -853,34 +853,59 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
     return 1;
 }
 
-/* Exception entry (profiles with the exceptions flag). The status register as
- * it stands, then the program counter, form a six-byte frame below the stack
- * pointer; the handler comes from vector*4. Supervisor mode is the only mode
- * here, so the frame always goes to the supervisor stack. A frame that cannot be
- * written to RAM or a handler that cannot be fetched refuses the whole entry. */
+/* One byte of the frame the entry is about to write, or of memory where the
+ * frame does not reach: the manual pushes the frame before it reads the
+ * vector, so a frame that overlaps the vector slot is what the read sees. */
+static uint32_t frame_byte(const jw_machine *m, uint32_t address, uint32_t frame,
+                           uint32_t stacked_sr, uint32_t stacked_pc)
+{
+    if (address>=frame && address<frame+2u) return (stacked_sr>>(8u*(1u-(address-frame))))&255u;
+    if (address>=frame+2u && address<frame+6u) return (stacked_pc>>(8u*(3u-(address-frame-2u))))&255u;
+    return mem_read(m,address,1);
+}
+/* Exception entry (profiles with the exceptions flag). The processor enters
+ * supervisor mode first (S set, T cleared, the stack pointers swapped when it
+ * came from user mode), then the status register as it stood, then the program
+ * counter, form a six-byte frame below the supervisor stack pointer; the handler
+ * comes from vector*4 after the frame is pushed. A frame that cannot be written
+ * to RAM or a handler that cannot be fetched refuses the whole entry. */
 int jw_exception_enter(const jw_machine *m, jw_state *s, jw_writes *writes,
                        const jw_exception *raised, uint32_t *fault_address)
 {
-    const uint32_t slot=raised->vector*4u,stacked=s->sr,sp=s->sp;
-    uint32_t frame,handler;
+    const uint32_t slot=raised->vector*4u,stacked=s->sr;
+    uint32_t sp,frame,handler=0,i;
+    jw_set_sr(s,(stacked|UINT32_C(0x2000))&~UINT32_C(0x8000));
+    sp=s->sp;
     if ((sp&1u) || sp<6u || !mem_extent(sp-6u,6u)) {*fault_address=sp;return 0;}
     frame=sp-6u;
-    handler=mem_read(m,slot,4);
+    for (i=0;i<4u;++i) handler=(handler<<8)|frame_byte(m,slot+i,frame,stacked,raised->pc);
     if ((handler&1u) || !mem_extent(handler,2u)) {*fault_address=handler;return 0;}
     writes->count=0;
     jw_writes_add(writes,frame,2,stacked);
     jw_writes_add(writes,frame+2u,4,raised->pc);
     s->sp=frame;s->pc=handler;
-    s->sr=(stacked|UINT32_C(0x2000))&~UINT32_C(0x8000);
     return 1;
 }
-/* TRAP #n, TRAPV with V set and CHK.W. The stacked program counter is the
- * address after the instruction including its extension words. CHK sets N from
- * the sign of the low word of Dn and clears Z, V and C on both paths (the
- * manual leaves Z, V and C undefined; the pinned corpus fixes them). */
-int jw_exception_step(const jw_machine *m, jw_state *s, uint32_t op,
-                      uint32_t *address, jw_fault *fault_kind, jw_exception *raised)
+/* The successor of a newly supported instruction must be fetchable. */
+static int successor_ok(const jw_state *s, uint32_t *address)
 {
+    if (mem_extent(s->pc,2)) return 1;
+    *address=s->pc;
+    return 0;
+}
+/* TRAP #n, TRAPV with V set and CHK.W raise exceptions; the stacked program
+ * counter is the address after the instruction including its extension words.
+ * CHK sets N from the sign of the low word of Dn and clears Z, V and C on both
+ * paths (the manual leaves Z, V and C undefined; the pinned corpus fixes them).
+ * The supervisor forms run here too, in supervisor mode only: ORI, ANDI and EORI
+ * to SR, MOVE to and from SR, MOVE USP, STOP and RTE. A result with T set, or
+ * a restored one with bits outside T, S, the interrupt mask and the condition
+ * codes, is refused with the status fault; bits the 68000 does not implement
+ * read as zero. Every change of S goes through jw_set_sr. */
+int jw_exception_step(const jw_machine *m, jw_state *s, uint32_t op,
+                      uint32_t *address, jw_writes *writes, jw_fault *fault_kind, jw_exception *raised)
+{
+    const uint32_t mode=(op>>3)&7u,r=op&7u;
     *fault_kind=JW_FAULT_ADDRESS;
     if ((op&0xfff0)==0x4e40) {
         raised->vector=32u+(op&15u);raised->pc=s->pc;
@@ -895,7 +920,7 @@ int jw_exception_step(const jw_machine *m, jw_state *s, uint32_t op,
         jw_operand o;
         uint32_t bound;
         int32_t low,limit;
-        int resolved=jw_op_resolve(m,s,(op>>3)&7,op&7,2,JW_EA_DATA,&o,address);
+        int resolved=jw_op_resolve(m,s,mode,r,2,JW_EA_DATA,&o,address);
         if (resolved<=0) return resolved<0 ? -1 : 0;
         if (!operand_source(m,s,&o,2,&bound,address)) return -1;
         low=signed16(s->d[(op>>9)&7]);limit=signed16(bound);
@@ -904,7 +929,65 @@ int jw_exception_step(const jw_machine *m, jw_state *s, uint32_t op,
             raised->vector=6;raised->pc=s->pc;
             return 2;
         }
+        return successor_ok(s,address) ? 1 : -1;
+    }
+    if (op==0x007c || op==0x027c || op==0x0a7c) {
+        uint32_t immediate,value;
         if (!mem_extent(s->pc,2)) {*address=s->pc;return -1;}
+        immediate=mem_read(m,s->pc,2);s->pc+=2;
+        value=op==0x007c ? s->sr|immediate : op==0x027c ? s->sr&immediate : s->sr^immediate;
+        value&=JW_SR_IMPLEMENTED;
+        if (value&0x8000) {*fault_kind=JW_FAULT_STATUS;return -1;}
+        jw_set_sr(s,value);
+        return successor_ok(s,address) ? 1 : -1;
+    }
+    if ((op&0xffc0)==0x46c0) {
+        jw_operand o;
+        uint32_t value;
+        int resolved=jw_op_resolve(m,s,mode,r,2,JW_EA_DATA,&o,address);
+        if (resolved<=0) return resolved<0 ? -1 : 0;
+        if (!operand_source(m,s,&o,2,&value,address)) return -1;
+        value&=JW_SR_IMPLEMENTED;
+        if (value&0x8000) {*fault_kind=JW_FAULT_STATUS;return -1;}
+        jw_set_sr(s,value);
+        return successor_ok(s,address) ? 1 : -1;
+    }
+    if ((op&0xffc0)==0x40c0) {
+        /* MOVE from SR is not privileged on the MC68000. A data register keeps
+         * its upper word; memory takes a word that requires RAM. */
+        jw_operand o;
+        const uint32_t value=s->sr&JW_SR_IMPLEMENTED;
+        int resolved=jw_op_resolve(m,s,mode,r,2,JW_EA_DATA_ALTERABLE,&o,address);
+        if (resolved<=0) return resolved<0 ? -1 : 0;
+        if (o.kind==JW_OPERAND_DN) s->d[o.reg]=(s->d[o.reg]&UINT32_C(0xffff0000))|value;
+        else if (!jw_op_write(writes,o.address,2,value,address)) return -1;
+        return successor_ok(s,address) ? 1 : -1;
+    }
+    if ((op&0xfff0)==0x4e60) {
+        /* MOVE USP: the user stack pointer is the one not in use. */
+        if (op&8u) *jw_op_an(s,r&7u)=s->inactive_sp;
+        else s->inactive_sp=*jw_op_an(s,r&7u);
+        return successor_ok(s,address) ? 1 : -1;
+    }
+    if (op==0x4e72) {
+        uint32_t value;
+        if (!mem_extent(s->pc,2)) {*address=s->pc;return -1;}
+        value=mem_read(m,s->pc,2)&JW_SR_IMPLEMENTED;s->pc+=2;
+        if (value&0x8000) {*fault_kind=JW_FAULT_STATUS;return -1;}
+        jw_set_sr(s,value);
+        s->stopped=1;
+        return successor_ok(s,address) ? 1 : -1;
+    }
+    if (op==0x4e73) {
+        uint32_t restored_sr,restored_pc;
+        *address=s->sp;
+        if (!mem_extent(*address,6)) return -1;
+        restored_sr=mem_read(m,*address,2);restored_pc=mem_read(m,*address+2u,4);
+        if (restored_sr&~UINT32_C(0x271f)) {*fault_kind=JW_FAULT_STATUS;return -1;}
+        *address=restored_pc;
+        if (!mem_extent(restored_pc,2)) return -1;
+        s->sp+=6u;s->pc=restored_pc;
+        jw_set_sr(s,restored_sr);
         return 1;
     }
     return 0;

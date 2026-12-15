@@ -1,4 +1,5 @@
 #include "cpu.h"
+#include "legality.h"
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
@@ -201,15 +202,23 @@ static int cpu_step(jw_machine *machine, const jw_input *input, int *timer_resta
     const jw_profile_desc *profile = jw_profile_lookup(machine->profile_id);
     writes.count = 0;
     next.pads[0] = input->pads[0]; next.pads[1] = input->pads[1];
-    if ((next.sr & 0x2000) == 0 || (next.sr & ~UINT32_C(0x271f))) { fault = JW_FAULT_STATUS; goto fail; }
+    /* A profile with exceptions has a user mode: S may be clear. */
+    if ((!profile->exceptions && (next.sr & 0x2000) == 0) || (next.sr & ~UINT32_C(0x271f))) { fault = JW_FAULT_STATUS; goto fail; }
     if (!mem_extent(pc, 2)) goto fail;
     op = mem_read(machine, pc, 2); valid_opcode = 1;
     next.pc = pc+2;
     if (profile->exceptions) {
-        int done = jw_exception_step(machine, &next, op, &address, &fault, &raised);
-        if (done < 0) goto fail;
-        if (done == 2) pending = 1;
-        development = done > 0;
+        if ((next.sr & 0x2000) == 0 && jw_word_privileged((uint16_t)op)) {
+            /* The privilege violation comes before any decode or operand read and
+             * stacks the address of the instruction itself. */
+            raised.vector = 8; raised.pc = pc;
+            pending = 1; development = 1;
+        } else {
+            int done = jw_exception_step(machine, &next, op, &address, &writes, &fault, &raised);
+            if (done < 0) goto fail;
+            if (done == 2) pending = 1;
+            development = done > 0;
+        }
     }
     if (!development && profile->development) {
         development = jw_development_step(machine, &next, op, &address, &writes, &fault);

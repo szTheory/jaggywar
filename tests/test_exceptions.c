@@ -6,11 +6,15 @@
  * hand-derived exception rows and the delivery failures.
  * --expect-wrong, --wrong-vector and --partial-commit are negative controls of
  * the exception rows (also --wrong-chk-flags and --wrong-refusal); each must exit 1 with its marker.
+ * --wrong-stack and --misclassify-privileged are controls of the user-mode rows
+ * and of the privileged-word predicate.
  * --identity CATCH COLORCARD runs the differential over two guest envelopes.
  * --expect-wrong-identity CATCH COLORCARD corrupts the profile 4 copy and must
  * exit 1 with the marker identity_mismatch (a negative control). */
 #include "jaggywar/jaggywar.h"
 #include "cpu_exceptions.h"
+#include "opcode_classes.h"
+#include "legality.h"
 
 static void put32(uint8_t *p, uint32_t n)
 { p[0] = (uint8_t)(n >> 24); p[1] = (uint8_t)(n >> 16); p[2] = (uint8_t)(n >> 8); p[3] = (uint8_t)n; }
@@ -228,6 +232,112 @@ static int exception_rows(jw_machine *m, jw_machine *other)
     return run_refusals(m, other);
 }
 
+
+/* User and supervisor mode end to end: a program drops to user mode, traps twice
+ * and returns through RTE, and the same program run in chunks of 1 and of 17
+ * steps ends in the same machine. The program, at $1000:
+ *   movea.w #$7000,a1 ; move a1,usp ; andi #$dfff,sr          (to user mode)
+ *   moveq #7,d0 ; trap #1 ; addq.w #1,d0 ; trap #2           (user code)
+ * with the TRAP #1 handler at $1040 (addq.w #3,d0 ; rte) and the TRAP #2
+ * handler at $1050 (stop #$2700), both installed in the vector table by the
+ * test. D0 ends as 7 + 3 + 1 = 11. Each TRAP pushes its frame on the supervisor
+ * stack that started at $200000, so the second frame is at $1FFFFA: SR $0700
+ * (user mode, mask 7, no flags) and PC $1012. */
+#define PROGRAM_BYTES 0x58u
+static void program_envelope(uint8_t *bytes)
+{
+    static const uint16_t user[] = {0x327c, 0x7000, 0x4e61, 0x027c, 0xdfff, 0x7007, 0x4e41, 0x5240, 0x4e42};
+    size_t i;
+    memset(bytes, 0, 32 + PROGRAM_BYTES);
+    memcpy(bytes, "JGD1", 4);
+    put16(bytes + 4, 1); put16(bytes + 6, 32);
+    put32(bytes + 8, 4); put32(bytes + 12, 0x1000);
+    put32(bytes + 16, 0x1000); put32(bytes + 20, 0x200000);
+    put32(bytes + 24, PROGRAM_BYTES);
+    for (i = 0; i < sizeof(user) / sizeof(user[0]); ++i) put16(bytes + 32 + 2 * i, user[i]);
+    put16(bytes + 32 + 0x40, 0x5640); put16(bytes + 32 + 0x42, 0x4e73);
+    put16(bytes + 32 + 0x50, 0x4e72); put16(bytes + 32 + 0x52, 0x2700);
+}
+
+static int run_program(jw_machine *m, uint32_t chunk)
+{
+    uint8_t image[32 + PROGRAM_BYTES];
+    jw_input input = {{0, 0}};
+    jw_advance_result result;
+    uint32_t rounds = 0;
+    program_envelope(image);
+    CHECK(jw_machine_load(m, image, sizeof(image)) == JW_OK);
+    put32(m->ram + 0x84, 0x1040);
+    put32(m->ram + 0x88, 0x1050);
+    do {
+        CHECK(jw_machine_advance(m, chunk, &input, &result) == JW_OK);
+    } while (result.stop_reason != JW_STOP_WAITING && ++rounds < 200);
+    CHECK(rounds < 200);
+    return 0;
+}
+
+static int tracer(void)
+{
+    static const uint8_t frame[6] = {0x07, 0x00, 0x00, 0x00, 0x10, 0x12};
+    jw_machine *a = NULL, *b = NULL;
+    jw_config config = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_EXCEPTIONS};
+    CHECK(jw_machine_create(&config, &a) == JW_OK && jw_machine_create(&config, &b) == JW_OK);
+    CHECK(!run_program(a, 1) && !run_program(b, 17));
+    CHECK(same_machine(a, b));
+    CHECK(a->state.fault == JW_FAULT_NONE && a->state.stopped == 1);
+    CHECK(a->state.d[0] == 11 && a->state.sr == 0x2700 && a->state.pc == 0x1054);
+    CHECK(a->state.sp == 0x1ffffa && a->state.inactive_sp == 0x7000);
+    CHECK(a->state.a[1] == 0x7000 && !memcmp(a->ram + 0x1ffffa, frame, 6));
+    CHECK(a->state.retired_instructions == 10 && a->state.total_steps == 10);
+    jw_machine_destroy(a);
+    jw_machine_destroy(b);
+    printf("user mode program: 10 instructions, D0 11, stacks %x and %x, same in chunks of 1 and 17\n",
+           (unsigned)0x1ffffa, (unsigned)0x7000);
+    return 0;
+}
+
+/* The privileged-word predicate against the independent table over every word. */
+static int predicate_agreement(void)
+{
+    uint32_t w, from_predicate = 0, from_table = 0;
+    for (w = 0; w < 65536u; ++w) {
+        const int p = jw_word_privileged((uint16_t)w) != 0;
+        const int t = jw_classify_opcode((uint16_t)w) == JW_CLASS_PRIVILEGED;
+        from_predicate += (uint32_t)p; from_table += (uint32_t)t;
+        if (p != t) {
+            fprintf(stderr, "privilege_mismatch word=%04x predicate=%d table=%d\n", (unsigned)w, p, t);
+            return 1;
+        }
+    }
+    CHECK(from_predicate == 75 && from_table == 75);
+    printf("privileged words: %u by the predicate, %u by the table, agreement on all 65536 words\n",
+           (unsigned)from_predicate, (unsigned)from_table);
+    return 0;
+}
+
+/* Every privileged word of the table, in user mode, raises vector 8 with the
+ * address of the instruction stacked and changes nothing else (the operand
+ * words are zero, so an instruction that wrongly ran would show). */
+static int privilege_matrix(jw_machine *m, jw_machine *other)
+{
+    uint32_t w, count = 0;
+    for (w = 0; w < 65536u; ++w) {
+        xrow row = {0};
+        if (jw_classify_opcode((uint16_t)w) != JW_CLASS_PRIVILEGED) continue;
+        row.name = "privileged word in user mode";
+        row.words[0] = (uint16_t)w; row.sr = 0x0004; row.a7 = 0x7000; row.slot = 0x20; row.handler = 0x2000;
+        row.frame = 0x8ffa;
+        row.bytes[1] = 0x04; row.bytes[4] = 0x10;
+        row.sr_after = 0x2004; row.pc_after = 0x2000; row.a7_after = 0x8ffa;
+        row.inactive = 0x9000; row.inactive_after = 0x7000;
+        if (run_xrow(m, other, &row, 4)) { fprintf(stderr, "word %04x\n", (unsigned)w); return 1; }
+        ++count;
+    }
+    CHECK(count == 75);
+    printf("%u privileged words raise vector 8 in user mode\n", (unsigned)count);
+    return 0;
+}
+
 /* Negative controls. Each runs a deliberately wrong expectation through the same
  * runner and must see it rejected; the process then exits 1 with the marker. */
 static int control(const char *mode, jw_machine *m, jw_machine *other)
@@ -244,6 +354,15 @@ static int control(const char *mode, jw_machine *m, jw_machine *other)
         for (i = 0; strcmp(xrows[i].name, "chk below zero"); ++i) CHECK(i < sizeof(xrows)/sizeof(xrows[0]));
         wrong = xrows[i];
         wrong.bytes[1] |= 4u;                 /* a Z flag the instruction must not set */
+    } else if (!strcmp(mode, "--wrong-stack")) {
+        /* The frame of a trap from user mode is on the supervisor stack. */
+        const xrow *user = find_xrow("trap #1 from user mode");
+        CHECK(user);
+        wrong = *user;
+        wrong.frame = 0x6ffa; wrong.a7_after = 0x6ffa;
+    } else if (!strcmp(mode, "--misclassify-privileged")) {
+        jw_classify_flip(0x4e73);
+        return predicate_agreement();
     } else if (!strcmp(mode, "--wrong-refusal")) {
         wrong.name = "trap #3 delivered on profile 2";
         if (run_xrow(m, other, &wrong, 2)) {     /* profile 2 has no exceptions */
@@ -279,7 +398,8 @@ int main(int argc, char **argv)
     jw_config config = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_EXCEPTIONS};
     int status;
     CHECK(other && jw_machine_create(&config, &m) == JW_OK);
-    if (argc == 1) status = surface() || lifecycle() || exception_rows(m, other);
+    if (argc == 1) status = surface() || lifecycle() || exception_rows(m, other) || tracer() || predicate_agreement() ||
+                 privilege_matrix(m, other);
     else if (argc == 4 && !strcmp(argv[1], "--identity"))
         status = run_identity(argv[2], 0) || run_identity(argv[3], 0);
     else if (argc == 4 && !strcmp(argv[1], "--expect-wrong-identity"))
@@ -287,7 +407,7 @@ int main(int argc, char **argv)
     else if (argc == 2 && (status = control(argv[1], m, other)) != 2) {
         /* a control: 1 when the wrong expectation was rejected */
     } else {
-        fprintf(stderr, "usage: jw-test-exceptions [--expect-wrong | --wrong-vector | --partial-commit | --wrong-chk-flags | --wrong-refusal | --identity CATCH COLORCARD | --expect-wrong-identity CATCH COLORCARD]\n");
+        fprintf(stderr, "usage: jw-test-exceptions [--expect-wrong | --wrong-vector | --partial-commit | --wrong-chk-flags | --wrong-refusal | --wrong-stack | --misclassify-privileged | --identity CATCH COLORCARD | --expect-wrong-identity CATCH COLORCARD]\n");
         status = 2;
     }
     jw_machine_destroy(m);
