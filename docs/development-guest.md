@@ -2,8 +2,13 @@
 
 This guide records the source-to-image path for experimental API version 2 and
 profile 2, `jaggywar-development-direct-load`, beginning with two original
-68000 instructions linked for the software direct-load envelope. It does not
-boot retail firmware, use a Jaguar SDK, or contain a game or asset. The
+68000 instructions linked for the software direct-load envelope. The authored
+guests are original project material. The [Compiled C guest](#compiled-c-guest)
+section ships upstream MIT-0 sources and links libgcc under the GNU General
+Public License version 3 or later with the GCC Runtime Library Exception 3.1.
+Nothing here boots retail firmware, uses a vendor or Atari Jaguar SDK or
+contains a commercial game; the third-party jaguar-tools start files, C library
+and example named in that section are not an SDK in that sense. The
 [native contract](native-contract.md) describes the common API; the
 [JGD1 format](direct-load.md) specifies admission and refusal order.
 
@@ -122,8 +127,9 @@ they do not establish software correctness or distribution permission.
 | Wrapped envelope | 40 bytes, SHA256 `6c27b7df92955cb313888bc60ce549cc50f4c69d367e8a2cc6d4b5ac15f76a7f` |
 
 The MOVEQ/STOP source is original project-authored material for local
-development and testing. No firmware, game, SDK runtime, external asset or
-third-party guest program is included. The generated image consists of these
+development and testing. In this minimal guest no firmware, game, SDK runtime
+or external asset is included, and the Compiled C guest section covers its own
+third-party material. The generated image consists of these
 instructions, two linker alignment bytes and the JGD1 header. The source and
 generated image are licensed under Apache-2.0. GNU Binutils is an external build input
 with its own GPL/LGPL and bundled-notice obligations. The tools are not linked
@@ -336,9 +342,10 @@ checked before the guest is wrapped.
 
 The start files are written for `jagc`. GNU `as` needs four syntax edits and no
 instruction changes: `;` comments become `|`, `$` hex numbers become `0x`,
-`.68000` lines are deleted and `.dc.b 'JCRT'` becomes `.ascii "JCRT"`. With
-`$GCC` and `$BINUTILS` naming the two tool directories, `$SRC` the recorded
-`jaguar-tools` directory and the edited start files in the current directory:
+`.68000` lines are deleted and `.dc.b 'JCRT'` becomes `.ascii "JCRT"`. This block
+reproduces `tools/rebuild-compiled-guest.sh`. Run it from an empty working
+directory, with `$GCC` and `$BINUTILS` naming the two tool directories and `$SRC`
+the recorded `jaguar-tools` directory:
 
 ```sh
 as68k() {
@@ -348,6 +355,11 @@ cc68k() {
   "$GCC/bin/m68k-elf-gcc" "-B$BINUTILS/m68k-elf/bin/" -m68000 -Os -ffreestanding -nostdinc \
     -I "$SRC/rt/include" -isystem "$("$GCC/bin/m68k-elf-gcc" -print-file-name=include)" "$@"
 }
+for name in crt0 crt_end; do
+  sed -e 's/;/|/g' -e 's/\$\([0-9A-Fa-f][0-9A-Fa-f]*\)/0x\1/g' \
+      -e '/^[[:space:]]*\.68000/d' -e "s/\.dc\.b[[:space:]]*'JCRT'/.ascii \"JCRT\"/" \
+      "$SRC/rt/$name.s" >"$name.s"
+done
 as68k -o crt0.o crt0.s
 as68k -o crt_end.o crt_end.s
 cc68k -c "$SRC/examples/hello.c" -o hello.o
@@ -382,6 +394,9 @@ build/verify-debug/jaggywar-headless run --profile 2 --content build/verify-debu
 Within the 100000-step bound the program stops with `JCOK`, the return value
 355149, zero and a run count of one at address 25324. The test suite also
 compares the eight balls that follow with a host compile of the same `hello.c`.
+A separate test, `tests/test_compiled_image.c`, decodes the recorded image and
+checks all 251 instructions against the 85 supported instruction and
+addressing-mode pairs.
 
 ### Optional rebuild
 
