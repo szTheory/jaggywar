@@ -9,9 +9,15 @@
  * usage: jw-test-cpu-breadth [--expect-wrong | --wrong-form | --wrong-divs | --wrong-tas | --wrong-shift |
  *                             --drop-form |
  *                             --partial-commit]
- * Every flag is a negative control and must exit 1. */
+ *        jw-test-cpu-breadth --audit [--source-dir DIR] [--build-dir DIR]
+ *                            [--drop-flag | --duplicate-row | --hide-vector | --drop-digest |
+ *                             --wrong-figure | --structure-only | --leave-pending]
+ * Every flag but --audit alone is a negative control and must exit 1. The audit
+ * checks the evidence of every form row, over the final tables only. */
 #include "cpu_rows.h"
 #include "cpu_breadth.h"
+#include "cpu_pairs.h"
+#include "m68000_pins.h"
 
 /* Every base register starts as set in cpu_rows.h; the condition codes start
  * from 0x271f (X N Z V C all set) unless a row says otherwise, so each effect
@@ -1838,6 +1844,432 @@ static int partial_commit(jw_machine *m, jw_machine *before)
     return noticed == 9 ? 1 : 0;
 }
 
+
+/* ---- Final evidence audit (--audit) ------------------------------------ */
+
+#ifndef JW_AUDIT_SOURCE_DIR
+#define JW_AUDIT_SOURCE_DIR "."
+#endif
+#ifndef JW_AUDIT_BUILD_DIR
+#define JW_AUDIT_BUILD_DIR "."
+#endif
+#define AUDIT_FORMS (BREADTH_FORMS + 2u)
+#define AUDIT_FIRST_SLICE 1u
+#define AUDIT_MAX_TEXT (4u << 20)
+
+enum { AUDIT_NONE, AUDIT_DROP_FLAG, AUDIT_DUPLICATE_ROW, AUDIT_HIDE_VECTOR, AUDIT_DROP_DIGEST,
+       AUDIT_WRONG_FIGURE, AUDIT_STRUCTURE_ONLY, AUDIT_LEAVE_PENDING };
+
+/* The whole of a text file below a directory, or NULL. */
+static char *audit_read(const char *directory, const char *name)
+{
+    char path[1024];
+    FILE *file;
+    long size;
+    char *text;
+    if (snprintf(path, sizeof(path), "%s/%s", directory, name) >= (int)sizeof(path)) return NULL;
+    file = fopen(path, "rb");
+    if (!file) return NULL;
+    if (fseek(file, 0, SEEK_END) || (size = ftell(file)) < 0 || (unsigned long)size > AUDIT_MAX_TEXT ||
+        fseek(file, 0, SEEK_SET)) {
+        fclose(file);
+        return NULL;
+    }
+    text = malloc((size_t)size + 1);
+    if (!text || fread(text, 1, (size_t)size, file) != (size_t)size) {
+        free(text);
+        fclose(file);
+        return NULL;
+    }
+    text[size] = 0;
+    fclose(file);
+    return text;
+}
+
+/* Write a scratch copy of a document into the build directory; the copy is read back
+ * from there so the check sees only the scratch file. */
+static char *audit_scratch(const char *directory, const char *name, const char *text)
+{
+    char path[1024];
+    FILE *file;
+    if (snprintf(path, sizeof(path), "%s/%s", directory, name) >= (int)sizeof(path)) return NULL;
+    file = fopen(path, "wb");
+    if (!file) return NULL;
+    if (fwrite(text, 1, strlen(text), file) != strlen(text)) {
+        fclose(file);
+        return NULL;
+    }
+    fclose(file);
+    return audit_read(directory, name);
+}
+
+/* A copy of `text` with the first `find` replaced by `replace`, or NULL when absent. */
+static char *audit_replace(const char *text, const char *find, const char *replace)
+{
+    const char *at = strstr(text, find);
+    size_t head, tail;
+    char *out;
+    if (!at) return NULL;
+    head = (size_t)(at - text);
+    tail = strlen(at + strlen(find));
+    out = malloc(head + strlen(replace) + tail + 1);
+    if (!out) return NULL;
+    memcpy(out, text, head);
+    memcpy(out + head, replace, strlen(replace));
+    memcpy(out + head + strlen(replace), at + strlen(find), tail + 1);
+    return out;
+}
+
+static int audit_fail(const char *marker, const char *what)
+{
+    fprintf(stderr, "%s: %s\n", marker, what);
+    return 1;
+}
+
+/* The next run of digits at or after *cursor, ignoring thousands separators; 0 when none. */
+static int audit_number(const char **cursor, unsigned long *value)
+{
+    const char *p = *cursor;
+    while (*p && (*p < '0' || *p > '9')) ++p;
+    if (!*p) return 0;
+    *value = 0;
+    while ((*p >= '0' && *p <= '9') || (*p == ',' && p[1] >= '0' && p[1] <= '9')) {
+        if (*p != ',') *value = *value * 10 + (unsigned long)(*p - '0');
+        ++p;
+    }
+    *cursor = p;
+    return 1;
+}
+
+static int audit_is_hex64(const char *p)
+{
+    unsigned i;
+    for (i = 0; i < 64; ++i)
+        if (!((p[i] >= '0' && p[i] <= '9') || (p[i] >= 'a' && p[i] <= 'f'))) return 0;
+    return p[64] == '`';
+}
+
+/* (a) Every row of the breadth and baseline tables carries an evidence flag. */
+static int audit_a(const breadth_form *forms, unsigned count)
+{
+    unsigned i;
+    for (i = 0; i < count; ++i)
+        if (!(forms[i].flags & (FORM_CORPUS | FORM_VECTOR))) {
+            fprintf(stderr, "audit_a: form %s carries no evidence flag\n", forms[i].name);
+            return 1;
+        }
+    for (i = 0; i < BASELINE_EXTRAS; ++i)
+        if (!(baseline_extras[i].flags & (FORM_CORPUS | FORM_VECTOR))) {
+            fprintf(stderr, "audit_a: baseline form %s carries no evidence flag\n", baseline_extras[i].name);
+            return 1;
+        }
+    printf("audit_a ok: %u breadth rows and %u baseline rows each carry an evidence flag\n", count,
+           (unsigned)BASELINE_EXTRAS);
+    return 0;
+}
+
+/* (b) Each corpus-flagged row equals exactly one pinned pair of slices 1 to 5, and each such
+ * pair equals exactly one corpus-flagged row. */
+static int audit_b(const breadth_form *forms, unsigned count)
+{
+    unsigned s, f, i, k, rows_checked = 0, pairs_checked = 0, aliases = 0;
+    for (k = 0; k < count; ++k) {
+        unsigned matches = 0;
+        if (!(forms[k].flags & FORM_CORPUS)) continue;
+        ++rows_checked;
+        for (s = AUDIT_FIRST_SLICE; s < SLICES; ++s)
+            for (f = 0; f < slice_table[s].count; ++f)
+                for (i = 0; i < MAX_PAIRS && slice_table[s].families[f].pairs[i].mask; ++i) {
+                    const pair_rule *pair = &slice_table[s].families[f].pairs[i];
+                    if (pair->cases && pair->mask == forms[k].mask && pair->value == forms[k].value) ++matches;
+                }
+        if (matches != 1) {
+            fprintf(stderr, "audit_b: corpus row %s equals %u pinned pairs, not one\n", forms[k].name, matches);
+            return 1;
+        }
+    }
+    for (s = AUDIT_FIRST_SLICE; s < SLICES; ++s)
+        for (f = 0; f < slice_table[s].count; ++f) {
+            const family_rule *family = &slice_table[s].families[f];
+            size_t length = strlen(family->name);
+            for (i = 0; i < MAX_PAIRS && family->pairs[i].mask; ++i) {
+                unsigned matches = 0;
+                if (!family->pairs[i].cases) continue;
+                ++pairs_checked;
+                for (k = 0; k < count; ++k)
+                    if ((forms[k].flags & FORM_CORPUS) && forms[k].mask == family->pairs[i].mask &&
+                        forms[k].value == family->pairs[i].value) ++matches;
+                if (matches != 1) {
+                    fprintf(stderr, "audit_b: slice %u family %s pair %04x/%04x equals %u corpus rows, not one\n",
+                            s, family->name, (unsigned)family->pairs[i].mask, (unsigned)family->pairs[i].value,
+                            matches);
+                    return 1;
+                }
+                if (length && family->name[length - 1] == '+') ++aliases;
+            }
+        }
+    printf("audit_b ok: %u corpus rows and %u pinned pairs of slices %u to %u pair one to one (%u pairs of alias families)\n",
+           rows_checked, pairs_checked, AUDIT_FIRST_SLICE, (unsigned)SLICES - 1u, aliases);
+    return 0;
+}
+
+/* (c) Every vector-flagged breadth row is executed by a vector row on profiles 2 and 3 and
+ * refused on profile 1. `hidden` removes the rows of one form from the run. */
+static int audit_c(jw_machine *m, jw_machine *other, const breadth_form *forms, unsigned count, int hidden)
+{
+    unsigned char executed2[AUDIT_FORMS] = {0}, executed3[AUDIT_FORMS] = {0}, refused1[AUDIT_FORMS] = {0};
+    unsigned i, k, vector_forms = 0, ran = 0;
+    for (i = 0; i < sizeof(rows)/sizeof(rows[0]); ++i) {
+        int skip = 0;
+        for (k = 0; k < count; ++k)
+            if ((int)k == hidden && breadth_matches(&forms[k], rows[i].words[0])) skip = 1;
+        if (skip) continue;
+        if (run_row(m, other, &rows[i], 2) || run_row(m, other, &rows[i], 3) || run_row(m, other, &rows[i], 1)) {
+            fprintf(stderr, "audit_c: row \"%s\" does not run\n", rows[i].name);
+            return 1;
+        }
+        ++ran;
+        for (k = 0; k < count; ++k)
+            if (breadth_matches(&forms[k], rows[i].words[0])) {
+                executed2[k] = executed3[k] = 1;
+                if (rows[i].diagnostic != SAME) refused1[k] = 1;
+            }
+    }
+    for (k = 0; k < count; ++k) {
+        if (!(forms[k].flags & FORM_VECTOR) || (forms[k].flags & FORM_PENDING)) continue;
+        ++vector_forms;
+        if (!executed2[k] || !executed3[k]) {
+            fprintf(stderr, "audit_c: vector row %s is not executed on profiles 2 and 3\n", forms[k].name);
+            return 1;
+        }
+        if (!refused1[k] && !(forms[k].flags & FORM_PROFILE1)) {
+            fprintf(stderr, "audit_c: vector row %s is not refused on profile 1\n", forms[k].name);
+            return 1;
+        }
+    }
+    printf("audit_c ok: %u vector rows executed on profiles 2 and 3 and refused on profile 1 by %u rows\n",
+           vector_forms, ran);
+    return 0;
+}
+
+/* (d) The contract records one digest per slice, and each recorded digest is a digest the
+ * generated corpus command checks. */
+static int audit_d(const char *contract, const char *command_script)
+{
+    const char *line = contract;
+    unsigned recorded = 0;
+    while ((line = strstr(line, "\n| `m68000-")) != NULL) {
+        const char *end = strchr(line + 1, '\n');
+        const char *p = line + 1;
+        int found = 0;
+        char digest[65];
+        if (!end) end = line + strlen(line);
+        while (p + 65 <= end) {
+            if (*p == '`' && audit_is_hex64(p + 1)) {
+                memcpy(digest, p + 1, 64);
+                digest[64] = 0;
+                found = 1;
+                break;
+            }
+            ++p;
+        }
+        if (found) {
+            ++recorded;
+            if (!strstr(command_script, digest)) {
+                fprintf(stderr, "audit_d: a recorded slice digest is not checked by the corpus command: %s\n", digest);
+                return 1;
+            }
+        }
+        line = end;
+    }
+    if (recorded != SLICES) {
+        fprintf(stderr, "audit_d: the contract records %u slice digests for %u slices\n", recorded, (unsigned)SLICES);
+        return 1;
+    }
+    printf("audit_d ok: %u slices and %u recorded slice digests\n", (unsigned)SLICES, recorded);
+    return 0;
+}
+
+/* (e) The row counts recomputed from the tables equal the figures of the generated statement. */
+static int audit_e(const char *page, const breadth_form *forms, unsigned count)
+{
+    const char *cursor = strstr(page, "The accepted set is covered by ");
+    unsigned long shown_rows, shown_pairs, shown_further, shown_corpus, shown_vector;
+    unsigned long rows_total, further = 0, corpus = 0, vector = 0, i;
+    if (!cursor || !audit_number(&cursor, &shown_rows) || !audit_number(&cursor, &shown_pairs) ||
+        !audit_number(&cursor, &shown_further) || !audit_number(&cursor, &shown_corpus) ||
+        !audit_number(&cursor, &shown_vector)) {
+        fprintf(stderr, "audit_e: the statement block has no row figures\n");
+        return 1;
+    }
+    for (i = 0; i < BASELINE_EXTRAS; ++i) {
+        ++further;
+        if (baseline_extras[i].flags & FORM_CORPUS) ++corpus;
+        if (baseline_extras[i].flags & FORM_VECTOR) ++vector;
+    }
+    for (i = 0; i < LEGACY_FORMS; ++i) {
+        ++further;
+        if (legacy_forms[i].flags & FORM_CORPUS) ++corpus;
+        if (legacy_forms[i].flags & FORM_VECTOR) ++vector;
+    }
+    for (i = 0; i < count; ++i) {
+        if (forms[i].flags & FORM_PENDING) continue;
+        ++further;
+        if (forms[i].flags & FORM_CORPUS) ++corpus;
+        if (forms[i].flags & FORM_VECTOR) ++vector;
+    }
+    rows_total = PAIRS + further;
+    if (shown_rows != rows_total || shown_pairs != PAIRS || shown_further != further || shown_corpus != corpus ||
+        shown_vector != vector) {
+        fprintf(stderr, "audit_e: tables give R=%lu P=%lu further=%lu C=%lu V=%lu, the statement shows %lu %lu %lu %lu %lu\n",
+                rows_total, (unsigned long)PAIRS, further, corpus, vector, shown_rows, shown_pairs, shown_further,
+                shown_corpus, shown_vector);
+        return 1;
+    }
+    printf("audit_e ok: R=%lu P=%lu further=%lu C=%lu V=%lu equal the statement\n", rows_total,
+           (unsigned long)PAIRS, further, corpus, vector);
+    return 0;
+}
+
+/* (f) The generated corpus command replays every slice: it lists all of them and none is
+ * structure-only. */
+static int audit_f(const char *command_script)
+{
+    const char *command = strstr(command_script, "COMMAND");
+    const char *p;
+    unsigned listed = 0;
+    if (!command) return audit_fail("audit_f", "the generated corpus script has no command");
+    if (strstr(command, "--structure-only")) return audit_fail("audit_f", "a slice is structure-only");
+    for (p = command; (p = strstr(p, "tests/data/m68000-")) != NULL; ++p) ++listed;
+    if (listed != SLICES) {
+        fprintf(stderr, "audit_f: the corpus command lists %u slices for %u\n", listed, (unsigned)SLICES);
+        return 1;
+    }
+    printf("audit_f ok: no slice is structure-only; the command replays %u slices\n", listed);
+    return 0;
+}
+
+/* (g) No row waits for a decoder. */
+static int audit_g(const breadth_form *forms, unsigned count)
+{
+    unsigned i;
+    for (i = 0; i < count; ++i)
+        if (forms[i].flags & FORM_PENDING) {
+            fprintf(stderr, "audit_g: form %s is pending\n", forms[i].name);
+            return 1;
+        }
+    for (i = 0; i < BASELINE_EXTRAS; ++i)
+        if (baseline_extras[i].flags & FORM_PENDING) {
+            fprintf(stderr, "audit_g: baseline form %s is pending\n", baseline_extras[i].name);
+            return 1;
+        }
+    printf("audit_g ok: no row is pending\n");
+    return 0;
+}
+
+/* The evidence limits of every family, from the pin table: the selected count, the number of
+ * pairs and the smallest pinned pair count. Printed for the phase summary, not asserted. */
+static void audit_limits(void)
+{
+    unsigned s, f, i;
+    for (s = 0; s < SLICES; ++s)
+        for (f = 0; f < slice_table[s].count; ++f) {
+            const family_rule *family = &slice_table[s].families[f];
+            unsigned pairs_listed = 0, smallest = 0xffffu, zero = 0;
+            for (i = 0; i < MAX_PAIRS && family->pairs[i].mask; ++i) {
+                ++pairs_listed;
+                if (!family->pairs[i].cases) ++zero;
+                else if (family->pairs[i].cases < smallest) smallest = family->pairs[i].cases;
+            }
+            printf("limits slice=%u family=%s selected=%lu pairs=%u smallest_pair=%u empty_pairs=%u\n", s,
+                   family->name, (unsigned long)family->pinned, pairs_listed, smallest == 0xffffu ? 0u : smallest, zero);
+        }
+}
+
+static int audit(int argc, char **argv)
+{
+    const jw_config config = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD};
+    const char *source_dir = JW_AUDIT_SOURCE_DIR, *build_dir = JW_AUDIT_BUILD_DIR;
+    breadth_form forms[AUDIT_FORMS];
+    unsigned count = BREADTH_FORMS;
+    int control = AUDIT_NONE, hidden = -1, status = 0, i;
+    char *contract, *page, *command_script;
+    jw_machine *m = NULL, *other = malloc(sizeof(*other));
+    for (i = 2; i < argc; ++i) {
+        if (!strcmp(argv[i], "--source-dir") && i + 1 < argc) source_dir = argv[++i];
+        else if (!strcmp(argv[i], "--build-dir") && i + 1 < argc) build_dir = argv[++i];
+        else if (control == AUDIT_NONE && !strcmp(argv[i], "--drop-flag")) control = AUDIT_DROP_FLAG;
+        else if (control == AUDIT_NONE && !strcmp(argv[i], "--duplicate-row")) control = AUDIT_DUPLICATE_ROW;
+        else if (control == AUDIT_NONE && !strcmp(argv[i], "--hide-vector")) control = AUDIT_HIDE_VECTOR;
+        else if (control == AUDIT_NONE && !strcmp(argv[i], "--drop-digest")) control = AUDIT_DROP_DIGEST;
+        else if (control == AUDIT_NONE && !strcmp(argv[i], "--wrong-figure")) control = AUDIT_WRONG_FIGURE;
+        else if (control == AUDIT_NONE && !strcmp(argv[i], "--structure-only")) control = AUDIT_STRUCTURE_ONLY;
+        else if (control == AUDIT_NONE && !strcmp(argv[i], "--leave-pending")) control = AUDIT_LEAVE_PENDING;
+        else return audit_fail("audit_usage", "unknown argument");
+    }
+    (void)&pair_matches; /* the pair table's helper is unused here; its header stays unchanged */
+    CHECK(other && jw_machine_create(&config, &m) == JW_OK);
+    memcpy(forms, breadth_forms, sizeof(breadth_forms));
+    if (control == AUDIT_DROP_FLAG) forms[0].flags &= ~(unsigned)(FORM_CORPUS | FORM_VECTOR);
+    if (control == AUDIT_LEAVE_PENDING) forms[0].flags |= FORM_PENDING;
+    if (control == AUDIT_DUPLICATE_ROW) {
+        unsigned k;
+        for (k = 0; k < count && !(forms[k].flags & FORM_CORPUS); ++k) {}
+        CHECK(k < count);
+        forms[count++] = forms[k];
+    }
+    if (control == AUDIT_HIDE_VECTOR) {
+        unsigned k;
+        for (k = 0; k < count && (!(forms[k].flags & FORM_VECTOR) || (forms[k].flags & FORM_PENDING)); ++k) {}
+        CHECK(k < count);
+        hidden = (int)k;
+    }
+    contract = audit_read(source_dir, "docs/native-contract.md");
+    page = audit_read(source_dir, "docs/supported.md");
+    command_script = audit_read(build_dir, "CpuCorpus.cmake");
+    if (!contract || !page || !command_script) return audit_fail("audit_input", "a document or the generated corpus script is unreadable");
+    if (control == AUDIT_DROP_DIGEST) {
+        /* The first slice row of the evidence table loses its digest. */
+        char *copy = audit_replace(contract, "| `m68000-slice.bin` | 771,972 | `ceed8abf62bb5d4cc68058e2145e1250d7f0f4f2efc6687a3154eb7032596d01`",
+                                   "| `m68000-slice.bin` | 771,972 | `removed`");
+        CHECK(copy);
+        free(contract);
+        contract = audit_scratch(build_dir, "audit-contract.md", copy);
+        free(copy);
+        CHECK(contract);
+    }
+    if (control == AUDIT_WRONG_FIGURE) {
+        char *copy = audit_replace(page, " of which ", " of which 9");
+        CHECK(copy);
+        free(page);
+        page = audit_scratch(build_dir, "audit-supported.md", copy);
+        free(copy);
+        CHECK(page);
+    }
+    if (control == AUDIT_STRUCTURE_ONLY) {
+        char *copy = audit_replace(command_script, "\n  RESULT_VARIABLE", " --structure-only 5\n  RESULT_VARIABLE");
+        CHECK(copy);
+        free(command_script);
+        command_script = audit_scratch(build_dir, "audit-corpus.cmake", copy);
+        free(copy);
+        CHECK(command_script);
+    }
+    status |= audit_a(forms, count);
+    status |= audit_b(forms, count);
+    status |= audit_c(m, other, forms, count, hidden);
+    status |= audit_d(contract, command_script);
+    status |= audit_e(page, forms, count);
+    status |= audit_f(command_script);
+    status |= audit_g(forms, count);
+    if (!status && control == AUDIT_NONE) audit_limits();
+    free(contract);
+    free(page);
+    free(command_script);
+    jw_machine_destroy(m);
+    free(other);
+    return status ? 1 : 0;
+}
+
 /* --expect-wrong, --wrong-form, --wrong-divs, --wrong-tas, --wrong-shift, --drop-form and --partial-commit are negative
  * controls; each must exit 1. */
 int main(int argc, char **argv)
@@ -1856,6 +2288,7 @@ int main(int argc, char **argv)
     int wrong_divs = argc == 2 && !strcmp(argv[1], "--wrong-divs");
     int drop_form = argc == 2 && !strcmp(argv[1], "--drop-form");
     int dropped = -1;
+    if (argc >= 2 && !strcmp(argv[1], "--audit")) return audit(argc, argv);
     CHECK(argc == 1 || expect_wrong || wrong_form || wrong_divs || wrong_tas || wrong_shift || drop_form || partial);
     CHECK(other && jw_machine_create(&config, &m) == JW_OK);
     if (partial) return partial_commit(m, other);
