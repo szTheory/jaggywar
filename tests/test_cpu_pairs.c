@@ -7,6 +7,7 @@
  * A coverage list then requires a row for each listed pair. */
 #include "jaggywar/jaggywar.h"
 #include "machine_compare.h"
+#include "cpu_pairs.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -445,104 +446,6 @@ static const row rows[] = {
      .words = {0x80c3}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1002,
      .regs = {{D0, 2}}, .regs_after = {{D0, 0x00020000}}},
 };
-
-/* The listed instruction and addressing-mode pairs: 84 forms, with PEA split
- * into its word and long absolute forms. Each needs at least one row above whose
- * opcode word matches. */
-typedef struct { const char *name; uint16_t mask, value; } pair;
-static const pair pairs[] = {
-    {"addal An,An", 0xf1f8, 0xd1c8},
-    {"addal Dn,An", 0xf1f8, 0xd1c0},
-    {"addil #imm,Dn", 0xfff8, 0x0680},
-    {"addiw #imm,Dn", 0xfff8, 0x0640},
-    {"addl (An),Dn", 0xf1f8, 0xd090},
-    {"addl An,Dn", 0xf1f8, 0xd088},
-    {"addl Dn,Dn", 0xf1f8, 0xd080},
-    {"addl d16(An),Dn", 0xf1f8, 0xd0a8},
-    {"addql #imm,An", 0xf1f8, 0x5088},
-    {"addql #imm,abs.l", 0xf1ff, 0x50b9},
-    {"addw Dn,Dn", 0xf1f8, 0xd040},
-    {"andil #imm,Dn", 0xfff8, 0x0280},
-    {"andl Dn,Dn", 0xf1f8, 0xc080},
-    {"andl d16(An),Dn", 0xf1f8, 0xc0a8},
-    {"asrl #imm,Dn", 0xf1f8, 0xe080},
-    {"bccs", 0xff00, 0x6400},
-    {"bcss", 0xff00, 0x6500},
-    {"bgts", 0xff00, 0x6e00},
-    {"blss", 0xff00, 0x6300},
-    {"bnes", 0xff00, 0x6600},
-    {"bpls", 0xff00, 0x6a00},
-    {"bras", 0xff00, 0x6000},
-    {"braw", 0xffff, 0x6000},
-    {"btst #imm,Dn", 0xfff8, 0x0800},
-    {"clrl -(An)", 0xfff8, 0x42a0},
-    {"clrw Dn", 0xfff8, 0x4240},
-    {"cmpal An,An", 0xf1f8, 0xb1c8},
-    {"cmpil #imm,Dn", 0xfff8, 0x0c80},
-    {"cmpiw #imm,Dn", 0xfff8, 0x0c40},
-    {"cmpl An,Dn", 0xf1f8, 0xb088},
-    {"cmpl d16(An),Dn", 0xf1f8, 0xb0a8},
-    {"dbf Dn,label", 0xfff8, 0x51c8},
-    {"divuw Dn,Dn", 0xf1f8, 0x80c0},
-    {"jsr (An)", 0xfff8, 0x4e90},
-    {"jsr abs.l", 0xffff, 0x4eb9},
-    {"lea abs.l,An", 0xf1ff, 0x41f9},
-    {"lea d16(An),An", 0xf1f8, 0x41e8},
-    {"lea d8(An,Xn),An", 0xf1f8, 0x41f0},
-    {"lsll #imm,Dn", 0xf1f8, 0xe188},
-    {"lsrl #imm,Dn", 0xf1f8, 0xe088},
-    {"moveal An,An", 0xf1f8, 0x2048},
-    {"moveal Dn,An", 0xf1f8, 0x2040},
-    {"moveaw #imm,An", 0xf1ff, 0x307c},
-    {"moveb d16(An),(An)+", 0xf1f8, 0x10e8},
-    {"movel #imm,Dn", 0xf1ff, 0x203c},
-    {"movel #imm,abs.l", 0xffff, 0x23fc},
-    {"movel (An)+,Dn", 0xf1f8, 0x2018},
-    {"movel (An),Dn", 0xf1f8, 0x2010},
-    {"movel An,(An)+", 0xf1f8, 0x20c8},
-    {"movel An,-(An)", 0xf1f8, 0x2108},
-    {"movel An,Dn", 0xf1f8, 0x2008},
-    {"movel An,d16(An)", 0xf1f8, 0x2148},
-    {"movel Dn,(An)", 0xf1f8, 0x2080},
-    {"movel Dn,-(An)", 0xf1f8, 0x2100},
-    {"movel Dn,Dn", 0xf1f8, 0x2000},
-    {"movel Dn,abs.l", 0xfff8, 0x23c0},
-    {"movel Dn,d16(An)", 0xf1f8, 0x2140},
-    {"movel d16(An),Dn", 0xf1f8, 0x2028},
-    {"moveml (An)+,list", 0xfff8, 0x4cd8},
-    {"moveml list,-(An)", 0xfff8, 0x48e0},
-    {"moveq #imm,Dn", 0xf100, 0x7000},
-    {"movew #imm,SR", 0xffff, 0x46fc},
-    {"movew Dn,(An)+", 0xf1f8, 0x30c0},
-    {"movew Dn,Dn", 0xf1f8, 0x3000},
-    {"movew Dn,abs.l", 0xfff8, 0x33c0},
-    {"movew d16(An),Dn", 0xf1f8, 0x3028},
-    {"muluw Dn,Dn", 0xf1f8, 0xc0c0},
-    {"muluw d16(An),Dn", 0xf1f8, 0xc0e8},
-    {"negb Dn", 0xfff8, 0x4400},
-    {"negl Dn", 0xfff8, 0x4480},
-    {"nop", 0xffff, 0x4e71},
-    {"notb Dn", 0xfff8, 0x4600},
-    {"pea abs.w", 0xffff, 0x4878},
-    {"pea abs.l", 0xffff, 0x4879},
-    {"rts", 0xffff, 0x4e75},
-    {"stop #imm", 0xffff, 0x4e72},
-    {"subal An,An", 0xf1f8, 0x91c8},
-    {"subal Dn,An", 0xf1f8, 0x91c0},
-    {"subl An,Dn", 0xf1f8, 0x9088},
-    {"subl Dn,Dn", 0xf1f8, 0x9080},
-    {"subql #imm,An", 0xf1f8, 0x5188},
-    {"subql #imm,Dn", 0xf1f8, 0x5180},
-    {"swap Dn", 0xfff8, 0x4840},
-    {"tstb Dn", 0xfff8, 0x4a00},
-    {"tstw Dn", 0xfff8, 0x4a40},
-};
-#define PAIRS (sizeof(pairs)/sizeof(pairs[0]))
-/* A short branch is the word with a nonzero low byte; zero selects the word form. */
-static int pair_matches(const pair *p, uint16_t word)
-{
-    return (word & p->mask) == p->value && (p->mask != 0xff00 || (word & 0xff));
-}
 
 /* Near misses of the listed pairs. Each must fault in every profile. */
 static const uint16_t unlisted[] = {

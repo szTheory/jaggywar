@@ -29,7 +29,7 @@ else()
   set(JW_UNAVAILABLE_FILE_ROUTE_TESTS)
   list(APPEND JW_REQUIRED_TESTS ${JW_FILE_ROUTE_TESTS})
 endif()
-list(APPEND JW_REQUIRED_TESTS jw_timed_guest_rebuild jw_timed_guest jw_catch_guest_rebuild jw_catch_game jw_catch_limits jw_colorcard_guest_rebuild jw_colorcard_guest jw_game_replay jw_bitmap320_guest_rebuild jw_bitmap320_guest jw_wrap_guest_controls jw_cpu_corpus jw_cpu_corpus_controls jw_cpu_pairs jw_compiled_devices jw_compiled_guest jw_compiled_guest_controls)
+list(APPEND JW_REQUIRED_TESTS jw_timed_guest_rebuild jw_timed_guest jw_catch_guest_rebuild jw_catch_game jw_catch_limits jw_colorcard_guest_rebuild jw_colorcard_guest jw_game_replay jw_bitmap320_guest_rebuild jw_bitmap320_guest jw_wrap_guest_controls jw_cpu_corpus jw_cpu_corpus_controls jw_cpu_pairs jw_compiled_devices jw_compiled_guest jw_compiled_guest_controls jw_compiled_image)
 
 function(jw_c_target target)
   set_target_properties(${target} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
@@ -316,6 +316,14 @@ if(BUILD_TESTING)
     "-DJW_TEST_DIR=${CMAKE_BINARY_DIR}/wrap-guest-controls/${JW_VERIFICATION_RUN_ID}"
     -P "${CMAKE_SOURCE_DIR}/tests/TestWrapGuest.cmake")
   set_tests_properties(jw_wrap_guest_controls PROPERTIES TIMEOUT 30)
+  add_executable(jw-test-compiled-image tests/test_compiled_image.c)
+  jw_c_target(jw-test-compiled-image)
+  add_test(NAME jw_compiled_image COMMAND "${CMAKE_COMMAND}"
+    "-DJW_WRAP_GUEST=$<TARGET_FILE:jaggywar-wrap-guest>" "-DJW_CHECKER=$<TARGET_FILE:jw-test-compiled-image>"
+    "-DJW_SOURCE_DIR=${CMAKE_SOURCE_DIR}"
+    "-DJW_TEST_DIR=${CMAKE_BINARY_DIR}/compiled-image/${JW_VERIFICATION_RUN_ID}"
+    -P "${CMAKE_SOURCE_DIR}/tests/TestCompiledImage.cmake")
+  set_tests_properties(jw_compiled_image PROPERTIES TIMEOUT 30)
   add_executable(jw-test-game tests/test_game.c)
   target_link_libraries(jw-test-game PRIVATE jaggywar)
   jw_c_target(jw-test-game)
