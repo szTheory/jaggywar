@@ -435,7 +435,6 @@ if(NOT digest STREQUAL \"ceed8abf62bb5d4cc68058e2145e1250d7f0f4f2efc6687a3154eb7
   message(FATAL_ERROR \"m68000 slice digest differs: \${digest}\")
 endif()
 execute_process(COMMAND \"$<TARGET_FILE:jw-test-m68000>\" \"\${slice}\"
-    --only PEA,MOVE.q,MOVE.b,MOVE.w,MOVE.l,MOVEA.w,MOVEA.l,LEA,CLR.w,CLR.l,SWAP,MOVEM.l,JSR,RTS,Bcc,DBcc,NOP,STOP,MOVEtoSR,ADD.l,ADD.w,ADDA.l,SUB.l,SUBA.l,CMP.l,CMP.w,CMPA.l,NEG.b,NEG.l
   RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 25)
 message(\"\${output}\${error}\")
 if(NOT result STREQUAL \"0\")
@@ -446,7 +445,7 @@ endif()
   set_tests_properties(jw_cpu_corpus PROPERTIES TIMEOUT 30)
   file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/CpuCorpusControls.cmake" CONTENT "cmake_minimum_required(VERSION 3.20)
 function(rejected flag marker)
-  execute_process(COMMAND \"$<TARGET_FILE:jw-test-m68000>\" \"${CMAKE_SOURCE_DIR}/tests/data/m68000-slice.bin\" --only PEA \${flag}
+  execute_process(COMMAND \"$<TARGET_FILE:jw-test-m68000>\" \"${CMAKE_SOURCE_DIR}/tests/data/m68000-slice.bin\" \${flag}
     RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 15)
   file(WRITE \"$<TARGET_FILE_DIR:jw-test-m68000>/corpus\${flag}.log\" \"exit=\${result}\\n\${output}\${error}\")
   if(NOT result STREQUAL \"1\" OR NOT error MATCHES \"\${marker}\")

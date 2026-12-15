@@ -357,6 +357,93 @@ static const row rows[] = {
      .regs_after = {{D0, 0xeeddccbc}}},
     {.name = "neg.l D6 of the sign value", .mask = 0xfff8, .match = 0x4480, .diagnostic = OPCODE,
      .words = {0x4486}, .sr = 0x2700, .sr_after = 0x271b, .pc_after = 0x1002},
+    /* AND, ANDI, NOT and TST, PRM section 4: N and Z by size, V and C cleared,
+     * X kept. */
+    {.name = "and.l D4,D1", .mask = 0xf1f8, .match = 0xc080, .diagnostic = OPCODE,
+     .words = {0xc284}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1002,
+     .regs_after = {{D1, 0x55667700}}},
+    {.name = "and.l D6,D0 to zero", .mask = 0xf1f8, .match = 0xc080, .diagnostic = OPCODE,
+     .words = {0xc086}, .sr = 0x2700, .sr_after = 0x2704, .pc_after = 0x1002,
+     .regs_after = {{D0, 0}}},
+    {.name = "and.l d16(A7),D2", .mask = 0xf1f8, .match = 0xc0a8, .diagnostic = OPCODE,
+     .words = {0xc4af, 0x0010}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1004,
+     .ram = {{0x8010, 4, 0xffff0000}}, .regs_after = {{D2, 0x99aa0000}}},
+    {.name = "andi.l #$ffff,D2", .mask = 0xfff8, .match = 0x0280, .diagnostic = OPCODE,
+     .words = {0x0282, 0x0000, 0xffff}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1006,
+     .regs_after = {{D2, 0x0000bbcc}}},
+    {.name = "andi.w #$8000,D7", .mask = 0xfff8, .match = 0x0240, .diagnostic = OPCODE,
+     .words = {0x0247, 0x8000}, .sr = 0x2700, .sr_after = 0x2708, .pc_after = 0x1004},
+    {.name = "not.b D2", .mask = 0xfff8, .match = 0x4600, .diagnostic = OPCODE,
+     .words = {0x4602}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1002,
+     .regs_after = {{D2, 0x99aabb33}}},
+    {.name = "not.b D4", .mask = 0xfff8, .match = 0x4600, .diagnostic = OPCODE,
+     .words = {0x4604}, .sr = 0x2700, .sr_after = 0x2708, .pc_after = 0x1002,
+     .regs_after = {{D4, 0xddeeffff}}},
+    {.name = "tst.b D6", .mask = 0xfff8, .match = 0x4a00, .diagnostic = OPCODE,
+     .words = {0x4a06}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1002},
+    {.name = "tst.w D7", .mask = 0xfff8, .match = 0x4a40, .diagnostic = OPCODE,
+     .words = {0x4a47}, .sr = 0x2717, .sr_after = 0x2718, .pc_after = 0x1002},
+    /* BTST #imm,Dn, PRM section 4: the bit number is modulo 32 and only Z
+     * changes. */
+    {.name = "btst #0,D3 set", .mask = 0xfff8, .match = 0x0800, .diagnostic = OPCODE,
+     .words = {0x0803, 0x0000}, .sr = 0x271f, .sr_after = 0x271b, .pc_after = 0x1004},
+    {.name = "btst #2,D3 clear", .mask = 0xfff8, .match = 0x0800, .diagnostic = OPCODE,
+     .words = {0x0803, 0x0002}, .sr = 0x2700, .sr_after = 0x2704, .pc_after = 0x1004},
+    {.name = "btst #33,D3 is bit 1", .mask = 0xfff8, .match = 0x0800, .diagnostic = OPCODE,
+     .words = {0x0803, 0x0021}, .sr = 0x2704, .sr_after = 0x2700, .pc_after = 0x1004},
+    {.name = "btst #31,D6", .mask = 0xfff8, .match = 0x0800, .diagnostic = OPCODE,
+     .words = {0x0806, 0x001f}, .sr = 0x2704, .sr_after = 0x2700, .pc_after = 0x1004},
+    /* ASR, LSR and LSL by immediate, PRM section 4: count field 0 means 8, C
+     * and X take the last bit out, V is cleared. */
+    {.name = "asr.l #8,D6", .mask = 0xf1f8, .match = 0xe080, .diagnostic = OPCODE,
+     .words = {0xe086}, .sr = 0x271f, .sr_after = 0x2708, .pc_after = 0x1002,
+     .regs_after = {{D6, 0xff800000}}},
+    {.name = "asr.l #1,D3", .mask = 0xf1f8, .match = 0xe080, .diagnostic = OPCODE,
+     .words = {0xe283}, .sr = 0x2700, .sr_after = 0x2711, .pc_after = 0x1002,
+     .regs_after = {{D3, 1}}},
+    {.name = "lsr.l #8,D6", .mask = 0xf1f8, .match = 0xe088, .diagnostic = OPCODE,
+     .words = {0xe08e}, .sr = 0x271f, .sr_after = 0x2700, .pc_after = 0x1002,
+     .regs_after = {{D6, 0x00800000}}},
+    {.name = "lsr.l #1,D3", .mask = 0xf1f8, .match = 0xe088, .diagnostic = OPCODE,
+     .words = {0xe28b}, .sr = 0x2700, .sr_after = 0x2711, .pc_after = 0x1002,
+     .regs_after = {{D3, 1}}},
+    {.name = "lsl.l #8,D0", .mask = 0xf1f8, .match = 0xe188, .diagnostic = OPCODE,
+     .words = {0xe188}, .sr = 0x2700, .sr_after = 0x2711, .pc_after = 0x1002,
+     .regs_after = {{D0, 0x22334400}}},
+    {.name = "lsl.l #1,D6", .mask = 0xf1f8, .match = 0xe188, .diagnostic = OPCODE,
+     .words = {0xe38e}, .sr = 0x2708, .sr_after = 0x2715, .pc_after = 0x1002,
+     .regs_after = {{D6, 0}}},
+    {.name = "lsl.l #5,D3", .mask = 0xf1f8, .match = 0xe188, .diagnostic = OPCODE,
+     .words = {0xeb8b}, .sr = 0x271f, .sr_after = 0x2700, .pc_after = 0x1002,
+     .regs_after = {{D3, 0x60}}},
+    /* MULU.W and DIVU.W, PRM section 4. MULU: 32-bit product, N and Z from it,
+     * V and C cleared. DIVU: remainder over quotient, N and Z from the quotient;
+     * on overflow Dn is unchanged. N is set and Z cleared on overflow, which the
+     * manual leaves undefined and the pinned corpus records. X is kept. */
+    {.name = "mulu.w D4,D0", .mask = 0xf1f8, .match = 0xc0c0, .diagnostic = OPCODE,
+     .words = {0xc0c4}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1002,
+     .regs_after = {{D0, 0x3310bc00}}},
+    {.name = "mulu.w $ffff by $ffff", .mask = 0xf1f8, .match = 0xc0c0, .diagnostic = OPCODE,
+     .words = {0xc0c1}, .sr = 0x2700, .sr_after = 0x2708, .pc_after = 0x1002,
+     .regs = {{D0, 0xffff}, {D1, 0xffff}}, .regs_after = {{D0, 0xfffe0001}}},
+    {.name = "mulu.w D6,D0 to zero", .mask = 0xf1f8, .match = 0xc0c0, .diagnostic = OPCODE,
+     .words = {0xc0c6}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1002,
+     .regs_after = {{D0, 0}}},
+    {.name = "mulu.w d16(A7),D2", .mask = 0xf1f8, .match = 0xc0e8, .diagnostic = OPCODE,
+     .words = {0xc4ef, 0x000a}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1004,
+     .ram = {{0x800a, 2, 0x0002}}, .regs_after = {{D2, 0x00017798}}},
+    {.name = "divu.w D3,D0", .mask = 0xf1f8, .match = 0x80c0, .diagnostic = OPCODE,
+     .words = {0x80c3}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
+     .regs = {{D0, 100000}}, .regs_after = {{D0, 0x00018235}}},
+    {.name = "divu.w quotient $ffff", .mask = 0xf1f8, .match = 0x80c0, .diagnostic = OPCODE,
+     .words = {0x80c3}, .sr = 0x2700, .sr_after = 0x2708, .pc_after = 0x1002,
+     .regs = {{D0, 0x1ffff}, {D3, 0xabcd0002}}, .regs_after = {{D0, 0x0001ffff}}},
+    {.name = "divu.w quotient $10000 overflows", .mask = 0xf1f8, .match = 0x80c0, .diagnostic = OPCODE,
+     .words = {0x80c3}, .sr = 0x2715, .sr_after = 0x271a, .pc_after = 0x1002,
+     .regs = {{D0, 0x20000}, {D3, 2}}},
+    {.name = "divu.w quotient zero", .mask = 0xf1f8, .match = 0x80c0, .diagnostic = OPCODE,
+     .words = {0x80c3}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1002,
+     .regs = {{D0, 2}}, .regs_after = {{D0, 0x00020000}}},
 };
 
 /* Near misses of the listed pairs. Each must fault in every profile. */
@@ -374,6 +461,10 @@ static const uint16_t unlisted[] = {
     0xd000, 0xd048, 0xd0b9, 0xd190, 0xd0c0, 0xd1d0, 0x9040, 0x9090, 0x90a8,
     0xb080, 0xb090, 0xb040, 0xb0c0, 0xb180, 0xb188,
     0x0600, 0x0650, 0x5290, 0x52b8, 0x5279, 0x4440, 0x4490,
+    0xc1c0, 0x81c0,                 /* MULS, DIVS */
+    0xc190, 0xc140, 0xc040, 0xc090, 0xc0bc, 0x8080, 0xc0d0, 0x80e8,
+    0xe180, 0xe040, 0xe1a0, 0xe0a8, 0xe198, /* ASL, word, register count, ROL */
+    0x0100, 0x0810, 0x0840, 0x0200, 0x0290, 0x4640, 0x4680, 0x4a10, 0x4a80,
 };
 
 /* Faults of the new forms. A part-way failure commits nothing and reports the
@@ -420,6 +511,13 @@ static const failure failures[] = {
      .fault = JW_FAULT_ADDRESS, .address = 0xf00400},
     {.name = "addq.l past the end of RAM", .words = {0x52b9, 0x001f, 0xfffe},
      .fault = JW_FAULT_ADDRESS, .address = 0x1ffffe},
+    {.name = "divu by zero", .words = {0x80c6}, .fault = JW_FAULT_DIVIDE_BY_ZERO, .address = 0x1000},
+    {.name = "divu by a zero low word", .words = {0x80c1}, .regs = {{D1, 0x12340000}, {D0, 0}},
+     .fault = JW_FAULT_DIVIDE_BY_ZERO, .address = 0x1000},
+    {.name = "and.l past the end of RAM", .words = {0xc0a8, 0x0000}, .regs = {{A0, 0x200000}},
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "mulu.w from an odd address", .words = {0xc0e8, 0x0001},
+     .fault = JW_FAULT_ADDRESS, .address = 0x1801},
     {.name = "stop with trace set", .words = {0x4e72, 0xf8e0}, .fault = JW_FAULT_STATUS, .address = 0x1002},
     {.name = "stop with supervisor clear", .words = {0x4e72, 0x58e0}, .fault = JW_FAULT_STATUS, .address = 0x1002},
     {.name = "move to SR with trace set", .words = {0x46fc, 0xf8e0}, .fault = JW_FAULT_STATUS, .address = 0x1002},
@@ -545,6 +643,8 @@ int main(void)
     uint32_t profile;
     size_t i;
     CHECK(other && jw_machine_create(&config, &m) == JW_OK);
+    /* Appended to jw_fault, so the earlier values keep their numbers. */
+    CHECK(JW_FAULT_DEVICE == 4 && JW_FAULT_DIVIDE_BY_ZERO == 5);
     for (i = 0; i < sizeof(rows)/sizeof(rows[0]); ++i)
         for (profile = 1; profile <= 3; ++profile) {
             CHECK((rows[i].words[0] & rows[i].mask) == rows[i].match);
