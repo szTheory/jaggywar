@@ -138,6 +138,14 @@ static int usage(void)
     return 2;
 }
 
+/* A refusal names its reason, a fixed string that never echoes the arguments,
+ * on the line before the usage text. */
+static int refuse(const char *reason)
+{
+    fprintf(stderr, "guest wrapper: %s\n", reason);
+    return usage();
+}
+
 /* Unsigned decimal digits only. No header address exceeds the arena, so larger
  * values are refused before they can overflow. */
 static int parse_address(const char *text, uint32_t *out)
@@ -155,10 +163,15 @@ static int parse_address(const char *text, uint32_t *out)
 
 /* The same load and entry bounds the loader applies, checked before any file
  * is written. size is already within the payload limit, far below the arena. */
-static int loadable(uint32_t load, uint32_t entry, size_t size)
+static const char *loadable(uint32_t load, uint32_t entry, size_t size)
 {
-    if ((load & 1) || load < 0x1000 || load > JW_ARENA_BYTES - size) return 0;
-    return !(entry & 1) && entry >= load && entry - load <= size - 2;
+    if (load & 1) return "load address must be even";
+    if (load < 0x1000) return "load address must be at least 4096";
+    if (load > JW_ARENA_BYTES - size) return "payload does not fit in the arena at the load address";
+    if (entry & 1) return "entry address must be even";
+    if (entry < load) return "entry address is before the load address";
+    if (entry - load > size - 2) return "entry address is past the last instruction word of the payload";
+    return NULL;
 }
 
 int main(int argc, char **argv)
@@ -167,6 +180,7 @@ int main(int argc, char **argv)
     size_t size;
     uint32_t profile = JW_PROFILE_DEVELOPMENT_DIRECT_LOAD;
     uint32_t load = 0x1000, entry = 0x1000;
+    const char *reason;
     int i, selected = 0, loaded = 0, entered = 0;
 
     /* Trailing option pairs, in any order, set header values for --wrap and
@@ -177,13 +191,13 @@ int main(int argc, char **argv)
             if (strcmp(value, "3") == 0)
                 profile = JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_320X240;
             else if (strcmp(value, "2") != 0)
-                return usage();
+                return refuse("--profile must be 2 or 3");
             selected = 1;
         } else if (strcmp(name, "--load") == 0 && !loaded) {
-            if (!parse_address(value, &load)) return usage();
+            if (!parse_address(value, &load)) return refuse("--load must be a decimal address not above 2097152");
             loaded = 1;
         } else if (strcmp(name, "--entry") == 0 && !entered) {
-            if (!parse_address(value, &entry)) return usage();
+            if (!parse_address(value, &entry)) return refuse("--entry must be a decimal address not above 2097152");
             entered = 1;
         } else
             break;
@@ -193,7 +207,7 @@ int main(int argc, char **argv)
      * cannot become an output file with the default header. */
     for (i = 2; i < argc; ++i)
         if (strncmp(argv[i], "--", 2) == 0)
-            return usage();
+            return refuse("option is unrecognized, repeated or missing its value");
     if (argc == 3 && !selected && !loaded && !entered &&
         strcmp(argv[1], "--emit-recorded") == 0) {
         return write_envelope(argv[2], jw_development_minimal_bytes,
@@ -202,15 +216,15 @@ int main(int argc, char **argv)
     }
     if (argc == 4 && strcmp(argv[1], "--wrap") == 0) {
         if (read_raw(argv[2], payload, &size) != 0) return 1;
-        if (!loadable(load, entry, size)) return usage();
+        if ((reason = loadable(load, entry, size)) != NULL) return refuse(reason);
         return write_envelope(argv[3], payload, size, profile, load, entry);
     }
     if ((argc == 4 || argc == 5) && strcmp(argv[1], "--emit-hex") == 0) {
         if (read_hex(argv[2], payload, &size) != 0) return 1;
-        if (!loadable(load, entry, size)) return usage();
+        if ((reason = loadable(load, entry, size)) != NULL) return refuse(reason);
         if (argc == 5 && write_bytes(argv[4], payload, size) != 0) return 1;
         return write_envelope(argv[3], payload, size, profile, load, entry);
     }
 
-    return usage();
+    return refuse("command or arguments not accepted");
 }
