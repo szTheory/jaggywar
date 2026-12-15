@@ -491,7 +491,7 @@ if(BUILD_TESTING)
     e05a932bc605e07dddc2bd48fa6ab0168a43def2dc1505d585fdd434b96fc82c)
   # Slices checked structurally but not replayed; a later plan lists a slice here
   # in the task that adds it and removes it in the task that lands its decoder.
-  set(JW_CPU_STRUCTURE_ONLY_SLICES 4)
+  set(JW_CPU_STRUCTURE_ONLY_SLICES "")
   set(jw_slice_checks "")
   set(jw_slice_paths "")
   list(LENGTH JW_CPU_SLICE_FILES jw_slice_total)

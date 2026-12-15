@@ -179,7 +179,7 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `bpls`
 - `bras`
 - `braw`
-- `btst`: #imm,Dn
+- `btst`: #imm,Dn; Dn,Dn; Dn,(An); Dn,(An)+; Dn,-(An); Dn,d16(An); Dn,d8(An,Xn); Dn,abs.W; Dn,abs.L; Dn,d16(PC); Dn,d8(PC,Xn); Dn,#imm; #imm,(An); #imm,(An)+; #imm,-(An); #imm,d16(An); #imm,d8(An,Xn); #imm,abs.W; #imm,abs.L; #imm,d16(PC); #imm,d8(PC,Xn)
 - `clrl`: -(An)
 - `clrw`: Dn
 - `cmpal`: An,An
@@ -198,7 +198,7 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `movel`: #imm,Dn; #imm,abs.l; (An)+,Dn; (An),Dn; An,(An)+; An,-(An); An,Dn; An,d16(An); Dn,(An); Dn,-(An); Dn,Dn; Dn,abs.l; Dn,d16(An); d16(An),Dn; Dn,(An)+; abs.l,Dn
 - `moveml`: (An)+,list; list,-(An)
 - `moveq`: #imm,Dn
-- `movew`: #imm,SR; Dn,(An)+; Dn,Dn; Dn,abs.l; d16(An),Dn; (An),Dn; (An)+,Dn; #imm,Dn; Dn,(An); #imm,abs.l; abs.l,Dn
+- `movew`: #imm,SR; Dn,(An)+; Dn,Dn; Dn,abs.l; d16(An),Dn; (An),Dn; (An)+,Dn; #imm,Dn; Dn,(An); #imm,abs.l; abs.l,Dn; Dn,CCR; (An),CCR; (An)+,CCR; -(An),CCR; d16(An),CCR; d8(An,Xn),CCR; abs.W,CCR; abs.L,CCR; d16(PC),CCR; d8(PC,Xn),CCR; #imm,CCR
 - `muluw`: Dn,Dn; d16(An),Dn
 - `negb`: Dn
 - `negl`: Dn
@@ -270,6 +270,16 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `notw`: Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
 - `notl`: Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
 - `divsw`: Dn,Dn; (An),Dn; (An)+,Dn; -(An),Dn; d16(An),Dn; d8(An,Xn),Dn; abs.W,Dn; abs.L,Dn; d16(PC),Dn; d8(PC,Xn),Dn; #imm,Dn
+- `negxb`: Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
+- `negxw`: Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
+- `negxl`: Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
+- `nbcd`: Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
+- `scc`: Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
+- `bchg`: Dn,Dn; Dn,(An); Dn,(An)+; Dn,-(An); Dn,d16(An); Dn,d8(An,Xn); Dn,abs.W; Dn,abs.L; #imm,Dn; #imm,(An); #imm,(An)+; #imm,-(An); #imm,d16(An); #imm,d8(An,Xn); #imm,abs.W; #imm,abs.L
+- `bclr`: Dn,Dn; Dn,(An); Dn,(An)+; Dn,-(An); Dn,d16(An); Dn,d8(An,Xn); Dn,abs.W; Dn,abs.L; #imm,Dn; #imm,(An); #imm,(An)+; #imm,-(An); #imm,d16(An); #imm,d8(An,Xn); #imm,abs.W; #imm,abs.L
+- `bset`: Dn,Dn; Dn,(An); Dn,(An)+; Dn,-(An); Dn,d16(An); Dn,d8(An,Xn); Dn,abs.W; Dn,abs.L; #imm,Dn; #imm,(An); #imm,(An)+; #imm,-(An); #imm,d16(An); #imm,d8(An,Xn); #imm,abs.W; #imm,abs.L
+- `jmp`: (An); d16(An); d8(An,Xn); abs.W; abs.L; d16(PC); d8(PC,Xn)
+- `mulsw`: Dn,Dn; (An),Dn; (An)+,Dn; -(An),Dn; d16(An),Dn; d8(An,Xn),Dn; abs.W,Dn; abs.L,Dn; d16(PC),Dn; d8(PC,Xn),Dn; #imm,Dn
 <!-- jw:cpu-forms:end -->
 
 A7 is an ordinary operand wherever An appears in the LEA, MOVEA, MOVEM, JSR,

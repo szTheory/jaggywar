@@ -375,6 +375,76 @@ static const row rows[] = {
     {.name = "divs.w d16(PC),D0: 10/-3 = -3 remainder 1", .diagnostic = OPCODE,
      .words = {0x81fa, 0x0010}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1004,
      .regs = {{D0, 10}}, .ram = {{0x1012, 2, 0xfffd}}, .regs_after = {{D0, 0x0001fffd}}},
+    /* MULS.W, PRM section 4 (4-133): the signed 16-bit source times the signed low
+     * word of Dn gives a 32-bit product in all of Dn (the upper word of Dn and of
+     * a register source are ignored). N and Z come from the product; V and C are
+     * cleared and X is not affected. */
+    {.name = "muls.w D3,D5: -2 x 3 = -6, N set, V and C cleared, X kept", .diagnostic = OPCODE,
+     .words = {0xcbc3}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
+     .regs_after = {{D5, 0xfffffffa}}},
+    {.name = "muls.w D1,D0: -3 x 5 = -15", .diagnostic = OPCODE,
+     .words = {0xc1c1}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
+     .regs = {{D0, 0x1122fffd}, {D1, 5}}, .regs_after = {{D0, 0xfffffff1}}},
+    {.name = "muls.w D1,D0: -32768 x -32768 = 0x40000000, N clear, no overflow flag", .diagnostic = OPCODE,
+     .words = {0xc1c1}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1002,
+     .regs = {{D0, 0x8000}, {D1, 0x8000}}, .regs_after = {{D0, 0x40000000}}},
+    {.name = "muls.w D1,D0: a zero product sets Z although the upper word of D0 was nonzero", .diagnostic = OPCODE,
+     .words = {0xc1c1}, .sr = 0x271b, .sr_after = 0x2714, .pc_after = 0x1002,
+     .regs = {{D0, 0x12340000}, {D1, 7}}, .regs_after = {{D0, 0}}},
+    {.name = "muls.w D1,D0: -32768 x 32767 = 0xc0008000, the upper word of D0 is replaced", .diagnostic = OPCODE,
+     .words = {0xc1c1}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
+     .regs = {{D0, 0xabcd8000}, {D1, 0x7fff}}, .regs_after = {{D0, 0xc0008000}}},
+    {.name = "muls.w D1,D0: the upper word of the source register is ignored, 3 x 2 = 6", .diagnostic = OPCODE,
+     .words = {0xc1c1}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1002,
+     .regs = {{D0, 3}, {D1, 0xffff0002}}, .regs_after = {{D0, 6}}},
+    {.name = "muls.w (A0),D1: 30600 x -10 = -306000 (0x7788 x 0xfff6)", .diagnostic = OPCODE,
+     .words = {0xc3d0}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
+     .ram = {{0x1800, 2, 0xfff6}}, .regs_after = {{D1, 0xfffb54b0}}},
+    {.name = "muls.w (A1)+,D1: 30600 x 2 = 61200, A1 steps by 2", .diagnostic = OPCODE,
+     .words = {0xc3d9}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1002,
+     .ram = {{0x1900, 2, 2}}, .regs_after = {{D1, 0xef10}, {A1, 0x1902}}},
+    {.name = "muls.w d16(A0),D1: 30600 x -32768 = 0xc43c0000", .diagnostic = OPCODE,
+     .words = {0xc3e8, 0x0010}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1004,
+     .ram = {{0x1810, 2, 0x8000}}, .regs_after = {{D1, 0xc43c0000}}},
+    {.name = "muls.w #imm,D1: 30600 x 3 = 91800", .diagnostic = OPCODE,
+     .words = {0xc3fc, 0x0003}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1004,
+     .regs_after = {{D1, 0x16698}}},
+    /* MOVE to CCR, PRM section 4 (4-123): a word from a data mode; only its low
+     * five bits (X N Z V C) are written, so the system byte of SR, including the
+     * supervisor bit and the interrupt mask, stays. */
+    {.name = "move.w D0,CCR: 0xffe5 writes only the low five bits (0x05) and keeps S and the mask", .diagnostic = OPCODE,
+     .words = {0x44c0}, .sr = 0x2318, .sr_after = 0x2305, .pc_after = 0x1002,
+     .regs = {{D0, 0x1122ffe5}}},
+    {.name = "move.w D0,CCR: a source of zero clears every condition code", .diagnostic = OPCODE,
+     .words = {0x44c0}, .sr = 0x271f, .sr_after = 0x2700, .pc_after = 0x1002,
+     .regs = {{D0, 0xabcd0000}}},
+    {.name = "move.w (A0),CCR: 0xffe0 clears the condition codes", .diagnostic = OPCODE,
+     .words = {0x44d0}, .sr = 0x271f, .sr_after = 0x2700, .pc_after = 0x1002,
+     .ram = {{0x1800, 2, 0xffe0}}},
+    {.name = "move.w (A1)+,CCR: A1 steps by 2", .diagnostic = OPCODE,
+     .words = {0x44d9}, .sr = 0x2700, .sr_after = 0x2702, .pc_after = 0x1002,
+     .ram = {{0x1900, 2, 2}}, .regs_after = {{A1, 0x1902}}},
+    {.name = "move.w #imm,CCR: 0xff15 gives X, Z and C", .diagnostic = OPCODE,
+     .words = {0x44fc, 0xff15}, .sr = 0x2700, .sr_after = 0x2715, .pc_after = 0x1004},
+    /* JMP, PRM section 4 (4-109): the program counter becomes the effective
+     * address of a control mode. Nothing is pushed and no flag changes; a
+     * PC-relative base is the address of the extension word. */
+    {.name = "jmp (A0)", .diagnostic = OPCODE,
+     .words = {0x4ed0}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1800},
+    {.name = "jmp d16(A0): 0x1800 + 0x10", .diagnostic = OPCODE,
+     .words = {0x4ee8, 0x0010}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1810},
+    {.name = "jmp d8(A0,D3.W): brief word 0x3004 is A0 + D3(0x10) + 4", .diagnostic = OPCODE,
+     .words = {0x4ef0, 0x3004}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1814,
+     .regs = {{D3, 0x10}}},
+    {.name = "jmp abs.W: the extension word is the target", .diagnostic = OPCODE,
+     .words = {0x4ef8, 0x2000}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x2000},
+    {.name = "jmp abs.L: two extension words give the target", .diagnostic = OPCODE,
+     .words = {0x4ef9, 0x0000, 0x2100}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x2100},
+    {.name = "jmp d16(PC): the base is the extension word's own address 0x1002", .diagnostic = OPCODE,
+     .words = {0x4efa, 0x0010}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1012},
+    {.name = "jmp d8(PC,D3.W): 0x1002 + D3(0x10) + 4", .diagnostic = OPCODE,
+     .words = {0x4efb, 0x3004}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1016,
+     .regs = {{D3, 0x10}}},
 };
 
 /* Near misses that must fault in every profile: EXT accepts only the register
@@ -393,6 +463,7 @@ static const uint16_t unlisted[] = {
     0x837a, 0x837c, 0x8340, 0x8348, 0x0008, 0x0208, 0x0a08, 0x003a, 0x0a3a, 0x0a3b,
     0xb13a, 0xb13c, 0xb108, 0xb148, 0x4608, 0x463a, 0x463c, 0x81c8, 0x81fd, 0x80c8,
     0x8008, 0xc008, 0xc048, 0xc1c8,
+    0x4ec8, 0x4ed8, 0x4ee0, 0x4efc, 0x44c8, /* JMP An, (An)+, -(An), #imm and MOVE An,CCR */
 };
 
 /* A part-way failure commits nothing and reports the first failing address. */
@@ -499,6 +570,31 @@ static const failure failures[] = {
     {.name = "divs.w D1,D0 whose successor is outside RAM", .words = {0x81c1}, .pc = 0x1ffffe,
      .fault = JW_FAULT_ADDRESS, .address = 0x200000},
     {.name = "ori.b #imm,D0 whose successor is outside RAM", .words = {0x0000, 0x0001}, .pc = 0x1ffffc,
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    /* JMP pushes nothing and leaves the machine unchanged when its target cannot
+     * be fetched: an odd target, a target outside RAM, a device address and an
+     * extension word outside RAM. */
+    {.name = "jmp (A0) to an odd target", .words = {0x4ed0}, .regs = {{A0, 0x1801}},
+     .fault = JW_FAULT_ADDRESS, .address = 0x1801},
+    {.name = "jmp (A0) to a target outside RAM", .words = {0x4ed0}, .regs = {{A0, 0x200000}},
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "jmp abs.L to a device address", .words = {0x4ef9, 0x00f0, 0x0000},
+     .fault = JW_FAULT_ADDRESS, .address = 0xf00000},
+    {.name = "jmp abs.W with a negative extension word", .words = {0x4ef8, 0x8000},
+     .fault = JW_FAULT_ADDRESS, .address = 0xffff8000},
+    {.name = "jmp d16(An) whose extension word is outside RAM", .words = {0x4ee8}, .pc = 0x1ffffe,
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    /* MULS and MOVE to CCR read their source through the bus, so an address that
+     * is neither RAM nor a device faults at that address with nothing changed. */
+    {.name = "muls.w (A0),D1 from outside RAM", .words = {0xc3d0}, .regs = {{A0, 0x200000}},
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "muls.w (A1)+,D1 from outside RAM leaves A1 unchanged", .words = {0xc3d9}, .regs = {{A1, 0x200000}},
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "move.w (A0),CCR from outside RAM", .words = {0x44d0}, .regs = {{A0, 0x200000}},
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "muls.w D1,D0 whose successor is outside RAM", .words = {0xc1c1}, .pc = 0x1ffffe,
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "move.w D0,CCR whose successor is outside RAM", .words = {0x44c0}, .pc = 0x1ffffe,
      .fault = JW_FAULT_ADDRESS, .address = 0x200000},
 };
 

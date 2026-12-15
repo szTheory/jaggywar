@@ -519,6 +519,145 @@ static int logic_step(const jw_machine *m, jw_state *s, uint32_t op, uint32_t pc
     jw_move_flags(s,result,sign);
     return 1;
 }
+/* NEGX, NBCD, Scc, BTST, BCHG, BCLR, BSET, JMP, MULS and MOVE to CCR.
+ * Each form is matched by its exact mask; the resolver refuses every mode the
+ * manual does not list for the instruction (nothing consumed, so the word stays
+ * unsupported). */
+static int unary_match(uint32_t op)
+{
+    const uint32_t mode=(op>>3)&7;
+    if ((op&0xf100)==0x0100) return mode!=1;                 /* dynamic bit operations; mode 1 is MOVEP */
+    return (op&0xff00)==0x0800 ||                            /* static bit operations */
+           ((op&0xff00)==0x4000 && (op&0xc0)!=0xc0) ||       /* NEGX; 0x40c0 is MOVE from SR */
+           (op&0xffc0)==0x4800 ||
+           ((op&0xf0c0)==0x50c0 && mode!=1) ||               /* Scc; mode 1 is DBcc */
+           (op&0xffc0)==0x4ec0 || (op&0xf1c0)==0xc1c0 || (op&0xffc0)==0x44c0;
+}
+/* The sixteen conditions of the manual (PRM Table 3-19) from the four condition
+ * code bits C=1, V=2, Z=4, N=8. Written out here; the branch code of
+ * jw_development_step is not shared. */
+static int condition_true(uint32_t sr, uint32_t condition)
+{
+    const int c=(sr&1)!=0,v=(sr&2)!=0,z=(sr&4)!=0,n=(sr&8)!=0;
+    switch (condition) {
+    case 0: return 1;                    /* T  */
+    case 1: return 0;                    /* F  */
+    case 2: return !c && !z;             /* HI */
+    case 3: return c || z;               /* LS */
+    case 4: return !c;                   /* CC */
+    case 5: return c;                    /* CS */
+    case 6: return !z;                   /* NE */
+    case 7: return z;                    /* EQ */
+    case 8: return !v;                   /* VC */
+    case 9: return v;                    /* VS */
+    case 10: return !n;                  /* PL */
+    case 11: return n;                   /* MI */
+    case 12: return n==v;                /* GE */
+    case 13: return n!=v;                /* LT */
+    case 14: return !z && n==v;          /* GT */
+    default: return z || n!=v;           /* LE */
+    }
+}
+/* NEGX, NBCD and Scc: one data-alterable operand read, changed and written
+ * back. A memory operand is a read-modify-write and requires RAM (D-06), so a
+ * device register is never read and written in one instruction. */
+static int rmw_unary_step(const jw_machine *m, jw_state *s, uint32_t op, uint32_t *address,
+                          jw_writes *writes)
+{
+    const uint32_t mode=(op>>3)&7,r=op&7,negx=(op&0xff00)==0x4000;
+    const uint32_t size=negx ? 1u<<((op>>6)&3) : 1u,mask=jw_op_mask(size);
+    jw_operand o;
+    uint32_t old,result;
+    int resolved=jw_op_resolve(m,s,mode,r,size,JW_EA_DATA_ALTERABLE,&o,address);
+    if (resolved<=0) return resolved<0 ? -1 : 0;
+    if (o.kind==JW_OPERAND_DN) old=s->d[o.reg]&mask;
+    else {
+        *address=o.address;
+        if (!jw_op_read(m,o.address,size,&old,address)) return -1;
+    }
+    if (negx) result=jw_op_extended(s,0,old,size,1);
+    else if ((op&0xffc0)==0x4800) result=jw_op_decimal(s,0,old,1);
+    else result=condition_true(s->sr,(op>>8)&15) ? 0xffu : 0u;   /* Scc: flags unchanged */
+    if (o.kind==JW_OPERAND_DN) s->d[o.reg]=(s->d[o.reg]&~mask)|(result&mask);
+    else if (!jw_op_write(writes,o.address,size,result,address)) return -1;
+    return 1;
+}
+/* BTST, BCHG, BCLR and BSET. The bit number comes from Dn (dynamic) or from the
+ * low byte of the extension word that precedes the destination's extension
+ * words (static). It is reduced before use: modulo 32 on a data register, modulo
+ * 8 on memory or an immediate byte. Only Z changes, to the complement of the
+ * tested bit. BTST does not write, so its memory byte may be read from a device;
+ * the others are read-modify-write and require RAM. */
+static int bit_step(const jw_machine *m, jw_state *s, uint32_t op, uint32_t *address, jw_writes *writes)
+{
+    const uint32_t mode=(op>>3)&7,r=op&7,kind=(op>>6)&3,dynamic=(op&0x0100)!=0;
+    const uint32_t allowed=kind ? JW_EA_DATA_ALTERABLE :
+        dynamic ? JW_EA_DATA : (JW_EA_DATA&~JW_EA_MASK(JW_EA_IMM));
+    jw_operand number,o;
+    uint32_t bit,old,result;
+    int resolved;
+    if (!jw_op_allows(mode,r,allowed)) return 0;
+    if (dynamic) bit=s->d[(op>>9)&7];
+    else {
+        if (jw_op_resolve(m,s,7,4,1,JW_EA_MASK(JW_EA_IMM),&number,address)<=0) return -1;
+        bit=number.value;
+    }
+    resolved=jw_op_resolve(m,s,mode,r,1,allowed,&o,address);
+    if (resolved<=0) return resolved<0 ? -1 : 0;
+    if (o.kind==JW_OPERAND_DN) {bit&=31;old=s->d[o.reg];}
+    else if (o.kind==JW_OPERAND_IMMEDIATE) {bit&=7;old=o.value;}
+    else {
+        bit&=7;*address=o.address;
+        if (kind ? !jw_op_read(m,o.address,1,&old,address) : !jw_bus_read(m,s,o.address,1,&old)) return -1;
+    }
+    s->sr=(s->sr&~UINT32_C(4))|((old>>bit)&1 ? 0u : 4u);
+    if (!kind) return 1;
+    result=kind==1 ? old^(UINT32_C(1)<<bit) : kind==2 ? old&~(UINT32_C(1)<<bit) : old|(UINT32_C(1)<<bit);
+    if (o.kind==JW_OPERAND_DN) s->d[o.reg]=result;
+    else if (!jw_op_write(writes,o.address,1,result&255,address)) return -1;
+    return 1;
+}
+/* A signed 16-bit value as a host integer, without relying on a conversion of an
+ * out-of-range unsigned value. */
+static int32_t signed16(uint32_t value)
+{
+    return (int32_t)(value&0x7fff)-(int32_t)(value&0x8000);
+}
+/* JMP, MULS.W and MOVE to CCR. */
+static int jump_step(const jw_machine *m, jw_state *s, uint32_t op, uint32_t *address)
+{
+    const uint32_t mode=(op>>3)&7,r=op&7,n=(op>>9)&7;
+    jw_operand o;
+    uint32_t value;
+    int resolved;
+    if ((op&0xffc0)==0x4ec0) {
+        /* The target is an address, never read from; nothing is pushed. */
+        resolved=jw_op_resolve(m,s,mode,r,4,JW_EA_CONTROL,&o,address);
+        if (resolved<=0) return resolved<0 ? -1 : 0;
+        s->pc=o.address;
+        return 1;
+    }
+    resolved=jw_op_resolve(m,s,mode,r,2,JW_EA_DATA,&o,address);
+    if (resolved<=0) return resolved<0 ? -1 : 0;
+    if (!operand_source(m,s,&o,2,&value,address)) return -1;
+    if ((op&0xffc0)==0x44c0) {
+        /* Only the low five bits, the condition codes, are written. */
+        s->sr=(s->sr&~UINT32_C(31))|(value&31);
+        return 1;
+    }
+    /* MULS.W: signed 16 by 16 to 32 bits; the product is at most 2^30. */
+    value=(uint32_t)(signed16(value)*signed16(s->d[n]));
+    s->d[n]=value;
+    jw_move_flags(s,value,UINT32_C(0x80000000));
+    return 1;
+}
+static int unary_step(const jw_machine *m, jw_state *s, uint32_t op, uint32_t *address, jw_writes *writes)
+{
+    if ((op&0xf100)==0x0100 || (op&0xff00)==0x0800) return bit_step(m,s,op,address,writes);
+    if ((op&0xff00)==0x4000 || (op&0xffc0)==0x4800 || (op&0xf0c0)==0x50c0)
+        return rmw_unary_step(m,s,op,address,writes);
+    return jump_step(m,s,op,address);
+}
 int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
                         uint32_t *address, jw_writes *writes, jw_fault *fault_kind)
 {
@@ -532,6 +671,9 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
         if (done<=0) return done;
     } else if (logic_match(op)) {
         int done=logic_step(m,s,op,pc,address,writes,fault_kind);
+        if (done<=0) return done;
+    } else if (unary_match(op)) {
+        int done=unary_step(m,s,op,address,writes);
         if (done<=0) return done;
     } else if ((op&0xf1ff)==0x41f9 || (op&0xf1f8)==0x41e8 || (op&0xf1f8)==0x41f0) {
         /* LEA abs.L, d16(An) and d8(An,Xn). */
@@ -598,12 +740,6 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
         jw_move_flags(s,s->d[r]&255,0x80);
     } else if ((op&0xfff8)==0x4a40) {
         jw_move_flags(s,s->d[r]&65535,0x8000);
-    } else if ((op&0xfff8)==0x0800) {
-        /* BTST #imm,Dn: only Z changes. */
-        uint32_t bit;
-        *address=pc+2;if (!mem_extent(*address,2)) return -1;
-        bit=mem_read(m,*address,2)&31;s->pc+=2;
-        s->sr=(s->sr&~UINT32_C(4))|((s->d[r]>>bit)&1 ? 0u : 4u);
     } else if ((op&0xf1f8)==0xe080 || (op&0xf1f8)==0xe088 || (op&0xf1f8)==0xe188) {
         shift_long(s,op);
     } else if (group==8 || group==9 || group==11 || group==12 || group==13) {

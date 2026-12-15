@@ -126,6 +126,11 @@ enum { JW_EA_DN, JW_EA_AN, JW_EA_IND, JW_EA_POST, JW_EA_PRE, JW_EA_DISP, JW_EA_I
                                 JW_EA_MASK(JW_EA_DISP) | JW_EA_MASK(JW_EA_INDEX) | JW_EA_MASK(JW_EA_ABSW) | \
                                 JW_EA_MASK(JW_EA_ABSL))
 #define JW_EA_DATA_ALTERABLE (JW_EA_MEMORY_ALTERABLE | JW_EA_MASK(JW_EA_DN))
+/* Control modes, the only targets of JMP: no register direct, no (An)+, -(An) or
+ * immediate. */
+#define JW_EA_CONTROL (JW_EA_MASK(JW_EA_IND) | JW_EA_MASK(JW_EA_DISP) | JW_EA_MASK(JW_EA_INDEX) | \
+                       JW_EA_MASK(JW_EA_ABSW) | JW_EA_MASK(JW_EA_ABSL) | JW_EA_MASK(JW_EA_PCDISP) | \
+                       JW_EA_MASK(JW_EA_PCINDEX))
 
 typedef enum { JW_OPERAND_DN, JW_OPERAND_AN, JW_OPERAND_MEMORY, JW_OPERAND_IMMEDIATE } jw_operand_kind;
 typedef struct {
