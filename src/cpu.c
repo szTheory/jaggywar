@@ -47,6 +47,20 @@ static uint32_t sign_extend_word(uint32_t value)
     return value & 0x8000 ? value | UINT32_C(0xffff0000) : value;
 }
 static uint32_t *address_register(jw_state *s, uint32_t n) { return n==7 ? &s->sp : &s->a[n]; }
+/* SUB, SUBQ and NEG copy the borrow into X; CMP keeps X. */
+static uint32_t subtract_extend(jw_state *s, uint32_t a, uint32_t b, uint32_t mask)
+{
+    uint32_t v=(a-b)&mask;
+    jw_arithmetic_flags(s,a,b,v,mask,1);
+    s->sr=(s->sr&~UINT32_C(16))|((s->sr&1) ? 16u : 0u);
+    return v;
+}
+static uint32_t add_extend(jw_state *s, uint32_t a, uint32_t b, uint32_t mask)
+{
+    uint32_t v=(a+b)&mask;
+    jw_arithmetic_flags(s,a,b,v,mask,0);
+    return v;
+}
 
 /* Effective addresses used by MOVE: the mode field, with mode 7 split by its
  * register field. */
@@ -174,6 +188,51 @@ static int movem_pop(const jw_machine *m, jw_state *s, uint32_t mask, uint32_t b
     *address_register(s,base)=cursor;
     return 1;
 }
+/* <ea>,Rn forms. `opcode` is the line and operation mode; bit n of `modes`
+ * accepts source mode n. */
+static const struct { uint16_t opcode; uint8_t modes; } register_forms[] = {
+    {0xd040,1<<EA_DN},                                             /* ADD.W */
+    {0xd080,1<<EA_DN|1<<EA_AN|1<<EA_IND|1<<EA_DISP},               /* ADD.L */
+    {0xd1c0,1<<EA_DN|1<<EA_AN},                                    /* ADDA.L */
+    {0x9080,1<<EA_DN|1<<EA_AN},                                    /* SUB.L */
+    {0x91c0,1<<EA_DN|1<<EA_AN},                                    /* SUBA.L */
+    {0xb080,1<<EA_AN|1<<EA_DISP},                                  /* CMP.L */
+    {0xb1c0,1<<EA_AN},                                             /* CMPA.L */
+};
+static int register_step(const jw_machine *m, jw_state *s, uint32_t op, uint32_t *address)
+{
+    uint32_t form=op&0xf1c0,n=(op>>9)&7,r=op&7,mode=(op>>3)&7,v;
+    uint32_t size=(form&0x00c0)==0x0040 ? 2u : 4u,mask=size==2 ? 65535u : UINT32_MAX;
+    size_t i;
+    for (i=0;i<sizeof(register_forms)/sizeof(register_forms[0]);++i)
+        if (register_forms[i].opcode==form && (register_forms[i].modes>>mode&1)) break;
+    if (i==sizeof(register_forms)/sizeof(register_forms[0])) return 0;
+    if (mode==EA_DN) v=s->d[r]&mask;
+    else if (mode==EA_AN) v=*address_register(s,r)&mask;
+    else {
+        *address=*address_register(s,r);
+        if (mode==EA_DISP) {
+            *address=s->pc;
+            if (!mem_extent(*address,2)) return -1;
+            *address=*address_register(s,r)+sign_extend_word(mem_read(m,*address,2));
+            s->pc+=2;
+        }
+        if (!jw_bus_read(m,s,*address,size,&v)) return -1;
+    }
+    switch (form) {
+    case 0xd040: case 0xd080:
+        s->d[n]=(s->d[n]&~mask)|add_extend(s,s->d[n],v,mask);break;
+    case 0xd1c0: *address_register(s,n)+=v;break;
+    case 0x9080: s->d[n]=subtract_extend(s,s->d[n],v,mask);break;
+    case 0x91c0: *address_register(s,n)-=v;break;
+    case 0xb080: jw_arithmetic_flags(s,s->d[n],v,s->d[n]-v,mask,1);break;
+    default: {
+        uint32_t a=*address_register(s,n);
+        jw_arithmetic_flags(s,a,v,a-v,mask,1);break;
+    }
+    }
+    return 1;
+}
 int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
                         uint32_t *address, jw_writes *writes, jw_fault *fault_kind)
 {
@@ -211,13 +270,30 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
         s->d[r]=v;
         jw_move_flags(s,v,UINT32_C(0x80000000));
     } else if ((op&0xf1f8)==0x5140 || (op&0xf1f8)==0x5180) {
-        uint32_t q=n ? n : 8u,mask=(op&0x80) ? UINT32_MAX : 65535u,old=s->d[r],v=(old-q)&mask;
-        s->d[r]=(old&~mask)|v;jw_arithmetic_flags(s,old,q,v,mask,1);
-        /* SUBQ copies borrow into X; CMPI deliberately preserves X. */
-        s->sr=(s->sr&~UINT32_C(16))|((s->sr&1) ? 16u : 0u);
-    } else if (((op&0xf1f8)==0x5088 || (op&0xf1f8)==0x5188) && r<7) {
-        uint32_t q=n ? n : 8u;
-        s->a[r]=(op&0x100) ? s->a[r]-q : s->a[r]+q;
+        uint32_t q=n ? n : 8u,mask=(op&0x80) ? UINT32_MAX : 65535u;
+        s->d[r]=(s->d[r]&~mask)|subtract_extend(s,s->d[r],q,mask);
+    } else if ((op&0xf1f8)==0x5088 || (op&0xf1f8)==0x5188) {
+        uint32_t q=n ? n : 8u,*a=address_register(s,r);
+        *a=(op&0x100) ? *a-q : *a+q;
+    } else if ((op&0xf1ff)==0x50b9) {
+        /* ADDQ.L abs.L reads and writes RAM only. */
+        uint32_t q=n ? n : 8u,v;
+        *address=pc+2;if (!mem_extent(*address,4)) return -1;
+        *address=mem_read(m,*address,4);s->pc+=4;
+        if (!mem_extent(*address,4)) return -1;
+        v=add_extend(s,mem_read(m,*address,4),q,UINT32_MAX);
+        jw_writes_add(writes,*address,4,v);
+    } else if ((op&0xfff8)==0x0640 || (op&0xfff8)==0x0680) {
+        uint32_t size=(op&0x80) ? 4u : 2u,mask=size==2 ? 65535u : UINT32_MAX,v;
+        *address=pc+2;if (!mem_extent(*address,size)) return -1;
+        v=mem_read(m,*address,size);s->pc+=size;
+        s->d[r]=(s->d[r]&~mask)|add_extend(s,s->d[r],v,mask);
+    } else if ((op&0xfff8)==0x4400 || (op&0xfff8)==0x4480) {
+        uint32_t mask=(op&0x80) ? UINT32_MAX : 255u;
+        s->d[r]=(s->d[r]&~mask)|subtract_extend(s,0,s->d[r],mask);
+    } else if (group==9 || group==11 || group==13) {
+        int done=register_step(m,s,op,address);
+        if (done<=0) return done;
     } else if ((op&0xfff8)==0x0240) {
         uint32_t v;
         *address=pc+2;if (!mem_extent(*address,2)) return -1;
