@@ -365,45 +365,47 @@ static const uint16_t xmove_sr_refused[] = {0x40c8, 0x40fc};
 /* The words profile 4 accepts beyond profile 2, one row per instruction form (561
  * words: TRAP 16, CHK.W 424, MOVE from SR 50, MOVE to SR 52 besides the
  * immediate form profile 2 already runs, MOVE USP 16, and ANDI, ORI and EORI to
- * SR 3). FORM_VECTOR marks a row some hand row of this file executes; no corpus
- * slice pins an exception frame yet, so FORM_CORPUS is not set on any of them.
+ * SR 3). FORM_VECTOR marks a row some hand row of this file executes; FORM_CORPUS
+ * marks a row that equals a pair of the exceptions slice with a pinned count above
+ * zero (the breadth audit checks both directions).
  * The mask and value pairs are written from the instruction pages of the manual
  * (fixed bits and the data or data-alterable addressing modes). */
 static const breadth_form p4_added_rows[] = {
-    {"trap #n", 0xfff0, 0x4e40, 1, "PRM TRAP; vectors 32 to 47", FORM_VECTOR},
-    {"chkw Dn,Dn", 0xf1f8, 0x4180, 1, "PRM CHK", FORM_VECTOR},
-    {"chkw (An),Dn", 0xf1f8, 0x4190, 1, "PRM CHK", 0},
-    {"chkw (An)+,Dn", 0xf1f8, 0x4198, 1, "PRM CHK", FORM_VECTOR},
-    {"chkw -(An),Dn", 0xf1f8, 0x41a0, 1, "PRM CHK", 0},
-    {"chkw d16(An),Dn", 0xf1f8, 0x41a8, 2, "PRM CHK", 0},
-    {"chkw d8(An,Xn),Dn", 0xf1f8, 0x41b0, 2, "PRM CHK", 0},
-    {"chkw abs.w,Dn", 0xf1ff, 0x41b8, 2, "PRM CHK", 0},
-    {"chkw abs.l,Dn", 0xf1ff, 0x41b9, 3, "PRM CHK", 0},
-    {"chkw d16(PC),Dn", 0xf1ff, 0x41ba, 2, "PRM CHK", 0},
-    {"chkw d8(PC,Xn),Dn", 0xf1ff, 0x41bb, 2, "PRM CHK", 0},
-    {"chkw #imm,Dn", 0xf1ff, 0x41bc, 2, "PRM CHK", FORM_VECTOR},
-    {"movesr SR,Dn", 0xfff8, 0x40c0, 1, "PRM MOVE from SR", FORM_VECTOR},
-    {"movesr SR,(An)", 0xfff8, 0x40d0, 1, "PRM MOVE from SR", FORM_VECTOR},
-    {"movesr SR,(An)+", 0xfff8, 0x40d8, 1, "PRM MOVE from SR", 0},
-    {"movesr SR,-(An)", 0xfff8, 0x40e0, 1, "PRM MOVE from SR", FORM_VECTOR},
-    {"movesr SR,d16(An)", 0xfff8, 0x40e8, 2, "PRM MOVE from SR", 0},
-    {"movesr SR,d8(An,Xn)", 0xfff8, 0x40f0, 2, "PRM MOVE from SR", 0},
-    {"movesr SR,abs.w", 0xffff, 0x40f8, 2, "PRM MOVE from SR", 0},
-    {"movesr SR,abs.l", 0xffff, 0x40f9, 3, "PRM MOVE from SR", 0},
-    {"movetosr Dn,SR", 0xfff8, 0x46c0, 1, "PRM MOVE to SR", FORM_VECTOR},
-    {"movetosr (An),SR", 0xfff8, 0x46d0, 1, "PRM MOVE to SR", FORM_VECTOR},
-    {"movetosr (An)+,SR", 0xfff8, 0x46d8, 1, "PRM MOVE to SR", 0},
-    {"movetosr -(An),SR", 0xfff8, 0x46e0, 1, "PRM MOVE to SR", 0},
-    {"movetosr d16(An),SR", 0xfff8, 0x46e8, 2, "PRM MOVE to SR", 0},
-    {"movetosr d8(An,Xn),SR", 0xfff8, 0x46f0, 2, "PRM MOVE to SR", 0},
-    {"movetosr abs.w,SR", 0xffff, 0x46f8, 2, "PRM MOVE to SR", 0},
-    {"movetosr abs.l,SR", 0xffff, 0x46f9, 3, "PRM MOVE to SR", 0},
-    {"movetosr d16(PC),SR", 0xffff, 0x46fa, 2, "PRM MOVE to SR", 0},
-    {"movetosr d8(PC,Xn),SR", 0xffff, 0x46fb, 2, "PRM MOVE to SR", 0},
-    {"moveusp An,USP and USP,An", 0xfff0, 0x4e60, 1, "PRM MOVE USP", FORM_VECTOR},
-    {"andi #imm,SR", 0xffff, 0x027c, 2, "PRM ANDI to SR", FORM_VECTOR},
-    {"ori #imm,SR", 0xffff, 0x007c, 2, "PRM ORI to SR", FORM_VECTOR},
-    {"eori #imm,SR", 0xffff, 0x0a7c, 2, "PRM EORI to SR", FORM_VECTOR},
+    {"trap #n", 0xfff0, 0x4e40, 1, "PRM TRAP; vectors 32 to 47", FORM_CORPUS | FORM_VECTOR},
+    {"chkw Dn,Dn", 0xf1f8, 0x4180, 1, "PRM CHK", FORM_CORPUS | FORM_VECTOR},
+    {"chkw (An),Dn", 0xf1f8, 0x4190, 1, "PRM CHK", FORM_CORPUS},
+    {"chkw (An)+,Dn", 0xf1f8, 0x4198, 1, "PRM CHK", FORM_CORPUS | FORM_VECTOR},
+    {"chkw -(An),Dn", 0xf1f8, 0x41a0, 1, "PRM CHK", FORM_CORPUS},
+    {"chkw d16(An),Dn", 0xf1f8, 0x41a8, 2, "PRM CHK", FORM_CORPUS},
+    {"chkw d8(An,Xn),Dn", 0xf1f8, 0x41b0, 2, "PRM CHK", FORM_CORPUS},
+    {"chkw abs.w,Dn", 0xf1ff, 0x41b8, 2, "PRM CHK", FORM_CORPUS},
+    {"chkw abs.l,Dn", 0xf1ff, 0x41b9, 3, "PRM CHK", FORM_CORPUS},
+    {"chkw d16(PC),Dn", 0xf1ff, 0x41ba, 2, "PRM CHK", FORM_CORPUS},
+    {"chkw d8(PC,Xn),Dn", 0xf1ff, 0x41bb, 2, "PRM CHK", FORM_CORPUS},
+    {"chkw #imm,Dn", 0xf1ff, 0x41bc, 2, "PRM CHK", FORM_CORPUS | FORM_VECTOR},
+    {"movesr SR,Dn", 0xfff8, 0x40c0, 1, "PRM MOVE from SR", FORM_CORPUS | FORM_VECTOR},
+    {"movesr SR,(An)", 0xfff8, 0x40d0, 1, "PRM MOVE from SR", FORM_CORPUS | FORM_VECTOR},
+    {"movesr SR,(An)+", 0xfff8, 0x40d8, 1, "PRM MOVE from SR", FORM_CORPUS},
+    {"movesr SR,-(An)", 0xfff8, 0x40e0, 1, "PRM MOVE from SR", FORM_CORPUS | FORM_VECTOR},
+    {"movesr SR,d16(An)", 0xfff8, 0x40e8, 2, "PRM MOVE from SR", FORM_CORPUS},
+    {"movesr SR,d8(An,Xn)", 0xfff8, 0x40f0, 2, "PRM MOVE from SR", FORM_CORPUS},
+    {"movesr SR,abs.w", 0xffff, 0x40f8, 2, "PRM MOVE from SR", FORM_CORPUS},
+    {"movesr SR,abs.l", 0xffff, 0x40f9, 3, "PRM MOVE from SR", FORM_CORPUS},
+    {"movetosr Dn,SR", 0xfff8, 0x46c0, 1, "PRM MOVE to SR", FORM_CORPUS | FORM_VECTOR},
+    {"movetosr (An),SR", 0xfff8, 0x46d0, 1, "PRM MOVE to SR", FORM_CORPUS | FORM_VECTOR},
+    {"movetosr (An)+,SR", 0xfff8, 0x46d8, 1, "PRM MOVE to SR", FORM_CORPUS},
+    {"movetosr -(An),SR", 0xfff8, 0x46e0, 1, "PRM MOVE to SR", FORM_CORPUS},
+    {"movetosr d16(An),SR", 0xfff8, 0x46e8, 2, "PRM MOVE to SR", FORM_CORPUS},
+    {"movetosr d8(An,Xn),SR", 0xfff8, 0x46f0, 2, "PRM MOVE to SR", FORM_CORPUS},
+    {"movetosr abs.w,SR", 0xffff, 0x46f8, 2, "PRM MOVE to SR", FORM_CORPUS},
+    {"movetosr abs.l,SR", 0xffff, 0x46f9, 3, "PRM MOVE to SR", FORM_CORPUS},
+    {"movetosr d16(PC),SR", 0xffff, 0x46fa, 2, "PRM MOVE to SR", FORM_CORPUS},
+    {"movetosr d8(PC,Xn),SR", 0xffff, 0x46fb, 2, "PRM MOVE to SR", FORM_CORPUS},
+    {"moveusp An,USP", 0xfff8, 0x4e60, 1, "PRM MOVE USP", FORM_CORPUS | FORM_VECTOR},
+    {"moveusp USP,An", 0xfff8, 0x4e68, 1, "PRM MOVE USP", FORM_CORPUS | FORM_VECTOR},
+    {"andi #imm,SR", 0xffff, 0x027c, 2, "PRM ANDI to SR", FORM_CORPUS | FORM_VECTOR},
+    {"ori #imm,SR", 0xffff, 0x007c, 2, "PRM ORI to SR", FORM_CORPUS | FORM_VECTOR},
+    {"eori #imm,SR", 0xffff, 0x0a7c, 2, "PRM EORI to SR", FORM_CORPUS | FORM_VECTOR},
 };
 #define P4_ADDED_ROWS ((unsigned)(sizeof(p4_added_rows)/sizeof(p4_added_rows[0])))
 
@@ -412,13 +414,13 @@ static const breadth_form p4_added_rows[] = {
  * profile 2 already accepts or refuses. A row may match words of profiles 2 and
  * 3, never an added word. */
 static const breadth_form p4_class_rows[] = {
-    {"line-A", 0xf000, 0xa000, 1, "PRM table 8-2; vector 10", FORM_VECTOR},
-    {"line-F", 0xf000, 0xf000, 1, "PRM table 8-2; vector 11", FORM_VECTOR},
-    {"trapv", 0xffff, 0x4e76, 1, "PRM TRAPV; vector 7", FORM_VECTOR},
-    {"reset", 0xffff, 0x4e70, 1, "PRM RESET; privileged", FORM_VECTOR},
-    {"stop #imm", 0xffff, 0x4e72, 2, "PRM STOP; privileged", FORM_VECTOR},
-    {"rte", 0xffff, 0x4e73, 1, "PRM RTE; privileged", FORM_VECTOR},
-    {"move #imm,SR", 0xffff, 0x46fc, 2, "PRM MOVE to SR; privileged", FORM_VECTOR},
+    {"line-A", 0xf000, 0xa000, 1, "PRM table 8-2; vector 10", FORM_CORPUS | FORM_VECTOR},
+    {"line-F", 0xf000, 0xf000, 1, "PRM table 8-2; vector 11", FORM_CORPUS | FORM_VECTOR},
+    {"trapv", 0xffff, 0x4e76, 1, "PRM TRAPV; vector 7", FORM_CORPUS | FORM_VECTOR},
+    {"reset", 0xffff, 0x4e70, 1, "PRM RESET; privileged", FORM_CORPUS | FORM_VECTOR},
+    {"stop #imm", 0xffff, 0x4e72, 2, "PRM STOP; privileged", FORM_CORPUS | FORM_VECTOR},
+    {"rte", 0xffff, 0x4e73, 1, "PRM RTE; privileged", FORM_CORPUS | FORM_VECTOR},
+    {"move #imm,SR", 0xffff, 0x46fc, 2, "PRM MOVE to SR; privileged", FORM_CORPUS | FORM_VECTOR},
 };
 #define P4_CLASS_ROWS ((unsigned)(sizeof(p4_class_rows)/sizeof(p4_class_rows[0])))
 

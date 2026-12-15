@@ -19,7 +19,9 @@ typedef struct {
     int exact_status;
     pair_rule pairs[MAX_PAIRS];
 } family_rule;
-typedef struct { const family_rule *families; unsigned count; } slice_rule;
+/* `profile` is the machine profile a slice replays on; `maximum` is the most cases the
+ * generator selects per family of the slice. */
+typedef struct { const family_rule *families; unsigned count; unsigned profile, maximum; } slice_rule;
 
 /* Slice 0: tests/data/m68000-slice.bin (set base). */
 static const family_rule base_families[] = {
@@ -286,14 +288,45 @@ static const family_rule shift_families[] = {
     {"ROXR.l", 200, 4, 0, {{0xf1f8,0xe090,100}, {0xf1f8,0xe0b0,100}}}
 };
 
+/* Slice 6: tests/data/m68000-exceptions-1.bin (set exceptions). Replayed on the exceptions
+ * profile with the mode of each case kept: a case that ends in an exception frame is expected
+ * content and the frame is compared with every other written word. */
+static const family_rule exceptions_families[] = {
+    {"TRAP.p4", 100, 4, 1, {{0xfff0,0x4e40,100}}},
+    {"TRAPV.p4", 100, 4, 1, {{0xffff,0x4e76,100}}},
+    {"ILLEGAL_LINEA.p4", 100, 4, 1, {{0xf000,0xa000,100}}},
+    {"ILLEGAL_LINEF.p4", 100, 4, 1, {{0xf000,0xf000,100}}},
+    {"CHK.p4", 100, 4, 1, {
+        {0xf1f8,0x4180,10}, {0xf1f8,0x4190,9}, {0xf1f8,0x4198,9}, {0xf1f8,0x41a0,9},
+        {0xf1f8,0x41a8,9}, {0xf1f8,0x41b0,9}, {0xf1ff,0x41b8,9}, {0xf1ff,0x41b9,9},
+        {0xf1ff,0x41ba,9}, {0xf1ff,0x41bb,9}, {0xf1ff,0x41bc,9}}},
+    {"ANDItoSR.p4", 100, 4, 1, {{0xffff,0x027c,100}}},
+    {"ORItoSR.p4", 100, 4, 1, {{0xffff,0x007c,100}}},
+    {"EORItoSR.p4", 100, 4, 1, {{0xffff,0x0a7c,100}}},
+    {"MOVEtoSR.p4", 100, 4, 1, {
+        {0xfff8,0x46c0,10}, {0xfff8,0x46d0,9}, {0xfff8,0x46d8,9}, {0xfff8,0x46e0,9},
+        {0xfff8,0x46e8,9}, {0xfff8,0x46f0,9}, {0xffff,0x46f8,9}, {0xffff,0x46f9,9},
+        {0xffff,0x46fa,9}, {0xffff,0x46fb,9}, {0xffff,0x46fc,9}}},
+    {"MOVEfromSR.p4", 100, 4, 1, {
+        {0xfff8,0x40c0,14}, {0xfff8,0x40d0,14}, {0xfff8,0x40d8,14}, {0xfff8,0x40e0,14},
+        {0xfff8,0x40e8,13}, {0xfff8,0x40f0,13}, {0xffff,0x40f8,11}, {0xffff,0x40f9,7}}},
+    {"MOVEtoUSP.p4", 100, 4, 1, {{0xfff8,0x4e60,100}}},
+    {"MOVEfromUSP.p4", 100, 4, 1, {{0xfff8,0x4e68,100}}},
+    {"RESET.frame", 100, 4, 1, {{0xffff,0x4e70,100}}},
+    {"STOP.frame", 100, 4, 1, {{0xffff,0x4e72,100}}},
+    {"STOP.run", 100, 0, 1, {{0xffff,0x4e72,100}}},
+    {"RTE.p4", 100, 4, 1, {{0xffff,0x4e73,100}}}
+};
+
 #define PIN_COUNT(table) ((unsigned)(sizeof(table)/sizeof((table)[0])))
 static const slice_rule slice_table[] = {
-    {base_families, PIN_COUNT(base_families)},
-    {tracer_families, PIN_COUNT(tracer_families)},
-    {stack_families, PIN_COUNT(stack_families)},
-    {ea_families, PIN_COUNT(ea_families)},
-    {unary_families, PIN_COUNT(unary_families)},
-    {shift_families, PIN_COUNT(shift_families)}
+    {base_families, PIN_COUNT(base_families), 2, 200},
+    {tracer_families, PIN_COUNT(tracer_families), 2, 200},
+    {stack_families, PIN_COUNT(stack_families), 2, 200},
+    {ea_families, PIN_COUNT(ea_families), 2, 200},
+    {unary_families, PIN_COUNT(unary_families), 2, 200},
+    {shift_families, PIN_COUNT(shift_families), 2, 200},
+    {exceptions_families, PIN_COUNT(exceptions_families), 4, 100}
 };
 #define SLICES PIN_COUNT(slice_table)
 

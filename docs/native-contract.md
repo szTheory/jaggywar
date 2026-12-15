@@ -410,8 +410,8 @@ the BTST source file again and leaves out the pair the first slice already
 lists (BTST #imm,Dn). Cases left out are raised address errors only: NEGX.w 963,
 NEGX.l 957, JMP 1,228, MULS 952 and MOVE to CCR 996, plus 40 BTST cases of the
 pair that belongs to the first slice (addressing mode not listed); privilege,
-written status and divide by zero remove none. TAS and TRAPV are not in the
-vendored corpus because the upstream marks both as not verified. The cases are
+written status and divide by zero remove none. TAS and TRAPV are not in these
+slices because the upstream marks both as not verified. The cases are
 MAME-generated and MIT-licensed (`tests/SingleStepTests-MIT.txt`) like the other
 slices.
 
@@ -428,9 +428,38 @@ files that belong to that pair are left out as addressing mode not listed. Every
 pair is one form and its compared count is pinned. Cases left out are raised
 address errors of the memory forms only: ASL.w 279, ASR.w 283, LSL.w 262, LSR.w
 288, ROL.w 291, ROR.w 297, ROXL.w 272 and ROXR.w 276; privilege, written status
-and divide by zero remove none. The slices together are 2,411,445 bytes
-(about 2.3 MiB). The cases are MAME-generated and MIT-licensed
+and divide by zero remove none. With the exceptions slice described
+below the slices together are 2,623,198 bytes (about 2.5 MiB). The cases are MAME-generated and MIT-licensed
 (`tests/SingleStepTests-MIT.txt`) like the other slices.
+
+The sixth addition is `tests/data/m68000-exceptions-1.bin` (SHA-256
+`166a838cb731782a59e378f8469f2dc2a565439b45b80eaf8b2fa3733d4f2349`) from the
+same upstream commit, written with `--set exceptions`. Unlike the earlier slices
+it keeps the cases that end in an exception frame, among them the privilege
+violation, and it replays on the exceptions profile (profile 4) with the status
+register and both stack pointers of the case as recorded, so user-mode cases stay
+in user mode. It holds 16 families with 100 compared cases each, 1,600 in all:
+TRAP, TRAPV, line-A, line-F, CHK.W over the 11 data modes, ANDI, ORI and EORI to
+SR, MOVE to SR over the 11 data modes, MOVE from SR over the 8 data-alterable
+modes, MOVE to and from USP, RESET, STOP in two families (the frame cases and the
+executed cases, which end at different program counters) and RTE. Of the 1,600
+compared cases 1,106 end in an exception frame and 494 execute; 961 start in
+user mode. Each frame case compares the registers, both stack pointers, the
+status register, the next program counter (the handler address read from the
+vector) and every written RAM word, the six frame bytes included. Cases left out,
+by reason: 3,733 of the other kind than the family keeps (the supervisor RESET
+cases, which profile 4 does not implement, among them, and the STOP cases that
+belong to the other family), 3,013 raised address errors and 18,023 whose
+initial, final or restored status register has the trace bit or bits outside
+0x271f (the machine refuses those); privilege and divide by zero remove none
+because privilege frames are the evidence there and the upstream has no zero
+divide frames. Only one RTE case that executes survives the status filter,
+because the upstream draws random restored status registers; the RTE evidence of
+this slice is therefore almost entirely the privilege violation. The slice is
+sampling evidence from one emulator and is not independent silicon evidence.
+Its TRAPV cases in particular are sampling only, because the upstream says its
+TRAPV cases are not verified; the manual-derived vectors stay the primary
+evidence for TRAPV.
 
 The shifts and rotates follow the manual's operation diagrams. A register count
 is the value of the count register modulo 64, an immediate count field of 0 means
@@ -471,7 +500,7 @@ no flag. A bit operation takes its bit number modulo 32 on a data register and
 modulo 8 on memory, and changes only Z. JMP pushes nothing; an odd or out-of-RAM
 target faults with no state change. MOVE to CCR writes only the low five bits.
 
-TAS and TRAPV are not in the vendored corpus because the upstream marks both as
+TAS is not in the first five slices and TRAPV only in the exceptions slice, as sampling evidence, because the upstream marks both as
 not verified; their evidence is the hand vectors written from the manual. TAS
 performs its read-modify-write as an ordinary RAM read then write; the bus
 behavior of a locked cycle on this machine's devices is not claimed.
@@ -487,7 +516,9 @@ hand-derived vector covers it, and `MOVE.L #imm,abs.L` has one case.
 The harness takes A7 from SSP or USP by the initial S bit, forces S and clears T
 and unused bits in the initial SR. Upstream PC values are four bytes past the
 instruction address, except that the final PC of STOP is already the next
-instruction address. Instruction bytes and RAM are used as recorded. It runs through a flat 24-bit memory that exists only in a test build
+instruction address. These rules apply to the slices that replay on profile 2.
+The exceptions slice replays on profile 4 and keeps the initial status register,
+so S and the stack pointer in use come from the case. Instruction bytes and RAM are used as recorded. It runs through a flat 24-bit memory that exists only in a test build
 and is not in the shipped library. To regenerate the slice, download the listed
 files into a new directory outside the repository and run
 
@@ -498,6 +529,7 @@ python3 -I tools/make_m68000_slice.py --set stack CORPUS_DIRECTORY tests/data/m6
 python3 -I tools/make_m68000_slice.py --set ea CORPUS_DIRECTORY tests/data/m68000-breadth-3.bin
 python3 -I tools/make_m68000_slice.py --set unary CORPUS_DIRECTORY tests/data/m68000-breadth-4.bin
 python3 -I tools/make_m68000_slice.py --set shifts CORPUS_DIRECTORY tests/data/m68000-breadth-5.bin
+python3 -I tools/make_m68000_slice.py --set exceptions CORPUS_DIRECTORY tests/data/m68000-exceptions-1.bin
 ```
 
 The script lists the files a set needs with `--list-sources SET`.
@@ -559,17 +591,19 @@ selection, by reason.
 | `m68000-breadth-3.bin` | 323,406 | `cfd51263e8c9a0c6f3c25e1b4bdeb4dc7e8f9a80b5496f7ca142bc14e57a5e2e` | 13 | 2,600 | 789, 0, 9,079, 0, 0 |
 | `m68000-breadth-4.bin` | 284,946 | `e05a932bc605e07dddc2bd48fa6ab0168a43def2dc1505d585fdd434b96fc82c` | 12 | 2,400 | 40, 0, 5,096, 0, 0 |
 | `m68000-breadth-5.bin` | 548,852 | `2c46ac6a3d2e877962747845c3e2f8f095724620bdc4ac94978a7b3f5bf3cf56` | 24 | 4,800 | 3,734, 0, 2,248, 0, 0 |
+| `m68000-exceptions-1.bin` | 211,753 | `166a838cb731782a59e378f8469f2dc2a565439b45b80eaf8b2fa3733d4f2349` | 16 | 1,600 | 3,733, 0, 3,013, 18,023, 0 |
 
-The six slices are 2,411,445 bytes in all. The rights note is the same for every
-slice: the SingleStepTests MIT notice shipped as `tests/SingleStepTests-MIT.txt`
-covers the vendored data.
+The seven slices are 2,623,198 bytes in all. The exceptions slice replays on
+profile 4 only. The rights note is the same for every slice: the SingleStepTests
+MIT notice shipped as `tests/SingleStepTests-MIT.txt` covers the vendored data.
 
 - The corpus is generated by MAME. It is one emulator's behavior, not a second
   independent implementation, and no second-emulator differential was run.
   Matching it is regression and sampling evidence, not proof of silicon
   behavior.
-- TAS and TRAPV are not in the vendored corpus because the upstream marks both as
-  not verified. Their evidence is hand-derived vectors from the manual.
+- TAS is not in the vendored corpus because the upstream marks it as not
+  verified. TRAPV is in the exceptions slice as sampling evidence only, for the
+  same reason; the evidence of both is the hand-derived vectors from the manual.
 - Where the manual leaves a flag undefined, the decoder follows the corpus: N and
   V of ABCD and SBCD, and N and Z of a DIVS overflow. The hand vectors state those
   values but do not present them as manual evidence.

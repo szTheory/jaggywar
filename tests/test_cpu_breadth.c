@@ -18,6 +18,7 @@
 #include "cpu_breadth.h"
 #include "cpu_pairs.h"
 #include "m68000_pins.h"
+#include "cpu_exceptions.h"
 
 /* Every base register starts as set in cpu_rows.h; the condition codes start
  * from 0x271f (X N Z V C all set) unless a row says otherwise, so each effect
@@ -1858,7 +1859,7 @@ static int partial_commit(jw_machine *m, jw_machine *before)
 #define AUDIT_MAX_TEXT (4u << 20)
 
 enum { AUDIT_NONE, AUDIT_DROP_FLAG, AUDIT_DUPLICATE_ROW, AUDIT_HIDE_VECTOR, AUDIT_DROP_DIGEST,
-       AUDIT_WRONG_FIGURE, AUDIT_STRUCTURE_ONLY, AUDIT_LEAVE_PENDING };
+       AUDIT_WRONG_FIGURE, AUDIT_STRUCTURE_ONLY, AUDIT_LEAVE_PENDING, AUDIT_DROP_CLASS_ROW };
 
 /* The whole of a text file below a directory, or NULL. */
 static char *audit_read(const char *directory, const char *name)
@@ -1968,8 +1969,8 @@ static int audit_a(const breadth_form *forms, unsigned count)
     return 0;
 }
 
-/* (b) Each corpus-flagged row equals exactly one pinned pair of slices 1 to 5, and each such
- * pair equals exactly one corpus-flagged row. */
+/* (b) Each corpus-flagged row equals exactly one pinned pair of the profile 2 slices after
+ * the first, and each such pair equals exactly one corpus-flagged row. */
 static int audit_b(const breadth_form *forms, unsigned count)
 {
     unsigned s, f, i, k, rows_checked = 0, pairs_checked = 0, aliases = 0;
@@ -1978,7 +1979,7 @@ static int audit_b(const breadth_form *forms, unsigned count)
         if (!(forms[k].flags & FORM_CORPUS)) continue;
         ++rows_checked;
         for (s = AUDIT_FIRST_SLICE; s < SLICES; ++s)
-            for (f = 0; f < slice_table[s].count; ++f)
+            for (f = 0; f < slice_table[s].count && slice_table[s].profile != 4; ++f)
                 for (i = 0; i < MAX_PAIRS && slice_table[s].families[f].pairs[i].mask; ++i) {
                     const pair_rule *pair = &slice_table[s].families[f].pairs[i];
                     if (pair->cases && pair->mask == forms[k].mask && pair->value == forms[k].value) ++matches;
@@ -1989,7 +1990,7 @@ static int audit_b(const breadth_form *forms, unsigned count)
         }
     }
     for (s = AUDIT_FIRST_SLICE; s < SLICES; ++s)
-        for (f = 0; f < slice_table[s].count; ++f) {
+        for (f = 0; f < slice_table[s].count && slice_table[s].profile != 4; ++f) {
             const family_rule *family = &slice_table[s].families[f];
             size_t length = strlen(family->name);
             for (i = 0; i < MAX_PAIRS && family->pairs[i].mask; ++i) {
@@ -2008,8 +2009,74 @@ static int audit_b(const breadth_form *forms, unsigned count)
                 if (length && family->name[length - 1] == '+') ++aliases;
             }
         }
-    printf("audit_b ok: %u corpus rows and %u pinned pairs of slices %u to %u pair one to one (%u pairs of alias families)\n",
-           rows_checked, pairs_checked, AUDIT_FIRST_SLICE, (unsigned)SLICES - 1u, aliases);
+    printf("audit_b ok: %u corpus rows and %u pinned pairs of the profile 2 slices from %u pair one to one (%u pairs of alias families)\n",
+           rows_checked, pairs_checked, AUDIT_FIRST_SLICE, aliases);
+    return 0;
+}
+
+/* (b) for the exceptions profile: the rows of the two profile 4 tables (the added words and
+ * the exemption classes) against the pinned pairs of the slices that replay on profile 4.
+ * Each row flagged FORM_CORPUS equals exactly one nonzero pair, each nonzero pair equals
+ * exactly one corpus-flagged row and every row carries a flag. A family named .run repeats
+ * the pair of its .frame sibling (one source file, two final-program-counter conventions)
+ * and counts with it. `dropped` is the class row a control removes; `unflagged` the row a
+ * control strips of its corpus flag. Neither is applied when negative. */
+static int audit_b_profile4(int dropped, int unflagged)
+{
+    breadth_form forms[P4_ADDED_ROWS + P4_CLASS_ROWS];
+    unsigned count = 0, s, f, i, k, rows_checked = 0, pairs_checked = 0, twins = 0, class_rows = 0;
+    for (i = 0; i < P4_ADDED_ROWS; ++i) forms[count++] = p4_added_rows[i];
+    for (i = 0; i < P4_CLASS_ROWS; ++i) {
+        if ((int)i == dropped) continue;
+        forms[count++] = p4_class_rows[i];
+        ++class_rows;
+    }
+    if (unflagged >= 0) forms[unflagged].flags &= ~(unsigned)FORM_CORPUS;
+    for (k = 0; k < count; ++k) {
+        unsigned matches = 0;
+        if (!(forms[k].flags & (FORM_CORPUS | FORM_VECTOR))) {
+            fprintf(stderr, "audit_b: profile 4 row %s carries no evidence flag\n", forms[k].name);
+            return 1;
+        }
+        if (!(forms[k].flags & FORM_CORPUS)) continue;
+        ++rows_checked;
+        for (s = 0; s < SLICES; ++s)
+            for (f = 0; f < slice_table[s].count && slice_table[s].profile == 4; ++f) {
+                const family_rule *family = &slice_table[s].families[f];
+                const size_t length = strlen(family->name);
+                if (length > 4 && !strcmp(family->name + length - 4, ".run")) continue;
+                for (i = 0; i < MAX_PAIRS && family->pairs[i].mask; ++i)
+                    if (family->pairs[i].cases && family->pairs[i].mask == forms[k].mask &&
+                        family->pairs[i].value == forms[k].value) ++matches;
+            }
+        if (matches != 1) {
+            fprintf(stderr, "audit_b: profile 4 corpus row %s equals %u pinned pairs, not one\n", forms[k].name,
+                    matches);
+            return 1;
+        }
+    }
+    for (s = 0; s < SLICES; ++s)
+        for (f = 0; f < slice_table[s].count && slice_table[s].profile == 4; ++f) {
+            const family_rule *family = &slice_table[s].families[f];
+            const size_t length = strlen(family->name);
+            const int twin = length > 4 && !strcmp(family->name + length - 4, ".run");
+            for (i = 0; i < MAX_PAIRS && family->pairs[i].mask; ++i) {
+                unsigned matches = 0;
+                if (!family->pairs[i].cases) continue;
+                for (k = 0; k < count; ++k)
+                    if ((forms[k].flags & FORM_CORPUS) && forms[k].mask == family->pairs[i].mask &&
+                        forms[k].value == family->pairs[i].value) ++matches;
+                if (matches != 1) {
+                    fprintf(stderr, "audit_b: slice %u family %s pair %04x/%04x equals %u corpus rows, not one\n", s,
+                            family->name, (unsigned)family->pairs[i].mask, (unsigned)family->pairs[i].value, matches);
+                    return 1;
+                }
+                if (twin) ++twins;
+                else ++pairs_checked;
+            }
+        }
+    printf("audit_b ok: %u profile 4 corpus rows and %u pinned pairs pair one to one (%u twin pairs of run families); class_rows=%u\n",
+           rows_checked, pairs_checked, twins, class_rows);
     return 0;
 }
 
@@ -2205,6 +2272,7 @@ static int audit(int argc, char **argv)
         else if (control == AUDIT_NONE && !strcmp(argv[i], "--wrong-figure")) control = AUDIT_WRONG_FIGURE;
         else if (control == AUDIT_NONE && !strcmp(argv[i], "--structure-only")) control = AUDIT_STRUCTURE_ONLY;
         else if (control == AUDIT_NONE && !strcmp(argv[i], "--leave-pending")) control = AUDIT_LEAVE_PENDING;
+        else if (control == AUDIT_NONE && !strcmp(argv[i], "--drop-class-row")) control = AUDIT_DROP_CLASS_ROW;
         else return audit_fail("audit_usage", "unknown argument");
     }
     (void)&pair_matches; /* the pair table's helper is unused here; its header stays unchanged */
@@ -2256,6 +2324,7 @@ static int audit(int argc, char **argv)
     }
     status |= audit_a(forms, count);
     status |= audit_b(forms, count);
+    status |= audit_b_profile4(control == AUDIT_DROP_CLASS_ROW ? 0 : -1, -1);
     status |= audit_c(m, other, forms, count, hidden);
     status |= audit_d(contract, command_script);
     status |= audit_e(page, forms, count);

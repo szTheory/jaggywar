@@ -12,8 +12,12 @@
  * The slices are bound by order to the tables in m68000_pins.h and their number
  * must equal the table length. The last nine are controls that must make the
  * comparison fail; --slice N aims a control at slice N (default 0, and 1 for
- * --drop-form). A structure-only slice takes every structural step but is not
- * replayed through the machine. */
+ * --drop-form, which needs a slice that replays on profile 2). A structure-only
+ * slice takes every structural step but is not replayed through the machine.
+ * A slice whose table row names profile 4 replays on the exceptions profile with the
+ * status register and both stack pointers of each case as recorded, so a case that
+ * ends in an exception frame is compared with the frame bytes; the other slices
+ * replay on profile 2 with the supervisor mode forced. */
 #include "cpu.h"
 #include "opcode_classes.h"
 #include <stdio.h>
@@ -25,7 +29,6 @@
 #define MAX_STORES 256u
 #define MAX_SLICE_BYTES (4u*1024u*1024u)
 #define MAX_FAMILIES 64u
-#define SELECTED_MAXIMUM 200u
 #define UPSTREAM_COMMIT "64b253116a3de04aaac4346c43680960dc9b67e5"
 
 enum { REG_D0, REG_A0 = 8, REG_USP = 15, REG_SSP, REG_SR, REG_PC, REGISTERS };
@@ -36,8 +39,12 @@ typedef struct { uint32_t address, word; } ram_word;
 enum { MODE_NOT_LISTED, PRIVILEGE, ADDRESS_ERROR, UNSUPPORTED_STATUS, DIVIDE_BY_ZERO, REASONS };
 enum { UNDAMAGED, WRONG_PAIR, REPEAT_CASE, UNUSED_CASE, WRONG_FAMILY };
 typedef struct {
-    uint32_t total, filtered[REASONS], kept, selected, compared;
+    uint32_t total, filtered[REASONS], kept, selected, compared, user_mode;
 } family_counts;
+/* How a slice is replayed: on profile 2 with the supervisor mode forced, on profile 4
+ * with the same forcing, or on profile 4 with the status register and both stack
+ * pointers of the case kept. */
+enum { REPLAY_P2, REPLAY_P4_FORCED, REPLAY_P4_EXACT };
 
 /* The upstream final RAM list is the initial list updated by `written`. */
 typedef struct {
@@ -104,20 +111,25 @@ static const ram_word *find_word(const ram_word *list, unsigned count, uint32_t 
         if (list[i].address == address) return &list[i];
     return NULL;
 }
-static int compare(const corpus_case *c, const jw_machine *m)
+static int compare(const corpus_case *c, const jw_machine *m, int replay)
 {
     static const char *const names[] = {"d0","d1","d2","d3","d4","d5","d6","d7","a0","a1","a2","a3","a4","a5","a6"};
     const jw_state *s = &m->state;
-    const uint32_t stack = (c->initial[REG_SR] & 0x2000) ? REG_SSP : REG_USP;
-    const uint32_t sr = c->family->exact_status ? c->final[REG_SR] : (c->final[REG_SR] | 0x2000) & 0x271f;
+    const int exact = replay == REPLAY_P4_EXACT;
+    const uint32_t sr = (c->family->exact_status || exact) ? c->final[REG_SR] : (c->final[REG_SR] | 0x2000) & 0x271f;
+    /* The active pointer of the final mode, and in the profile 4 passes the other one. */
+    const int final_supervisor = exact ? (c->final[REG_SR] & 0x2000) != 0 : (c->initial[REG_SR] & 0x2000) != 0;
+    const uint32_t stack = final_supervisor ? REG_SSP : REG_USP, other = final_supervisor ? REG_USP : REG_SSP;
     const uint32_t pc = c->final[REG_PC]-c->family->bias;
-    const uint32_t stopped = !strcmp(c->family->name, "STOP");
+    const uint32_t stopped = !strcmp(c->family->name, "STOP") || !strcmp(c->family->name, "STOP.run");
     unsigned i;
     for (i = 0; i < 8; ++i)
         if (s->d[i] != c->final[REG_D0+i]) return mismatch(c, names[i], c->final[REG_D0+i], s->d[i]);
     for (i = 0; i < 7; ++i)
         if (s->a[i] != c->final[REG_A0+i]) return mismatch(c, names[8+i], c->final[REG_A0+i], s->a[i]);
     if (s->sp != c->final[stack]) return mismatch(c, "sp", c->final[stack], s->sp);
+    if (replay != REPLAY_P2 && s->inactive_sp != c->final[other])
+        return mismatch(c, "inactive_sp", c->final[other], s->inactive_sp);
     if (s->sr != sr) return mismatch(c, "sr", sr, s->sr);
     if (s->pc != pc) return mismatch(c, "pc", pc, s->pc);
     if (s->stopped != stopped) return mismatch(c, "stopped", stopped, s->stopped);
@@ -138,9 +150,11 @@ static int compare(const corpus_case *c, const jw_machine *m)
     return 1;
 }
 /* One instruction on one reused machine; only touched memory is cleared. */
-static int run_case(jw_machine *m, const corpus_case *c)
+static int run_case(jw_machine *m, const corpus_case *c, int replay)
 {
-    const uint32_t stack = (c->initial[REG_SR] & 0x2000) ? REG_SSP : REG_USP;
+    const int exact = replay == REPLAY_P4_EXACT;
+    const int supervisor = (c->initial[REG_SR] & 0x2000) != 0;
+    const uint32_t stack = supervisor ? REG_SSP : REG_USP, other = supervisor ? REG_USP : REG_SSP;
     unsigned i;
     int ok;
     for (i = 0; i < c->initial_count; ++i) put_word(c->initial_ram[i].address, c->initial_ram[i].word);
@@ -148,9 +162,10 @@ static int run_case(jw_machine *m, const corpus_case *c)
     memcpy(m->state.d, &c->initial[REG_D0], sizeof(m->state.d));
     memcpy(m->state.a, &c->initial[REG_A0], sizeof(m->state.a));
     m->state.sp = c->initial[stack];
-    m->state.sr = (c->initial[REG_SR] | 0x2000) & 0x271f;
+    m->state.inactive_sp = replay == REPLAY_P2 ? 0 : c->initial[other];
+    m->state.sr = exact ? c->initial[REG_SR] : (c->initial[REG_SR] | 0x2000) & 0x271f;
     m->state.pc = c->initial[REG_PC]-4;
-    ok = step_one(m) ? compare(c, m) : mismatch(c, "fault", JW_FAULT_NONE, (uint32_t)m->state.fault);
+    ok = step_one(m) ? compare(c, m, replay) : mismatch(c, "fault", JW_FAULT_NONE, (uint32_t)m->state.fault);
     for (i = 0; i < c->initial_count; ++i) put_word(c->initial_ram[i].address, 0);
     for (i = 0; i < store_count && i < MAX_STORES; ++i) flat[stores[i]] = 0;
     return ok;
@@ -292,18 +307,21 @@ static int check_case(const corpus_case *c, uint32_t *next_index, uint32_t *tall
 {
     const ram_word *opcode = find_word(c->initial_ram, c->initial_count, (c->initial[REG_PC]-4) & (FLAT_BYTES-1));
     const pair_rule *p;
+    jw_opcode_class cls;
 
     if (c->pair >= MAX_PAIRS || !opcode) return rejected_case(c, "wrong_pair");
     /* Independent check: the opcode word of every case is a word the manual-derived
-     * table calls legal or privileged. */
+     * table calls legal or privileged; a pair of the two line families holds the
+     * words the table calls line-A or line-F. */
     if ((int)current_slice == misclassify_slice && !misclassify_done) {
         jw_classify_flip((uint16_t)opcode->word);
         misclassify_done = 1;
     }
-    if (jw_classify_opcode((uint16_t)opcode->word) != JW_CLASS_LEGAL &&
-        jw_classify_opcode((uint16_t)opcode->word) != JW_CLASS_PRIVILEGED)
-        return rejected_case(c, "class_mismatch");
+    cls = jw_classify_opcode((uint16_t)opcode->word);
     p = &c->family->pairs[c->pair];
+    if (p->mask == 0xf000 ? cls != (p->value == 0xa000 ? JW_CLASS_LINE_A : JW_CLASS_LINE_F)
+                          : cls != JW_CLASS_LEGAL && cls != JW_CLASS_PRIVILEGED)
+        return rejected_case(c, "class_mismatch");
     if (!p->mask || (opcode->word & p->mask) != p->value || (p->mask == 0xff00 && !(opcode->word & 0xff)))
         return rejected_case(c, "wrong_pair");
     if (c->index < next_index[c->pair]) return rejected_case(c, "repeated_case");
@@ -323,7 +341,7 @@ typedef struct {
 /* With a null machine, check the whole slice. With a machine, also run the
  * selected families of an already checked slice. */
 static int walk(unsigned slice, const uint8_t *bytes, size_t size, jw_machine *m, const plan *p,
-                family_counts *counts, int invert_first, int damage)
+                family_counts *counts, int invert_first, int damage, int replay)
 {
     const slice_rule *table = &slice_table[slice];
     reader r = {bytes, size, 0, 0};
@@ -367,7 +385,7 @@ static int walk(unsigned slice, const uint8_t *bytes, size_t size, jw_machine *m
         /* A usable case the slice did not take: a short family gains one more usable
          * case than it selected, a full family selects one fewer than the maximum. */
         if (damage == UNUSED_CASE) {
-            if (f->kept < SELECTED_MAXIMUM) { ++f->total; ++f->kept; }
+            if (f->kept < table->maximum) { ++f->total; ++f->kept; }
             else if (f->selected) --f->selected;
         }
         if (r.bad || f->total > 100000 || f->kept > f->total || f->selected > f->kept)
@@ -378,7 +396,7 @@ static int walk(unsigned slice, const uint8_t *bytes, size_t size, jw_machine *m
             accounted += f->filtered[i];
         }
         if (accounted != f->total) return malformed("kept plus filtered differs from total");
-        if (f->selected != (f->kept < SELECTED_MAXIMUM ? f->kept : SELECTED_MAXIMUM))
+        if (f->selected != (f->kept < table->maximum ? f->kept : table->maximum))
             return malformed("selected is not every usable case up to the maximum");
         memset(&c, 0, sizeof(c));
         c.family = &table->families[found];
@@ -393,8 +411,9 @@ static int walk(unsigned slice, const uint8_t *bytes, size_t size, jw_machine *m
                 c.inverted = invert_first;
                 if (invert_first) c.final[REG_D0] ^= 1;
                 invert_first = 0;
-                if (!run_case(m, &c)) return 0;
+                if (!run_case(m, &c, replay)) return 0;
                 ++f->compared;
+                if (replay == REPLAY_P4_EXACT && !(c.initial[REG_SR] & 0x2000)) ++f->user_mode;
             }
         }
         for (i = 0; i < MAX_PAIRS; ++i)
@@ -426,14 +445,15 @@ static int check_floors(unsigned slice, const family_counts *counts, const uint3
     }
     return 1;
 }
-/* Every pair of a slice after the first equals one corpus form row, and every
- * corpus row is matched by a pair with a pinned count above zero. `hidden` is
- * the row --drop-form removes from the first direction's search. */
+/* Every pair of a profile 2 slice after the first equals one corpus form row, and every
+ * corpus row is matched by a pair with a pinned count above zero. The pairs of the
+ * exceptions slice belong to the exception rows, which the breadth audit matches.
+ * `hidden` is the row --drop-form removes from the first direction's search. */
 static int check_forms(int hidden)
 {
     unsigned s, f, i, k;
     for (s = 1; s < SLICES; ++s)
-        for (f = 0; f < slice_table[s].count; ++f) {
+        for (f = 0; f < slice_table[s].count && slice_table[s].profile != 4; ++f) {
             const family_rule *family = &slice_table[s].families[f];
             for (i = 0; i < MAX_PAIRS && family->pairs[i].mask; ++i) {
                 int matched = 0;
@@ -452,7 +472,7 @@ static int check_forms(int hidden)
         int matched = 0;
         if (!(breadth_forms[k].flags & FORM_CORPUS)) continue;
         for (s = 1; s < SLICES; ++s)
-            for (f = 0; f < slice_table[s].count; ++f)
+            for (f = 0; f < slice_table[s].count && slice_table[s].profile != 4; ++f)
                 for (i = 0; i < MAX_PAIRS && slice_table[s].families[f].pairs[i].mask; ++i) {
                     const pair_rule *pair = &slice_table[s].families[f].pairs[i];
                     if (pair->cases && pair->mask == breadth_forms[k].mask && pair->value == breadth_forms[k].value)
@@ -494,10 +514,13 @@ static int names_unique(void)
 static void report(family_counts counts[SLICES][MAX_FAMILIES], const plan *p)
 {
     unsigned s, i, total = 0;
-    for (s = 0; s < SLICES; ++s)
+    for (s = 0; s < SLICES; ++s) {
+        unsigned slice_total = 0, user_mode = 0;
         for (i = 0; i < slice_table[s].count; ++i) {
             const family_counts *f = &counts[s][i];
             total += f->compared;
+            slice_total += f->compared;
+            user_mode += f->user_mode;
             printf("slice=%u %s compared=%lu selected=%lu kept=%lu total=%lu mode_not_listed=%lu privilege=%lu "
                    "address_error=%lu unsupported_status=%lu divide_by_zero=%lu%s\n",
                    s, slice_table[s].families[i].name, (unsigned long)f->compared, (unsigned long)f->selected,
@@ -506,6 +529,9 @@ static void report(family_counts counts[SLICES][MAX_FAMILIES], const plan *p)
                    (unsigned long)f->filtered[ADDRESS_ERROR], (unsigned long)f->filtered[UNSUPPORTED_STATUS],
                    (unsigned long)f->filtered[DIVIDE_BY_ZERO], p->structure_only[s] ? "" : " executed");
         }
+        printf("slice=%u profile=%u compared=%u user_mode_cases=%u\n", s, slice_table[s].profile, slice_total,
+               user_mode);
+    }
     printf("structure_only=");
     for (s = 0, i = 0; s < SLICES; ++s)
         if (p->structure_only[s]) printf("%s%u", i++ ? "," : "", s);
@@ -560,6 +586,7 @@ static uint8_t *read_slice(const char *path, size_t *size)
 int main(int argc, char **argv)
 {
     const jw_config config = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD};
+    const jw_config config4 = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_EXCEPTIONS};
     static family_counts counts[SLICES][MAX_FAMILIES];
     static plan p;
     uint32_t pinned[SLICES][MAX_FAMILIES];
@@ -567,7 +594,7 @@ int main(int argc, char **argv)
     size_t sizes[SLICES] = {0};
     int only = 0, raise_floor = 0, truncate = 0, drop_form = 0, misclassify = 0, usage = argc < 2, slice_given = 0;
     unsigned slice_count = 0, i, s;
-    jw_machine *m = NULL;
+    jw_machine *m = NULL, *m4 = NULL;
     int ok = 0, hidden = -1, setup = 1;
 
     for (i = 1; i < (unsigned)argc && argv[i][0] != '-'; ++i) ++slice_count;
@@ -596,7 +623,7 @@ int main(int argc, char **argv)
         else usage = 1;
     }
     if (drop_form && !slice_given) p.damage_slice = 1;
-    if (!usage && drop_form && p.damage_slice < 1) usage = 1;
+    if (!usage && drop_form && (p.damage_slice < 1 || slice_table[p.damage_slice].profile == 4)) usage = 1;
     if (usage) {
         fprintf(stderr, "usage: jw-test-m68000 SLICE... [--only NAME[,NAME...]] [--slice N] "
                         "[--structure-only N[,N...]] [--expect-wrong | --raise-floor | --truncate | --wrong-pair "
@@ -621,7 +648,7 @@ int main(int argc, char **argv)
         if (!slices[s] || !sizes[s]) setup = 0;
     }
     flat = calloc(FLAT_BYTES, 1);
-    if (!setup || !flat || jw_machine_create(&config, &m) != JW_OK) {
+    if (!setup || !flat || jw_machine_create(&config, &m) != JW_OK || jw_machine_create(&config4, &m4) != JW_OK) {
         fprintf(stderr, "setup failed\n");
         goto done;
     }
@@ -637,15 +664,21 @@ int main(int argc, char **argv)
     }
     ok = self_check(m) && names_unique() && check_forms(hidden);
     for (s = 0; ok && s < SLICES; ++s)
-        ok = walk(s, slices[s], sizes[s], NULL, &p, counts[s], 0, s == p.damage_slice ? p.damage : UNDAMAGED) &&
+        ok = walk(s, slices[s], sizes[s], NULL, &p, counts[s], 0, s == p.damage_slice ? p.damage : UNDAMAGED,
+                  REPLAY_P2) &&
              check_floors(s, counts[s], pinned[s]);
     for (s = 0; ok && s < SLICES; ++s)
         if (!p.structure_only[s])
-            ok = walk(s, slices[s], sizes[s], m, &p, counts[s], s == p.damage_slice ? p.invert_first : 0, UNDAMAGED);
+            ok = slice_table[s].profile == 4
+                     ? walk(s, slices[s], sizes[s], m4, &p, counts[s], s == p.damage_slice ? p.invert_first : 0,
+                            UNDAMAGED, REPLAY_P4_EXACT)
+                     : walk(s, slices[s], sizes[s], m, &p, counts[s], s == p.damage_slice ? p.invert_first : 0,
+                            UNDAMAGED, REPLAY_P2);
     if (ok) report(counts, &p);
 done:
     if (m) jw_machine_destroy(m);
+    if (m4) jw_machine_destroy(m4);
     free(flat);
     for (s = 0; s < SLICES; ++s) free(slices[s]);
-    return ok ? 0 : (setup && m ? 1 : 2);
+    return ok ? 0 : (setup && m && m4 ? 1 : 2);
 }

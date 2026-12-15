@@ -482,14 +482,15 @@ if(BUILD_TESTING)
   jw_c_target(jw-test-m68000)
   # Corpus slices in table order (tests/m68000_pins.h): each file name with the
   # SHA-256 of its committed bytes. Slices are additive and immutable.
-  set(JW_CPU_SLICE_FILES m68000-slice.bin m68000-breadth-1.bin m68000-breadth-2.bin m68000-breadth-3.bin m68000-breadth-4.bin m68000-breadth-5.bin)
+  set(JW_CPU_SLICE_FILES m68000-slice.bin m68000-breadth-1.bin m68000-breadth-2.bin m68000-breadth-3.bin m68000-breadth-4.bin m68000-breadth-5.bin m68000-exceptions-1.bin)
   set(JW_CPU_SLICE_DIGESTS
     ceed8abf62bb5d4cc68058e2145e1250d7f0f4f2efc6687a3154eb7032596d01
     64d4024b373e9c9cadeb1cb6b3d4009d88e908722cf6ef0fe86343cf449a83f7
     be98d72a41ccc2da89a7f4c114d0773b59c103999831512311b7252bc3f74e22
     cfd51263e8c9a0c6f3c25e1b4bdeb4dc7e8f9a80b5496f7ca142bc14e57a5e2e
     e05a932bc605e07dddc2bd48fa6ab0168a43def2dc1505d585fdd434b96fc82c
-    2c46ac6a3d2e877962747845c3e2f8f095724620bdc4ac94978a7b3f5bf3cf56)
+    2c46ac6a3d2e877962747845c3e2f8f095724620bdc4ac94978a7b3f5bf3cf56
+    166a838cb731782a59e378f8469f2dc2a565439b45b80eaf8b2fa3733d4f2349)
   # Slices checked structurally but not replayed; a later plan lists a slice here
   # in the task that adds it and removes it in the task that lands its decoder.
   set(JW_CPU_STRUCTURE_ONLY_SLICES "")
@@ -539,9 +540,12 @@ rejected(--wrong-family \"unknown or repeated family\" ${index})
 rejected(--misclassify class_mismatch ${index})
 ")
   endforeach()
+  # The breadth form rows are matched by the pairs of slices 1 to 5; the pairs of the
+  # exceptions slice are matched by the exception rows in the breadth audit.
+  set(jw_breadth_slice_last 5)
   set(jw_drop_form_calls "")
-  if(jw_slice_last GREATER 0)
-    foreach(index RANGE 1 ${jw_slice_last})
+  if(jw_breadth_slice_last GREATER 0)
+    foreach(index RANGE 1 ${jw_breadth_slice_last})
       string(APPEND jw_drop_form_calls "rejected(--drop-form form_mismatch ${index})\n")
     endforeach()
   endif()
@@ -958,7 +962,7 @@ endif()
   jw_c_target(jw-test-cpu-breadth)
   add_test(NAME jw_cpu_breadth COMMAND jw-test-cpu-breadth)
   set_tests_properties(jw_cpu_breadth PROPERTIES TIMEOUT 20)
-  # The final evidence audit and its seven negative controls. The bare executable
+  # The final evidence audit and its eight negative controls. The bare executable
   # reads the documents and the generated corpus script from the paths compiled in.
   target_compile_definitions(jw-test-cpu-breadth PRIVATE
     JW_AUDIT_SOURCE_DIR="${CMAKE_SOURCE_DIR}" JW_AUDIT_BUILD_DIR="${CMAKE_BINARY_DIR}")
@@ -982,6 +986,7 @@ audit_run(--drop-digest 1 audit_d)
 audit_run(--wrong-figure 1 audit_e)
 audit_run(--structure-only 1 audit_f)
 audit_run(--leave-pending 1 audit_g)
+audit_run(--drop-class-row 1 \"audit_b: slice 6 family ILLEGAL_LINEA.p4 pair f000/a000 equals 0 corpus rows\")
 ")
   add_test(NAME jw_cpu_breadth_audit COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_BINARY_DIR}/CpuBreadthAudit.cmake")
   set_tests_properties(jw_cpu_breadth_audit PROPERTIES TIMEOUT 120)
