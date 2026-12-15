@@ -114,6 +114,7 @@ static int compare(const corpus_case *c, const jw_machine *m)
     const uint32_t stack = (c->initial[REG_SR] & 0x2000) ? REG_SSP : REG_USP;
     const uint32_t sr = c->family->exact_status ? c->final[REG_SR] : (c->final[REG_SR] | 0x2000) & 0x271f;
     const uint32_t pc = c->final[REG_PC]-c->family->bias;
+    const uint32_t stopped = !strcmp(c->family->name, "STOP");
     unsigned i;
     for (i = 0; i < 8; ++i)
         if (s->d[i] != c->final[REG_D0+i]) return mismatch(c, names[i], c->final[REG_D0+i], s->d[i]);
@@ -122,6 +123,7 @@ static int compare(const corpus_case *c, const jw_machine *m)
     if (s->sp != c->final[stack]) return mismatch(c, "sp", c->final[stack], s->sp);
     if (s->sr != sr) return mismatch(c, "sr", sr, s->sr);
     if (s->pc != pc) return mismatch(c, "pc", pc, s->pc);
+    if (s->stopped != stopped) return mismatch(c, "stopped", stopped, s->stopped);
     for (i = 0; i < c->written_count; ++i)
         if (get_word(c->written[i].address) != c->written[i].word)
             return mismatch(c, "written_ram", c->written[i].word, get_word(c->written[i].address));
