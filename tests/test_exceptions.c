@@ -391,6 +391,10 @@ static int control(const char *mode, jw_machine *m, jw_machine *other)
         /* MOVE from SR is not privileged: claiming a violation must fail. */
         wrong = *find_xrow("move d0 to sr in user mode");
         wrong.name = "move from sr in user mode"; wrong.words[0] = 0x40c0;
+    } else if (!strcmp(mode, "--wrong-pc")) {
+        /* A line-A exception stacks the address of the word, not the next one. */
+        wrong = *find_xrow("line-a");
+        wrong.bytes[5] = 0x02;
     } else if (!strcmp(mode, "--misclassify-privileged")) {
         jw_classify_flip(0x4e73);
         return predicate_agreement();
@@ -438,7 +442,7 @@ int main(int argc, char **argv)
     else if (argc == 2 && (status = control(argv[1], m, other)) != 2) {
         /* a control: 1 when the wrong expectation was rejected */
     } else {
-        fprintf(stderr, "usage: jw-test-exceptions [--expect-wrong | --wrong-vector | --partial-commit | --wrong-chk-flags | --wrong-refusal | --wrong-stack | --wrong-privilege | --misclassify-privileged | --identity CATCH COLORCARD | --expect-wrong-identity CATCH COLORCARD]\n");
+        fprintf(stderr, "usage: jw-test-exceptions [--expect-wrong | --wrong-vector | --partial-commit | --wrong-chk-flags | --wrong-refusal | --wrong-stack | --wrong-privilege | --wrong-pc | --misclassify-privileged | --identity CATCH COLORCARD | --expect-wrong-identity CATCH COLORCARD]\n");
         status = 2;
     }
     jw_machine_destroy(m);

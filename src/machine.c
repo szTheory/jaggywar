@@ -213,6 +213,11 @@ static int cpu_step(jw_machine *machine, const jw_input *input, int *timer_resta
              * stacks the address of the instruction itself. */
             raised.vector = 8; raised.pc = pc;
             pending = 1; development = 1;
+        } else if (jw_word_line_a((uint16_t)op) || jw_word_line_f((uint16_t)op) || jw_word_illegal((uint16_t)op)) {
+            /* Line-A, line-F and illegal words stack the address of the word. */
+            raised.vector = jw_word_line_a((uint16_t)op) ? 10 : jw_word_line_f((uint16_t)op) ? 11 : 4;
+            raised.pc = pc;
+            pending = 1; development = 1;
         } else {
             int done = jw_exception_step(machine, &next, op, &address, &writes, &fault, &raised);
             if (done < 0) goto fail;

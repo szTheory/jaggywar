@@ -241,6 +241,26 @@ static const xrow xrows[] = {
      * (SR $0004, PC high word $0000) are the vector: handler $00040000. */
     {"frame over the vector slot", {0x4e40}, 0x0004, 0x7000, 0x80, 0x2000, {{0}}, {{0}},
      0x80, {0x00, 0x04, 0x00, 0x00, 0x10, 0x02}, 0x2004, 0x40000, 0x80, {{0}}, 0x86, 0x7000, 0},
+    /* Line-A word $A000 in supervisor mode (SR $2700, A7 $8000): vector 10, slot
+     * 10*4 = $28. The stacked PC is the address of the word itself, $1000, not
+     * the next word: frame $7FFA = 27 00 00 00 10 00. */
+    {"line-a", {0xa000}, 0x2700, 0x8000, 0x28, 0x2000, {{0}}, {{0}},
+     0x7ffa, {0x27, 0x00, 0x00, 0x00, 0x10, 0x00}, 0x2700, 0x2000, 0x7ffa, {{0}}, 0, 0, 0},
+    /* Line-F word $F000: vector 11, slot $2C. */
+    {"line-f", {0xf000}, 0x2700, 0x8000, 0x2c, 0x2000, {{0}}, {{0}},
+     0x7ffa, {0x27, 0x00, 0x00, 0x00, 0x10, 0x00}, 0x2700, 0x2000, 0x7ffa, {{0}}, 0, 0, 0},
+    /* ILLEGAL $4AFC: vector 4, slot $10, the address of the word is stacked. */
+    {"illegal 4afc", {0x4afc}, 0x2700, 0x8000, 0x10, 0x2000, {{0}}, {{0}},
+     0x7ffa, {0x27, 0x00, 0x00, 0x00, 0x10, 0x00}, 0x2700, 0x2000, 0x7ffa, {{0}}, 0, 0, 0},
+    /* The same three words from user mode (SR $0004, user pointer $7000,
+     * supervisor pointer $9000): the frame goes below $9000 at $8FFA with the
+     * status register as it was ($0004), and SR becomes $2004. */
+    {"line-a in user mode", {0xa000}, 0x0004, 0x7000, 0x28, 0x2000, {{0}}, {{0}},
+     0x8ffa, {0x00, 0x04, 0x00, 0x00, 0x10, 0x00}, 0x2004, 0x2000, 0x8ffa, {{0}}, 0x9000, 0x7000, 0},
+    {"line-f in user mode", {0xf000}, 0x0004, 0x7000, 0x2c, 0x2000, {{0}}, {{0}},
+     0x8ffa, {0x00, 0x04, 0x00, 0x00, 0x10, 0x00}, 0x2004, 0x2000, 0x8ffa, {{0}}, 0x9000, 0x7000, 0},
+    {"illegal 4afc in user mode", {0x4afc}, 0x0004, 0x7000, 0x10, 0x2000, {{0}}, {{0}},
+     0x8ffa, {0x00, 0x04, 0x00, 0x00, 0x10, 0x00}, 0x2004, 0x2000, 0x8ffa, {{0}}, 0x9000, 0x7000, 0},
 };
 
 /* Delivery failures. Fault_address is the stack pointer for a stack failure and
@@ -279,6 +299,9 @@ static const xfail xfails[] = {
      JW_FAULT_EXCEPTION_DELIVERY, 0x2001, 0x9000},
     {"privilege violation, supervisor stack below 6", {0x46c0}, 0x0004, 0x7000, 0x20, 0x2000, {{0}}, {{0}},
      JW_FAULT_EXCEPTION_DELIVERY, 4, 4},
+    /* A line-A word whose slot holds an odd handler fails delivery. */
+    {"line-a odd handler", {0xa000}, 0x2700, 0x8000, 0x28, 0x2001, {{0}}, {{0}},
+     JW_FAULT_EXCEPTION_DELIVERY, 0x2001, 0},
     /* A restored or built status register with T set is refused and nothing moves. */
     {"ori to sr sets trace", {0x007c, 0x8000}, 0x2700, 0x8000, 0, 0, {{0}}, {{0}},
      JW_FAULT_STATUS, 0x1000, 0x7000},

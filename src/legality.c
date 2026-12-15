@@ -16,3 +16,14 @@ int jw_word_privileged(uint16_t word)
     if ((word & 0xfff0) == 0x4e60) return 1;
     return word == 0x4e70 || word == 0x4e72 || word == 0x4e73;
 }
+
+/* Line-A words (top four bits 1010) and line-F words (1111) are the manual's
+ * emulator and coprocessor-reserved opcode lines: they raise their own vectors. */
+int jw_word_line_a(uint16_t word) { return (word & 0xf000) == 0xa000; }
+int jw_word_line_f(uint16_t word) { return (word & 0xf000) == 0xf000; }
+
+/* First cut: only the three words the manual names as always illegal. */
+int jw_word_illegal(uint16_t word)
+{
+    return word == 0x4afa || word == 0x4afb || word == 0x4afc;
+}
