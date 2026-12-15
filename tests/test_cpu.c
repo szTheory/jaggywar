@@ -195,8 +195,8 @@ static int development_vectors(void)
         if(i){instruction(m,ops[k],31);m->state.a[0]=0x1801;CHECK(!failed_atomic(m,JW_FAULT_ADDRESS));}
         if(!i){instruction(m,ops[k],31);m->state.a[0]=0xf00402;CHECK(!failed_atomic(m,JW_FAULT_ADDRESS));}
     }
-    /* Every A0-A6 and D0-D7 index is an architectural field, not a separate
-     * addressing mode. A7 is deliberately excluded. */
+    /* For MOVE.B Dn,(An)+ every A0-A6 and D0-D7 index is an architectural
+     * field, not a separate addressing mode. This byte form excludes A7. */
     for(i=0;i<7;++i)for(j=0;j<8;++j){
         instruction(m,(uint16_t)(0x10c0|(i<<9)|j),16);m->state.a[i]=0x1801;m->state.d[j]=0x80;
         CHECK(!one(m) && m->ram[0x1801]==0x80 && m->state.a[i]==0x1802 && (m->state.sr&31)==24);
@@ -236,7 +236,7 @@ static int development_vectors(void)
         instruction(m,(uint16_t)(branches[i].op|(k ? 0 : 6)),j);put16(m->ram+0x1002,6);
         CHECK(!one(m) && m->state.pc==(taken ? 0x1008u : k ? 0x1004u : 0x1002u) && (m->state.sr&31)==j);
      }}
-    {static const uint16_t unsupported[]={0x101f,0x10df,0x1ec0,0x1018|7,0x41ff,0x4ff9,0x51c0,0x5348,0x5208,0x6802,0x0248,0x1020,0x3011|0x20};
+    {static const uint16_t unsupported[]={0x101f,0x10df,0x1ec0,0x1018|7,0x41ff,0x4ffa,0x51c0,0x5348,0x5208,0x6802,0x0248,0x1020,0x3011|0x20};
      for(i=0;i<sizeof(unsupported)/sizeof(unsupported[0]);++i){instruction(m,unsupported[i],31);CHECK(!failed_atomic(m,JW_FAULT_UNSUPPORTED_OPCODE));}}
     {static const uint16_t extensions[]={0x41f9,0x43e8,0x123c,0x323c,0x223c,0x0240,0x51c8,0x6700};
      for(i=0;i<sizeof(extensions)/sizeof(extensions[0]);++i){instruction(m,extensions[i],0);m->state.pc=0x1ffffe;put16(m->ram+0x1ffffe,extensions[i]);CHECK(!failed_atomic(m,JW_FAULT_ADDRESS));}}
@@ -255,7 +255,8 @@ static int development_vectors(void)
     CHECK(!signed_branches(m) && !signed_branch_guest(m));
     /* Newly accepted instructions are still refused by the old profile. */
     m->profile_id=1;
-    {static const uint16_t added[]={0x1080,0x10c0,0x1210,0x1218,0x1200,0x123c,0x3080,0x30c0,0x3210,0x3218,0x3200,0x323c,0x2080,0x20c0,0x2210,0x2218,0x2200,0x223c,0x41f9,0x43e8,0x5340,0x5380,0x5288,0x5388,0x0240,0x51c8,0x6202,0x6302,0x6402,0x6502,0x6702};
+    {static const uint16_t added[]={0x1080,0x10c0,0x1210,0x1218,0x1200,0x123c,0x3080,0x30c0,0x3210,0x3218,0x3200,0x323c,0x2080,0x20c0,0x2210,0x2218,0x2200,0x223c,0x41f9,0x43e8,0x5340,0x5380,0x5288,0x5388,0x0240,0x51c8,0x6202,0x6302,0x6402,0x6502,0x6702,
+        0x2f00,0x260f,0x202f,0x2e42,0x387c,0x1eef,0x41f1,0x4ff9,0x4240,0x42a0,0x4840};
      for(i=0;i<sizeof(added)/sizeof(added[0]);++i){instruction(m,added[i],0);CHECK(!failed_atomic(m,JW_FAULT_UNSUPPORTED_OPCODE));}}
     for(i=0;i<4;++i){instruction(m,(uint16_t)(0x6c02+(i<<8)),0);CHECK(!failed_atomic(m,JW_FAULT_UNSUPPORTED_OPCODE));}
     jw_machine_destroy(m);return 0;
