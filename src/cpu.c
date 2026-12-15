@@ -140,6 +140,40 @@ static uint32_t brief_offset(jw_state *s, uint32_t extension)
     if (displacement&128) displacement|=UINT32_C(0xffffff00);
     return x+displacement;
 }
+/* MOVEM.L registers to -(An). The mask runs from A7 (bit 0) to D0 (bit 15) and
+ * the base keeps its initial value until the last store is staged. Every
+ * transfer requires RAM. */
+static int movem_push(jw_state *s, uint32_t mask, uint32_t base,
+                      uint32_t *address, jw_writes *writes)
+{
+    uint32_t *a=address_register(s,base),cursor=*a,i;
+    for (i=0;i<16;++i) {
+        if (!(mask&(1u<<i))) continue;
+        cursor-=4;*address=cursor;
+        if (!mem_extent(cursor,4)) return -1;
+        jw_writes_add(writes,cursor,4,i<8 ? *address_register(s,7-i) : s->d[15-i]);
+    }
+    *a=cursor;
+    return 1;
+}
+/* MOVEM.L (An)+ to registers. The mask runs from D0 (bit 0) to A7 (bit 15); the
+ * base ends at the final address even when it is loaded too. */
+static int movem_pop(const jw_machine *m, jw_state *s, uint32_t mask, uint32_t base,
+                     uint32_t *address)
+{
+    uint32_t cursor=*address_register(s,base),i;
+    for (i=0;i<16;++i) {
+        uint32_t v;
+        if (!(mask&(1u<<i))) continue;
+        *address=cursor;
+        if (!mem_extent(cursor,4)) return -1;
+        v=mem_read(m,cursor,4);cursor+=4;
+        if (i<8) s->d[i]=v;
+        else *address_register(s,i-8)=v;
+    }
+    *address_register(s,base)=cursor;
+    return 1;
+}
 int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
                         uint32_t *address, jw_writes *writes, jw_fault *fault_kind)
 {
@@ -206,10 +240,41 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
         s->pc+=size;s->sp-=4;
         *address=s->sp;if (!mem_extent(*address,4)) return -1;
         jw_writes_add(writes,*address,4,v);
+    } else if ((op&0xfff8)==0x48e0 || (op&0xfff8)==0x4cd8) {
+        uint32_t mask;
+        int moved;
+        *address=pc+2;if (!mem_extent(*address,2)) return -1;
+        mask=mem_read(m,*address,2);s->pc+=2;
+        moved=op&0x0400 ? movem_pop(m,s,mask,r,address) : movem_push(s,mask,r,address,writes);
+        if (moved<0) return -1;
+    } else if ((op&0xfff8)==0x4e90 || op==0x4eb9) {
+        /* JSR (An) and abs.L: the target is taken before the push. */
+        uint32_t target;
+        if (op==0x4eb9) {
+            *address=pc+2;if (!mem_extent(*address,4)) return -1;
+            target=mem_read(m,*address,4);s->pc+=4;
+        } else target=*address_register(s,r);
+        s->sp-=4;*address=s->sp;
+        if (!mem_extent(*address,4)) return -1;
+        jw_writes_add(writes,*address,4,s->pc);
+        s->pc=target;
+    } else if (op==0x4e75) {
+        *address=s->sp;if (!mem_extent(*address,4)) return -1;
+        s->pc=mem_read(m,*address,4);s->sp+=4;
+    } else if (op==0x46fc) {
+        /* MOVE #imm,SR: unimplemented bits read as zero; trace and user mode
+         * stay unsupported. */
+        uint32_t v;
+        *address=pc+2;if (!mem_extent(*address,2)) return -1;
+        v=mem_read(m,*address,2)&JW_SR_IMPLEMENTED;
+        if ((v&0x2000)==0 || (v&0x8000)) {*fault_kind=JW_FAULT_STATUS;return -1;}
+        s->sr=v;s->pc+=2;
     } else if (group==6) {
         uint32_t condition=(op>>8)&15,displacement=op&255;
         int taken, less = ((s->sr&8)!=0) != ((s->sr&2)!=0);
-        if ((condition<2 || condition>7 || condition==6) && condition<12) return 0;
+        /* BPL is taken only in its byte form. */
+        if ((condition<2 || condition>7 || condition==6) && condition<12 &&
+            !(condition==10 && displacement)) return 0;
         if (!displacement) {
             *address=pc+2;if (!mem_extent(*address,2)) return -1;
             displacement=mem_read(m,*address,2);
@@ -222,6 +287,7 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
         case 4: taken=!(s->sr&1);break;
         case 5: taken=(s->sr&1)!=0;break;
         case 7: taken=(s->sr&4)!=0;break;
+        case 10: taken=!(s->sr&8);break;
         case 12: taken=!less;break;
         case 13: taken=less;break;
         case 14: taken=!(s->sr&4) && !less;break;

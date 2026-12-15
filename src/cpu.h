@@ -5,6 +5,8 @@
 /* One instruction stages its memory writes here and commits them only after
  * every check has passed. MOVEM.L of 16 registers is the largest transfer. */
 #define JW_MAX_WRITES 16u
+/* The status-register bits of a 68000: T, S, interrupt mask and CCR. */
+#define JW_SR_IMPLEMENTED UINT32_C(0xa71f)
 typedef struct jw_write { uint32_t address, width, value; } jw_write;
 typedef struct jw_writes { jw_write entry[JW_MAX_WRITES]; unsigned count; } jw_writes;
 

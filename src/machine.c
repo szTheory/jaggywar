@@ -279,6 +279,9 @@ static int cpu_step(jw_machine *machine, const jw_input *input, int *timer_resta
         address = pc+2;
         if (!mem_extent(address, 2)) goto fail;
         value = mem_read(machine, address, 2);
+        /* Development profiles store unimplemented bits as zero, as the 68000
+         * does; the diagnostic profile refuses them. */
+        if (profile->development) value &= JW_SR_IMPLEMENTED;
         /* Only supervisor, no trace, no reserved SR bits in this profile. */
         if ((value & 0x2000) == 0 || (value & ~UINT32_C(0x271f))) { fault = JW_FAULT_STATUS; goto fail; }
         next.sr = value; next.pc = pc+4; next.stopped = 1;
