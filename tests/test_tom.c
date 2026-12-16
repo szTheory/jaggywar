@@ -141,12 +141,18 @@ static jw_status advance_work(jw_machine *m,uint32_t steps,const jw_input *input
 }
 static int fault_is_atomic(jw_machine *m)
 {
-    jw_state before=m->state; uint8_t *ram=malloc(JW_ARENA_BYTES);
+    jw_machine *before=(jw_machine *)malloc(sizeof(*before));
     jw_input input={{JW_PAD_A,JW_PAD_B}};jw_advance_result r;
-    CHECK(ram); memcpy(ram,m->ram,JW_ARENA_BYTES);
+    CHECK(before);memcpy(before,m,sizeof(*before));
     CHECK(jw_machine_advance(m,1,&input,&r)==JW_GUEST_FAULT && !r.actual_steps);
-    CHECK(m->state.fault && same_state(&before,&m->state) && !memcmp(ram,m->ram,JW_ARENA_BYTES));
-    free(ram); return 0;
+    CHECK(m->state.fault);
+    /* A refused write may update only the established sticky fault record. The
+     * full snapshot includes private VI and TOM device/register state too. */
+    before->state.fault=m->state.fault;before->state.fault_pc=m->state.fault_pc;
+    before->state.fault_address=m->state.fault_address;before->state.fault_opcode=m->state.fault_opcode;
+    before->state.fault_opcode_valid=m->state.fault_opcode_valid;
+    CHECK(!memcmp(before,m,sizeof(*before)));
+    free(before);return 0;
 }
 static void pending(jw_machine *m,uint32_t sp,uint32_t target)
 {
@@ -294,9 +300,9 @@ static int load_vi_guest(jw_machine *m,uint16_t compare,int delivery,uint16_t us
     if(!result)return 0;
     result=jw_machine_load(m,image,size)==JW_OK;free(image);return result;
 }
-static int capture_vi_fields(jw_machine *m,const vi_witness *witness,uint32_t chunk,vi_capture *capture)
+static int advance_vi_capture_to(jw_machine *m,uint64_t target,uint32_t chunk,vi_capture *capture)
 {
-    jw_input input={{0,0}};jw_advance_result r;uint64_t target=(uint64_t)witness->enable_step+38399u;
+    jw_input input={{0,0}};jw_advance_result r;
     while(m->state.total_steps<target) {
         uint64_t remaining=target-m->state.total_steps;
         uint32_t request=chunk && remaining>chunk ? chunk : (uint32_t)remaining;
@@ -309,6 +315,25 @@ static int capture_vi_fields(jw_machine *m,const vi_witness *witness,uint32_t ch
             capture->output_mask|=1u<<(uint32_t)field;
         }
     }
+    return 1;
+}
+static int capture_vi_fields(jw_machine *m,const vi_witness *witness,uint16_t compare,uint32_t chunk,vi_capture *capture)
+{
+    jw_input input={{0,0}};jw_advance_result r;
+    uint64_t expected_clock=(uint64_t)compare*80u;
+    uint64_t before_compare=(uint64_t)witness->enable_step+expected_clock-2u;
+    uint64_t compare_step=before_compare+1u,target=(uint64_t)witness->enable_step+38399u;
+    if(!compare || m->state.total_steps || before_compare>=target)return 0;
+    /* Bracket the transition in this exact guest run: pending must still be
+     * clear on clock N-1, then become visible after clock N commits. */
+    if(!advance_vi_capture_to(m,before_compare,chunk,capture) || m->state.total_steps!=before_compare ||
+       m->devices.vi_pending || m->state.interrupt_entries || m->devices.tom_h!=79 || m->devices.tom_v!=(uint16_t)(compare-1))return 0;
+    if(jw_machine_advance(m,1,&input,&r)!=JW_OK || r.actual_steps!=1 || m->state.total_steps!=compare_step ||
+       !m->devices.vi_pending || m->devices.tom_h!=0 || m->devices.tom_v!=compare || m->state.interrupt_entries)return 0;
+    /* Measure the enabled clock from the committed machine progress. Do not
+     * copy this value from a separate timing run or from the expectation. */
+    capture->compare_clock=(uint32_t)(m->state.total_steps-witness->enable_step+1u);
+    if(!advance_vi_capture_to(m,target,chunk,capture))return 0;
     capture->entries=m->state.interrupt_entries;
     if(!read_word(m,VI_COUNT,&capture->guest_count)||!read_word(m,VI_OBSERVED,&capture->guest_pending))return 0;
     capture->completed=m->state.total_steps==target && m->state.video_fields==2 && capture->output_mask==3;
@@ -364,11 +389,11 @@ static int test_vi_rollover(jw_machine *m)
     ++enabled;CHECK(enabled==19201);
     return 0;
 }
-static int run_vi_fields_case(jw_machine *m,uint16_t compare,int delivery,uint32_t chunk,uint32_t event_clock,vi_capture *capture,vi_witness *witness)
+static int run_vi_fields_case(jw_machine *m,uint16_t compare,int delivery,uint32_t chunk,vi_capture *capture,vi_witness *witness)
 {
     CHECK(load_vi_guest(m,compare,delivery,0,witness));
-    capture->admitted=1;capture->compare_clock=event_clock;
-    CHECK(capture_vi_fields(m,witness,chunk,capture));
+    capture->admitted=1;
+    CHECK(capture_vi_fields(m,witness,compare,chunk,capture));
     return 0;
 }
 static int make_pit_vi_ack_guest(int vi_first,uint8_t **image,size_t *image_size)
@@ -438,7 +463,7 @@ static int test_vi_ack_preserves_object(jw_machine *m)
     CHECK(jw_machine_advance(m,2,&input,&r)==JW_OK && read_word(m,VI_OBSERVED,&observed) && observed==4 && m->state.tom.object_pending);
     return 0;
 }
-static int test_int1_refusals(void)
+static int test_interrupt_register_refusals(void)
 {
     jw_config tom_config={JW_API_VERSION,JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM};
     jw_config exception_config={JW_API_VERSION,JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_EXCEPTIONS};
@@ -448,8 +473,9 @@ static int test_int1_refusals(void)
     const uint16_t long_write[]={0x23fc,0x0000,0x0001,0x00f0,0x00e0};
     const uint16_t byte_write[]={0x13fc,0x0001,0x00f0,0x00e0};
     const uint16_t long_read[]={0x2039,0x00f0,0x00e0};
+    const uint16_t int2_read[]={0x3039,0x00f0,0x00e2};
     const struct {const uint16_t *words;size_t count;} invalid[]={
-        {reserved_vi,4},{reserved_ack,4},{long_write,5},{byte_write,4},{long_read,3}};
+        {reserved_vi,4},{reserved_ack,4},{long_write,5},{byte_write,4},{long_read,3},{int2_read,3}};
     const uint16_t old_vi[]={0x33fc,0x0001,0x00f0,0x00e0};
     const uint16_t old_ack[]={0x33fc,0x0100,0x00f0,0x00e0};
     const uint16_t *legacy[]={old_vi,old_ack};
@@ -481,7 +507,7 @@ static int tom_vi_replays(void)
     CHECK(!measure_vi_boundary(timing,17,1,0x0200,&i) && i==1360);
     CHECK(!measure_vi_boundary(timing,37,1,0,&clock37) && clock37==2960);
     CHECK(!test_vi_pit_ack(timing,1) && !test_vi_pit_ack(timing,0));
-    CHECK(!test_vi_ack_preserves_object(timing) && !test_int1_refusals());
+    CHECK(!test_vi_ack_preserves_object(timing) && !test_interrupt_register_refusals());
     CHECK(!test_vi_rollover(timing));
 
     /* Matched guests differ only in the one INT1 delivery-enable immediate. */
@@ -491,19 +517,19 @@ static int tom_vi_replays(void)
     CHECK(on_image[32+46]==0 && on_image[32+47]==1 && off_image[32+46]==0 && off_image[32+47]==0);
     free(on_image);free(off_image);
 
-    CHECK(!run_vi_fields_case(on17,17,1,0,clock17,&on,&on_witness));
+    CHECK(!run_vi_fields_case(on17,17,1,0,&on,&on_witness));
     CHECK(check_vi_capture(&on,1360,2,2,0x00fc00)==VI_CHECK_OK);
     /* Reset a used instance. The original guest in the preserved payload must
      * reinstall vector 64 and reproduce both fields using a different partition. */
     CHECK(jw_machine_reset(on17)==JW_OK && on17->state.total_steps==0 && !on17->devices.vi_enabled && !on17->devices.vi_pending);
-    CHECK(capture_vi_fields(on17,&on_witness,137,&replay));
-    replay.admitted=1;replay.compare_clock=clock17;
+    replay.admitted=1;
+    CHECK(capture_vi_fields(on17,&on_witness,17,137,&replay));
     CHECK(check_vi_capture(&replay,1360,2,2,0x00fc00)==VI_CHECK_OK && replay.sample[0]==on.sample[0] && replay.sample[1]==on.sample[1]);
-    CHECK(!run_vi_fields_case(off17,17,0,251,clock17,&off,&off_witness));
+    CHECK(!run_vi_fields_case(off17,17,0,251,&off,&off_witness));
     CHECK(check_vi_capture(&off,1360,0,0,0xf80000)==VI_CHECK_OK && off.guest_pending==1);
-    CHECK(!run_vi_fields_case(on37,37,1,4096,clock37,&on_late,&on_witness));
+    CHECK(!run_vi_fields_case(on37,37,1,4096,&on_late,&on_witness));
     CHECK(check_vi_capture(&on_late,2960,2,2,0x00fc00)==VI_CHECK_OK);
-    CHECK(!run_vi_fields_case(off37,37,0,16384,clock37,&off_late,&off_witness));
+    CHECK(!run_vi_fields_case(off37,37,0,16384,&off_late,&off_witness));
     CHECK(check_vi_capture(&off_late,2960,0,0,0xf80000)==VI_CHECK_OK && off_late.guest_pending==1);
     /* The same passing capture must reject independently perturbed timing and
      * pixel expectations while admission, execution and output stay successful. */
