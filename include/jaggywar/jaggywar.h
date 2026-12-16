@@ -77,7 +77,7 @@ typedef struct jw_profile {
     uint32_t max_video_height;
 } jw_profile;
 
-/* JW_FAULT_EXCEPTION_DELIVERY (profile 4 only): the exception or interrupt frame
+/* JW_FAULT_EXCEPTION_DELIVERY (profiles 4 and 5): the exception or interrupt frame
  * could not be pushed (odd, below 6 or non-RAM stack pointer) or the handler
  * could not be fetched (odd or non-RAM address). fault_address holds the stack
  * pointer or handler address; nothing but the fault record changes. */
@@ -103,7 +103,7 @@ typedef struct jw_state {
     uint64_t total_steps;
     uint32_t d[8];
     /* A0-A6 only. A7 has one representation: sp is the active A7. On profiles
-     * 1 to 3 it is always the supervisor stack pointer. On profile 4 it is the
+     * 1 to 3 it is always the supervisor stack pointer. On profiles 4 and 5 it is the
      * supervisor pointer while SR.S is set and the user pointer while S is
      * clear, and inactive_sp holds the other pointer. inactive_sp is zero on
      * profiles 1 to 3 and after create, load and reset. */
