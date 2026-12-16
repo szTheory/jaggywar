@@ -2,11 +2,10 @@
  * stack and effective-address shaped instruction forms share. Everything is
  * static inline and includes only cpu.h. A helper that can fail returns 0 and
  * stores the first failing address; the caller then returns -1 and the candidate
- * state is discarded, so nothing is committed. All guest memory accesses of the
- * read, write and read-modify-write helpers require RAM (mem_extent): the new
- * forms never touch device registers except through the caller's explicit
- * jw_bus_read of a source operand. The effective-address resolver at the end
- * handles the twelve encodings of the manual (PRM section 2). */
+ * state is discarded, so nothing is committed. Reads can use RAM or the
+ * diagnostic cartridge map. Writes require RAM. Device reads go through an
+ * explicit jw_bus_read. The effective-address resolver at the end handles the
+ * twelve encodings of the manual (PRM section 2). */
 #ifndef JW_CPU_OPERAND_H
 #define JW_CPU_OPERAND_H
 #include "cpu.h"
@@ -34,11 +33,11 @@ static inline uint32_t jw_op_predecrement(jw_state *s, uint32_t reg, uint32_t si
     *a -= jw_op_step(size, reg);
     return *a;
 }
-/* Read 1, 2 or 4 bytes of RAM. */
+/* Read 1, 2 or 4 bytes of mapped memory. */
 static inline int jw_op_read(const jw_machine *m, uint32_t address, uint32_t size,
                              uint32_t *value, uint32_t *fault)
 {
-    if (!mem_extent(address, size)) { *fault = address; return 0; }
+    if (!mem_read_extent(m, address, size)) { *fault = address; return 0; }
     *value = mem_read(m, address, size);
     return 1;
 }
@@ -206,7 +205,7 @@ typedef struct {
 static inline int jw_op_extension(const jw_machine *m, jw_state *s, uint32_t *word, uint32_t *base,
                                   uint32_t *fault)
 {
-    if (!mem_extent(s->pc, 2)) { *fault = s->pc; return 0; }
+    if (!mem_read_extent(m, s->pc, 2)) { *fault = s->pc; return 0; }
     *base = s->pc;
     *word = mem_read(m, s->pc, 2);
     s->pc += 2;
@@ -261,7 +260,7 @@ static inline int jw_op_resolve(const jw_machine *m, jw_state *s, uint32_t mode,
         out->address = jw_op_sign16(extension);
         return 1;
     case JW_EA_ABSL:
-        if (!mem_extent(s->pc, 4)) { *fault = s->pc; return -1; }
+        if (!mem_read_extent(m, s->pc, 4)) { *fault = s->pc; return -1; }
         out->address = mem_read(m, s->pc, 4);
         s->pc += 4;
         return 1;
@@ -276,7 +275,7 @@ static inline int jw_op_resolve(const jw_machine *m, jw_state *s, uint32_t mode,
     default:
         out->kind = JW_OPERAND_IMMEDIATE;
         if (size == 4) {
-            if (!mem_extent(s->pc, 4)) { *fault = s->pc; return -1; }
+            if (!mem_read_extent(m, s->pc, 4)) { *fault = s->pc; return -1; }
             out->value = mem_read(m, s->pc, 4);
             s->pc += 4;
         } else {

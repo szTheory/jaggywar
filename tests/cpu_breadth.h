@@ -542,9 +542,46 @@ static const breadth_form breadth_forms[] = {
 };
 #define BREADTH_FORMS ((unsigned)(sizeof(breadth_forms)/sizeof(breadth_forms[0])))
 
-/* Forms the development decoder accepted before the breadth work and that no row
- * of tests/cpu_pairs.h names. Each has a hand vector in tests/test_cpu_pairs.c. */
+/* Development decoder forms outside tests/cpu_pairs.h and the corpus-backed
+ * breadth list. Each has a hand vector in tests/test_cpu_pairs.c. */
 static const breadth_form baseline_extras[] = {
+    {"cmpb (An)+,Dn", 0xf1f8, 0xb018, 1, "PRM CMP; hand vector", FORM_VECTOR},
+    {"subw (An)+,Dn", 0xf1f8, 0x9058, 1, "PRM SUB; hand vector", FORM_VECTOR},
+    {"moveb Dn,d16(An)", 0xf1f8, 0x1140, 2, "PRM MOVE; hand vector", FORM_VECTOR},
+    {"movew Dn,d16(An)", 0xf1f8, 0x3140, 2, "PRM MOVE; hand vector", FORM_VECTOR},
+    {"movew (An)+,(An)+", 0xf1f8, 0x30d8, 1, "PRM MOVE; hand vector", FORM_VECTOR},
+    {"movew -(An),(An)+", 0xf1f8, 0x30e0, 1, "PRM MOVE; hand vector", FORM_VECTOR},
+    {"movel d16(An),d16(An)", 0xf1f8, 0x2168, 3, "PRM MOVE; hand vector", FORM_VECTOR},
+    {"moveal d16(An),An", 0xf1f8, 0x2068, 2, "PRM MOVEA; hand vector", FORM_VECTOR},
+    {"moveb d8(PC,Xn),Dn", 0xf1ff, 0x103b, 2, "PRM MOVE; hand vector", FORM_VECTOR},
+    {"addw d16(An),Dn", 0xf1f8, 0xd068, 2, "PRM ADD; hand vector", FORM_VECTOR},
+    {"cmpw #imm,Dn", 0xf1ff, 0xb07c, 2, "PRM CMP; hand vector", FORM_VECTOR},
+    {"pea d16(An)", 0xfff8, 0x4868, 2, "PRM PEA; hand vector", FORM_VECTOR},
+    {"pea d16(PC)", 0xffff, 0x487a, 2, "PRM PEA; hand vector", FORM_VECTOR},
+    {"movel (An)+,abs.w", 0xfff8, 0x21d8, 2, "PRM MOVE; hand vector", FORM_VECTOR},
+    {"movel #imm,d16(An)", 0xf1ff, 0x217c, 4, "PRM MOVE; hand vector", FORM_VECTOR},
+    {"movemw regs,-(An)", 0xfff8, 0x48a0, 2, "PRM MOVEM; hand vector", FORM_VECTOR},
+    {"clrl d16(An)", 0xfff8, 0x42a8, 2, "PRM CLR; hand vector", FORM_VECTOR},
+    {"clrw d16(An)", 0xfff8, 0x4268, 2, "PRM CLR; hand vector", FORM_VECTOR},
+    {"movew #imm,d16(An)", 0xf1ff, 0x317c, 3, "PRM MOVE; hand vector", FORM_VECTOR},
+    {"addqb #q,Dn", 0xf1f8, 0x5000, 1, "PRM ADDQ; hand vector", FORM_VECTOR},
+    {"addql #q,(An)", 0xf1f8, 0x5090, 1, "PRM ADDQ; hand vector", FORM_VECTOR},
+    {"subqb #q,Dn", 0xf1f8, 0x5100, 1, "PRM SUBQ; hand vector", FORM_VECTOR},
+    {"addqw #q,An", 0xf1f8, 0x5048, 1, "PRM ADDQ; hand vector", FORM_VECTOR},
+    {"moveb -(An),Dn", 0xf1f8, 0x1020, 1, "PRM MOVE; hand vector", FORM_VECTOR},
+    {"bmis", 0xff00, 0x6b00, 1, "PRM Bcc; short branch hand vector", FORM_VECTOR},
+    {"moveb d16(An),Dn", 0xf1f8, 0x1028, 2, "PRM MOVE; hand vector", FORM_VECTOR},
+    {"movel d16(An),-(An)", 0xf1f8, 0x2128, 2, "PRM MOVE; hand vector", FORM_VECTOR},
+    {"moveal d8(An,Xn),An", 0xf1f8, 0x2070, 2, "PRM MOVEA; hand vector", FORM_VECTOR},
+    {"cmpb #imm,Dn", 0xf1ff, 0xb03c, 2, "PRM CMP; hand vector", FORM_VECTOR},
+    {"cmpl #imm,Dn", 0xf1ff, 0xb0bc, 3, "PRM CMP; hand vector", FORM_VECTOR},
+    {"cmpmb (An)+,(An)+", 0xf1f8, 0xb108, 1, "PRM CMPM; hand vector", FORM_VECTOR},
+    {"cmpil #imm,(An)", 0xfff8, 0x0c90, 3, "PRM CMPI; hand vector", FORM_VECTOR},
+    {"tstb (An)", 0xfff8, 0x4a10, 1, "PRM TST; hand vector", FORM_VECTOR},
+    {"tstb (An)+", 0xfff8, 0x4a18, 1, "PRM TST; hand vector", FORM_VECTOR},
+    {"clrw -(An)", 0xfff8, 0x4260, 1, "PRM CLR; hand vector", FORM_VECTOR},
+    {"subb Dn,Dn", 0xf1f8, 0x9000, 1, "PRM SUB; hand vector", FORM_VECTOR},
+    {"addb Dn,Dn", 0xf1f8, 0xd000, 1, "PRM ADD; hand vector", FORM_VECTOR},
     {"lea d16(PC),An", 0xf1ff, 0x41fa, 2, "PRM LEA; hand vector", FORM_VECTOR},
     {"moveb (An)+,(An)+", 0xf1f8, 0x10d8, 1, "PRM MOVE; hand vector", FORM_VECTOR},
     {"pea (An)", 0xfff8, 0x4850, 1, "PRM PEA; hand vector", FORM_VECTOR},

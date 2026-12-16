@@ -91,16 +91,16 @@ clock checks, not physical raster qualification; see the [profile-5 contract](na
 The CPU is partial.
 
 <!-- jw:cpu-summary:begin -->
-The partial CPU decoder accepts 24,155 of the 65,536 opcode words on profiles 2 and 3 (24,152 legal and 3 privileged), 2,733 on profile 1 and 24,716 on profile 4 (24,642 legal and 74 privileged), which is 561 more than profiles 2 and 3.
-The Programmer's Reference Manual defines 21,660 further legal or privileged words for the plain MC68000 that profiles 2 and 3 do not accept; they are unimplemented and fault there, and profile 4 implements 561 of them.
+The partial CPU decoder accepts 25,819 of the 65,536 opcode words on profiles 2 and 3 (25,816 legal and 3 privileged), 2,733 on profile 1 and 26,380 on profile 4 (26,306 legal and 74 privileged), which is 561 more than profiles 2 and 3.
+The Programmer's Reference Manual defines 19,996 further legal or privileged words for the plain MC68000 that profiles 2 and 3 do not accept; they are unimplemented and fault there, and profile 4 implements 561 of them.
 The other 19,721 words are illegal (11,529), line-A (4,096) or line-F (4,096) and fault too on profiles 1 to 3.
 On profiles 1 to 3 every word that is not accepted faults with `JW_FAULT_UNSUPPORTED_OPCODE` and changes nothing but the fault record.
 
 On profile 4 the 11,529 illegal words raise vector 4, the 4,096 line-A words vector 10 and the 4,096 line-F words vector 11, and in user mode each of the 75 privileged words raises vector 8.
-The 21,099 legal or privileged words it does not accept in supervisor mode, RESET among them, still fault with `JW_FAULT_UNSUPPORTED_OPCODE` and change nothing but the fault record.
+The 19,435 legal or privileged words it does not accept in supervisor mode, RESET among them, still fault with `JW_FAULT_UNSUPPORTED_OPCODE` and change nothing but the fault record.
 The 561 words it adds are covered by 35 form rows of `tests/cpu_exceptions.h` besides 7 rows for the exception classes, and each added word matches exactly one form row.
 
-The accepted set is covered by 651 form rows: 85 pairs of `tests/cpu_pairs.h` and 566 further rows, of which 506 carry a pinned corpus case and 268 a hand-derived vector.
+The accepted set is covered by 688 form rows: 85 pairs of `tests/cpu_pairs.h` and 603 further rows, of which 506 carry a pinned corpus case and 305 a hand-derived vector.
 Every accepted word matches a row, every row matches an accepted word, and the classification is the manual-derived table described under Opcode classification in the native contract.
 
 Not-implemented instructions, meaning manual instruction names with at least one legal or privileged word that is not accepted (an instruction listed here may still be partly implemented): ADD, ADDA, ADDI, ADDQ, ANDI to SR, Bcc, CHK, CLR, CMP, CMPA, CMPI, CMPM, DBcc, DIVU, EORI to SR, JSR, LEA, MOVE, MOVE USP, MOVE from SR, MOVE to SR, MOVEA, MOVEM, MULU, NEG, ORI to SR, PEA, RESET, SUB, SUBA, SUBI, SUBQ, TRAP, TST.

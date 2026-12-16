@@ -44,13 +44,27 @@ static inline void store_be(uint8_t *p, uint32_t width, uint32_t value)
 uint8_t jw_flat_load(uint32_t address);
 void jw_flat_store(uint32_t address, uint8_t byte);
 
-/* Every CPU bounds check and access goes through these three functions. */
+/* RAM extent is also the write bound. A diagnostic handoff can additionally
+ * supply read-only cartridge bytes for instruction fetch and operand reads. */
 static inline int mem_extent(uint32_t address, uint32_t width)
 {
 #ifdef JW_TEST_FLAT_BUS
     return width == 1 || !(address & 1);
 #else
     return (width == 1 || !(address & 1)) && address < JW_ARENA_BYTES && width <= JW_ARENA_BYTES-address;
+#endif
+}
+static inline int mem_read_extent(const jw_machine *machine, uint32_t address, uint32_t width)
+{
+#ifdef JW_TEST_FLAT_BUS
+    (void)machine;
+    return mem_extent(address, width);
+#else
+    if (mem_extent(address, width)) return 1;
+    if (!machine->handoff || address < JW_HANDOFF_ROM_BASE || (width != 1 && (address & 1)))
+        return 0;
+    const uint32_t offset = address - JW_HANDOFF_ROM_BASE;
+    return offset < JW_HANDOFF_ROM_BYTES && width <= JW_HANDOFF_ROM_BYTES - offset;
 #endif
 }
 static inline uint32_t mem_read(const jw_machine *machine, uint32_t address, uint32_t width)
@@ -61,7 +75,10 @@ static inline uint32_t mem_read(const jw_machine *machine, uint32_t address, uin
     for (i = 0; i < width; ++i) value = (value << 8) | jw_flat_load((address+i) & UINT32_C(0xffffff));
     return value;
 #else
-    return width == 1 ? machine->ram[address] : width == 2 ? be16(machine->ram+address) : be32(machine->ram+address);
+    const uint8_t *source = address >= JW_HANDOFF_ROM_BASE
+        ? machine->handoff + JW_HANDOFF_HEADER_BYTES + JW_ARENA_BYTES + (address - JW_HANDOFF_ROM_BASE)
+        : machine->ram + address;
+    return width == 1 ? source[0] : width == 2 ? be16(source) : be32(source);
 #endif
 }
 static inline void mem_write(jw_machine *machine, uint32_t address, uint32_t width, uint32_t value)

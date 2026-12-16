@@ -1,6 +1,10 @@
 #include "jaggywar/jaggywar.h"
 #include "libretro.h"
 
+#ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+#include "../cartridge_handoff.h"
+#include <inttypes.h>
+#endif
 #include <stdint.h>
 #include <string.h>
 
@@ -40,6 +44,11 @@ typedef struct jw_libretro_core {
     bool loaded;
     bool runtime_fault;
     bool error_logged;
+#ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+    bool cartridge_handoff;
+    bool video_ready;
+    bool first_frame_logged;
+#endif
 } jw_libretro_core;
 
 static jw_libretro_core core;
@@ -54,12 +63,18 @@ static void clear_output_state(void)
     core.held_left = 0;
     core.held_right = 0;
     core.audio_hold_valid = false;
+#ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+    core.video_ready = false;
+#endif
 }
 
 static void reset_timeline(void)
 {
     core.machine_ticks = 0;
     clear_output_state();
+#ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+    core.first_frame_logged = false;
+#endif
 }
 
 static void destroy_machine(void)
@@ -69,6 +84,9 @@ static void destroy_machine(void)
     core.machine = NULL;
     core.loaded = false;
     core.runtime_fault = false;
+#ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+    core.cartridge_handoff = false;
+#endif
     reset_timeline();
 }
 
@@ -202,6 +220,23 @@ static void fail_run(const char *message)
 {
     core.runtime_fault = true;
     clear_output_state();
+#ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+    if (core.cartridge_handoff && core.log && !core.error_logged) {
+        jw_state state;
+        if (jw_machine_inspect(core.machine, &state) == JW_OK &&
+            state.fault != JW_FAULT_NONE) {
+            core.error_logged = true;
+            core.log(RETRO_LOG_ERROR,
+                "Jaggywar: checkpoint=guest-fault fault=%u pc=%08" PRIx32
+                " address=%08" PRIx32 " opcode_valid=%" PRIu32 " opcode=%04" PRIx32
+                " retired=%" PRIu64 " olp=%08" PRIx32 " video_mode=%04" PRIx32 "\n",
+                (unsigned)state.fault, state.fault_pc, state.fault_address,
+                state.fault_opcode_valid, state.fault_opcode,
+                state.retired_instructions, state.video_olp, state.video_mode);
+            return;
+        }
+    }
+#endif
     report_error(message);
 }
 
@@ -254,6 +289,9 @@ static bool process_run(void)
                 ++fields > JW_LIBRETRO_MAX_FIELDS)
                 return false;
             memcpy(core.pixels, result.video.pixels, sizeof(core.pixels));
+#ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+            core.video_ready = true;
+#endif
         }
         if (result.audio.valid && !accept_audio_output(&result.audio))
             return false;
@@ -340,7 +378,11 @@ RETRO_API void retro_get_system_info(struct retro_system_info *info)
         return;
     info->library_name = "Jaggywar";
     info->library_version = JW_LIBRETRO_VERSION;
+#ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+    info->valid_extensions = "jgd|jwh";
+#else
     info->valid_extensions = "jgd";
+#endif
     info->need_fullpath = false;
     info->block_extract = false;
 }
@@ -388,6 +430,13 @@ RETRO_API void retro_run(void)
     if (!core.runtime_fault && !process_run())
         fail_run("guest stopped, faulted, or exceeded an output bound");
     refresh_video();
+#ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+    if (core.cartridge_handoff && core.video_ready && core.video_refresh &&
+        core.log && !core.first_frame_logged) {
+        core.first_frame_logged = true;
+        core.log(RETRO_LOG_INFO, "Jaggywar: checkpoint=first-video-frame\n");
+    }
+#endif
     send_audio();
 }
 
@@ -426,6 +475,15 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game)
     jw_config config = { JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD };
     enum retro_pixel_format pixel_format = RETRO_PIXEL_FORMAT_XRGB8888;
     jw_status status;
+    size_t max_content_bytes = JW_MAX_CONTENT_BYTES;
+#ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+    bool cartridge_handoff = game && game->data && game->size >= 4 &&
+                             memcmp(game->data, "JWH1", 4) == 0;
+    if (cartridge_handoff) {
+        config.profile_id = JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM;
+        max_content_bytes = JW_HANDOFF_CONTENT_BYTES;
+    }
+#endif
     destroy_machine();
     core.error_logged = false;
     if (!core.environment ||
@@ -433,8 +491,13 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game)
         report_error("frontend did not accept XRGB8888 video");
         return false;
     }
-    if (!game || !game->data || !game->size ||
-        game->size > JW_MAX_CONTENT_BYTES) {
+    if (!game || !game->data || !game->size || game->size > max_content_bytes) {
+#ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+        if (cartridge_handoff) {
+            report_error("content exceeds the diagnostic handoff size bound");
+            return false;
+        }
+#endif
         report_error("content must be a bounded in-memory JGD1 image");
         return false;
     }
@@ -444,7 +507,12 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game)
         destroy_machine();
         return false;
     }
-    status = jw_machine_load(core.machine, game->data, game->size);
+#ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+    if (cartridge_handoff)
+        status = jw_machine_load_cartridge_handoff(core.machine, game->data, game->size);
+    else
+#endif
+        status = jw_machine_load(core.machine, game->data, game->size);
     if (status != JW_OK) {
         report_error(jw_status_string(status));
         destroy_machine();
@@ -453,6 +521,13 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game)
     core.loaded = true;
     core.runtime_fault = false;
     reset_timeline();
+#ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+    core.cartridge_handoff = cartridge_handoff;
+    if (cartridge_handoff && core.log)
+        core.log(RETRO_LOG_INFO, "Jaggywar: core=Jaggywar version=%s "
+                 "boot_mode=diagnostic-direct-handoff checkpoint=loaded\n",
+                 JW_LIBRETRO_VERSION);
+#endif
     return true;
 }
 

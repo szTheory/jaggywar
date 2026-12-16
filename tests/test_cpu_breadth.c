@@ -1515,9 +1515,9 @@ static const uint16_t unlisted[] = {
     /* Effective-address modes the manual does not allow stay refused (PRM section 2
      * tables of each instruction): a PC-relative or immediate destination, an
      * address register where only data is allowed, and the encodings of PACK,
-     * UNPK and CMPM that share the logical opcodes. */
+     * UNPK and unimplemented CMPM sizes that share the logical opcodes. */
     0x837a, 0x837c, 0x8340, 0x8348, 0x0008, 0x0208, 0x0a08, 0x003a, 0x0a3a, 0x0a3b,
-    0xb13a, 0xb13c, 0xb108, 0xb148, 0x4608, 0x463a, 0x463c, 0x81c8, 0x81fd, 0x80c8,
+    0xb13a, 0xb13c, 0xb148, 0xb188, 0x4608, 0x463a, 0x463c, 0x81c8, 0x81fd, 0x80c8,
     0x8008, 0xc008, 0xc048, 0xc1c8,
     0x4ec8, 0x4ed8, 0x4ee0, 0x4efc, 0x44c8, /* JMP An, (An)+, -(An), #imm and MOVE An,CCR */
     0x4ac8, 0x4afa, 0x4afc, 0x4808, 0x4048, 0x40c0, /* TAS An, d16(PC) and the ILLEGAL word; NBCD An; NEGX An; MOVE from SR */

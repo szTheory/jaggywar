@@ -52,6 +52,10 @@ int jw_devices_writable(const jw_machine *machine,uint32_t address,uint32_t widt
         if(width==2 && address==0xf0002a) return !machine->state.video_mode;
         if(width==2 && address==0xf0002c) return !machine->state.video_mode && !(value&0xff00);
         if(width==2 && address==0xf00058) return 1;
+        if(width==4 && machine->handoff) {
+            if(address==0xf0002a) return !machine->state.video_mode && !(value&0xff00);
+            if(address==0xf00058) return 1;
+        }
     }
     if(width==4 && (address==0xf1a148 || address==0xf1a14c)) {
         uint32_t channel=address==0xf1a148 ? 0u : 1u;
@@ -76,7 +80,6 @@ int jw_devices_writable(const jw_machine *machine,uint32_t address,uint32_t widt
 }
 void jw_devices_write(jw_machine *machine,jw_state *candidate,uint32_t address,uint32_t width,uint32_t value)
 {
-    (void)width;
     if(address==0xf14000) machine->devices.joystick=value;
     else if(address==0xf00020) candidate->video_olp=(value<<16)|(value>>16);
     else if(address==0xf00028) {
@@ -88,12 +91,14 @@ void jw_devices_write(jw_machine *machine,jw_state *candidate,uint32_t address,u
         }
         candidate->video_mode=value;candidate->video_phase=0;
     }
-    else if(address==0xf0002a && machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM)
-        machine->devices.tom_bord1=(uint16_t)value;
+    else if(address==0xf0002a && machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM) {
+        machine->devices.tom_bord1=(uint16_t)(width==4 ? value>>16 : value);
+        if(width==4) machine->devices.tom_bord2=(uint16_t)value;
+    }
     else if(address==0xf0002c && machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM)
         machine->devices.tom_bord2=(uint16_t)value;
     else if(address==0xf00058 && machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM)
-        machine->devices.tom_bg=(uint16_t)value;
+        machine->devices.tom_bg=(uint16_t)(width==4 ? value>>16 : value);
     else if(address==0xf0004e && machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM)
         machine->devices.vi_compare=(uint16_t)value;
     else if(address>=0xf00400 && address<=0xf007fe)

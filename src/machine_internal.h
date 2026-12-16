@@ -1,6 +1,7 @@
 #ifndef JW_MACHINE_INTERNAL_H
 #define JW_MACHINE_INTERNAL_H
 #include "jaggywar/jaggywar.h"
+#include "cartridge_handoff.h"
 
 /* Pixel storage for the largest profile field (320x240). */
 #define JW_MAX_FIELD_PIXELS UINT32_C(76800)
@@ -34,6 +35,7 @@ typedef struct jw_devices {
 
 struct jw_machine {
     uint32_t profile_id;
+    uint8_t *handoff;
     jw_state state;
     jw_devices devices;
     uint8_t ram[JW_ARENA_BYTES];
