@@ -11,7 +11,12 @@ int jw_bus_read(const jw_machine *machine, const jw_state *candidate, uint32_t a
     (void)candidate; (void)value;
     return 0;
 #else
-    if (width == 2 && address == 0xf000e0) { *value = (machine->state.tom.pending ? 8u : 0u) | (machine->state.tom.object_pending ? 4u : 0u); return 1; }
+    if (width == 2 && address == 0xf000e0) {
+        *value = (machine->state.tom.pending ? 8u : 0u) |
+            (machine->state.tom.object_pending ? 4u : 0u) |
+            (machine->profile_id == JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM && machine->devices.vi_pending ? 1u : 0u);
+        return 1;
+    }
     return jw_devices_read(machine, candidate, address, width, value);
 #endif
 }
@@ -24,7 +29,10 @@ int jw_bus_writable(const jw_machine *machine, uint32_t address, uint32_t width,
     if (mem_extent(address, width)) return 1;
     if (width != 2) return jw_devices_writable(machine,address,width,value);
     if (address == 0xf00050 || address == 0xf00052 || address == 0xf000e2) return 1;
-    if (address == 0xf000e0) return !(value & ~UINT32_C(0x0c0c));
+    if (address == 0xf000e0) {
+        uint32_t mask = machine->profile_id == JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM ? UINT32_C(0x0d0d) : UINT32_C(0x0c0c);
+        return !(value & ~mask);
+    }
     return jw_devices_writable(machine, address, width, value);
 #endif
 }

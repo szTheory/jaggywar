@@ -23,7 +23,7 @@ typedef struct jw_devices {
     /* Profile 5's deterministic synthetic TOM beam. Not part of the public ABI. */
     uint16_t tom_h, tom_v, vi_compare;
     uint64_t tom_fields;
-    uint32_t vi_pending;
+    uint32_t vi_pending, vi_enabled;
     uint16_t tom_bord1, tom_bord2, tom_bg, tom_fill;
     uint16_t palette[256];
     uint32_t pixels[JW_MAX_FIELD_PIXELS];

@@ -72,15 +72,19 @@ four is a target of the current profiles.
 ## Graphics and audio hardware
 
 **Supported:** the selected Object Processor video subset, the selected JERRY
-serial raw audio, and the TOM timer with its interrupt. Profile 5 adds a bounded
-synthetic TOM time base, private VI compare state, and its fixed STOP-window and
-opaque RGB16 field output. VI is not delivered to the CPU in profile 5. On
-profiles 2, 3 and 4 a 16-bit write to the background register and 32-bit zero
-writes to the GPU and DSP control registers are accepted and discarded.
+serial raw audio, and the TOM timer interrupt path. Profile 5 adds a bounded
+synthetic TOM time base, guest-readable VI pending state, independent INT1
+enable and acknowledgment, and level-2 delivery through vector 64. Its fixed
+STOP-window and opaque RGB16 field output remain bounded to the documented
+synthetic contract. On profiles 2, 3 and 4 a 16-bit write to the background
+register and 32-bit zero writes to the GPU and DSP control registers are
+accepted and discarded.
 
-**Not supported:** GPU, DSP and blitter behavior, background color, and physical
-audio or video accuracy. Profile 5's one-value STOP fill does not model the
-general background generator.
+**Not supported:** GPU, DSP and blitter behavior, interrupt arbitration or bus
+stalls, background color outside the profile-5 BGEN fill, and physical audio or
+video accuracy. Profile 5's one-value STOP fill does not model the general
+background generator. Its programmed VI values and field rollover are software
+clock checks, not physical raster qualification; see the [profile-5 contract](native-contract.md#profile-5-tom-time-base).
 
 ## The 68000 CPU
 

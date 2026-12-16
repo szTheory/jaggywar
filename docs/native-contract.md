@@ -146,7 +146,7 @@ instruction runs on the next step.
 | Line-A word (`0xA000` to `0xAFFF`) | 10 | address of the word |
 | Line-F word (`0xF000` to `0xFFFF`) | 11 | address of the word |
 | TRAP #0 to #15 | 32 to 47 | address after the instruction |
-| The existing TOM timer interrupt | 64 | address of the next instruction |
+| TOM level-2 source (PIT/object; profile-5 VI) | 64 | address of the next instruction |
 
 The vector numbers and the stacked-address rules follow the manual. TRAPV with V
 clear only advances the program counter.
@@ -281,6 +281,8 @@ committed work and cannot exceed total committed steps.
 | VMODE `0xF00028` | 16-bit write only | `0` disables; `7` enables the fixed RGB16 mode; `0x87` enables the same mode with BGEN. Repeating the current enabled value preserves the beam. Changing between `7` and `0x87` requires disabling first. Other values and widths fault before commit. |
 | HP `0xF0002E`, VP `0xF0003E` | No guest read or write | Fixed encodings 79 and 239. Attempts to access them fault. |
 | VI `0xF0004E` | 16-bit write only while disabled | Accept odd values 1 through 239. Zero, even, out-of-range, wrong-width and enabled-timebase writes fault before commit. Zero is the private unset sentinel. |
+| INT1 `0xF000E0` | 16-bit read/write | Profile 5 accepts mask `0x0D0D`. Reads report pending VI (bit 0), object (bit 2) and PIT (bit 3), independent of their enable bits. Writes replace VI/object/PIT enables in bits 0/2/3 and acknowledge only VI/object/PIT with bits 8/10/11. Other widths and reserved bits fault before commit. Profiles 1–4 retain mask `0x0C0C`. |
+| INT2 `0xF000E2` | 16-bit write only | A word write sets the existing `priority_restored` bookkeeping flag; vector-64 entry clears it. Reads and other widths fault. This does not model physical interrupt arbitration or resume stalls. |
 | Display-window registers | No guest read or write | Fixed profile parameters; writes fault. HBB/HBE=144/16, HDB1/HDB2/HDE=32/32/128 output clocks; VBB/VBE=230/10 and VDB/VDE=16/224 half-lines. |
 | BORD1 `0xF0002A` | 16-bit write only while disabled | Low byte is the border red byte; high byte is green. |
 | BORD2 `0xF0002C` | 16-bit write only while disabled | Low byte is blue; the high byte must be zero. |
@@ -294,15 +296,31 @@ use the direct RGB16 zero-fill conversion, with unused low component bits zero.
 
 A rising VMODE enable starts from (h=0,v=0) and its own instruction consumes
 the first clock. Repeated enabled writes keep the current beam. Disable consumes
-no clock, freezes the beam, clears pending VI and retains both the configured
-compare and completed timing-field count. Re-enable restarts the beam at the
-origin and retains the field count. Load and reset clear all timing state and
-compare configuration. Configure VI only while disabled, then enable. Mid-field
-timing changes and visible effects within a field are deferred.
+no clock, freezes the beam, clears pending VI and retains the configured
+compare, VI delivery enable and completed timing-field count. Re-enable restarts
+the beam at the origin and retains the field count. Load and reset clear all
+timing, pending and VI delivery state and compare configuration. Configure VI
+only while disabled, then enable. Mid-field timing changes and visible effects
+within a field are deferred.
 
 The device order is PIT, profile-5 TOM clock and field processing, then serial
 audio, after the guest
-instruction, interrupt entry or progressing STOP idle step commits. Disabled
+instruction, interrupt entry or progressing STOP idle step commits. VI pending
+is committed during the TOM clock stage, after PIT, and CPU eligibility is
+sampled at the beginning of the next logical step. An enabled pending source is
+delivered at level 2 when the current IPL is below 2; entry uses vector 64 and
+the existing six-byte frame and banked supervisor stack. INT1 bit 0 controls VI
+delivery, while a read of bit 0 reports pending regardless of delivery. A write
+of bit 8 acknowledges VI without clearing a pending PIT or object source. The
+profile-5 guest and boundary checks cover VI=17 at enabled clock 1360, VI=37 at
+clock 2960, entry on the following logical step, and field rollover at clock
+19200. These event indices use the fixed 80-clock half-line and 240-half-line
+field; they do not establish a physical interrupt or raster timing claim. INT2
+is only the write-only `priority_restored` flag described above. Register names
+and units follow the [Atari Jaguar Technical Reference Manual, revision 8,
+pages 16–17](https://www.hillsoftware.com/files/atari/jaguar/jag_v8.pdf#page=16).
+
+Disabled
 video, waiting STOP without another active device, zero-work yield, a call
 boundary, and a pre-device CPU/access fault consume no TOM clock. A refused
 instruction changes only the sticky fault record; later requested work sees
@@ -311,11 +329,11 @@ TOM clock commit, produces no valid field or partial pixel/descriptor write,
 and becomes a sticky device fault before serial audio runs.
 
 VI compares on entry to its configured half-line. For VI=17 this occurs on
-enabled step 1,360; the CPU eligibility sample is at the beginning of step
-1,361. The private compare latch remains set until disable, load or reset. This
-phase does not route VI into INT1 or CPU delivery; delivery and acknowledgment
-belong to Phase 22. The compare is a development-profile state assertion, not a
-hardware interrupt-timing claim.
+enabled step 1,360; for VI=37 it occurs on step 2,960. CPU eligibility is
+sampled at the beginning of the following step. The private pending latch stays
+set until INT1 bit 8 acknowledges it, video is disabled, or the machine is
+loaded or reset. It can latch again at the same compare in a later field. This
+is a development-profile state assertion, not a hardware interrupt-timing claim.
 
 The field uses 160×120 row-major samples, stride 160, and a native XRGB8888
 transport. The sample origin is the first

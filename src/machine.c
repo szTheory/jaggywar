@@ -184,6 +184,11 @@ static void tom_write(jw_tom_state *tom, uint32_t address, uint32_t value, int *
         if (value & 0x800) tom->pending = 0;
     } else if (address == 0xf000e2) tom->priority_restored = 1;
 }
+static void vi_write(jw_devices *devices, uint32_t value)
+{
+    devices->vi_enabled = (value & 1u) != 0;
+    if (value & 0x0100u) devices->vi_pending = 0;
+}
 #endif
 static void tom_tick(jw_tom_state *tom, int restarted)
 {
@@ -331,8 +336,12 @@ static int cpu_step(jw_machine *machine, const jw_input *input, int *timer_resta
         mem_write(machine, w->address, w->width, w->value);
 #else
         if (mem_extent(w->address, w->width)) mem_write(machine, w->address, w->width, w->value);
-        else if (w->address==0xf00050 || w->address==0xf00052 || w->address==0xf000e0 || w->address==0xf000e2)
+        else if (w->address==0xf00050 || w->address==0xf00052 || w->address==0xf000e2)
             tom_write(&next.tom, w->address, w->value, timer_restarted);
+        else if (w->address==0xf000e0) {
+            tom_write(&next.tom, w->address, w->value, timer_restarted);
+            if (machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM) vi_write(&machine->devices, w->value);
+        }
         else jw_devices_write(machine, &next, w->address, w->width, w->value);
 #endif
     }
@@ -416,6 +425,7 @@ jw_status jw_machine_advance(jw_machine *machine, uint32_t steps, const jw_input
             {
                 int timer_restarted = 0;
                 if (((machine->state.tom.enabled && machine->state.tom.pending) ||
+                     (machine->profile_id == JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM && machine->devices.vi_enabled && machine->devices.vi_pending) ||
                      (machine->state.tom.object_enabled && machine->state.tom.object_pending)) && ((machine->state.sr >> 8) & 7) < 2) {
                     if (!interrupt_step(machine)) { out->status = JW_GUEST_FAULT; out->stop_reason = JW_STOP_GUEST_FAULT; break; }
                     ++machine->state.interrupt_entries; ++out->interrupt_entries;

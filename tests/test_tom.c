@@ -235,6 +235,322 @@ static void put_move_l(uint16_t *words,size_t *n,uint32_t value,uint32_t address
 { words[(*n)++]=0x23fc;words[(*n)++]=(uint16_t)(value>>16);words[(*n)++]=(uint16_t)value;
   words[(*n)++]=(uint16_t)(address>>16);words[(*n)++]=(uint16_t)address; }
 
+enum { VI_HANDLER=0x1080, VI_USER_SP=0x1800, VI_OBSERVED=0x1810, VI_COUNT=0x1812 };
+typedef struct vi_witness {
+    uint32_t loop_pc, enable_step;
+} vi_witness;
+static int make_vi_guest(uint16_t compare,int delivery,uint16_t user_sr,uint8_t **image,size_t *image_size,vi_witness *witness)
+{
+    uint8_t payload[0x300]={0};uint16_t words[128];size_t n=0;unsigned instructions=0,i;uint32_t loop_pc;
+    /* The guest installs its own vector, starts the field and enters a stable user loop. */
+    put_move_l(words,&n,VI_HANDLER,0x00000100);++instructions;
+    put_move_w(words,&n,0xbeef,0x00e2);++instructions;
+    put_move_w(words,&n,compare,0x004e);++instructions;
+    put_move_w(words,&n,0xf800,0x0058);++instructions;
+    put_move_l(words,&n,0x11000000,0x00f00020);++instructions;
+    put_move_w(words,&n,delivery?1:0,0x00e0);++instructions;
+    witness->enable_step=instructions+1;
+    put_move_w(words,&n,0x0087,0x0028);++instructions;
+    words[n++]=0x307c;words[n++]=(uint16_t)VI_USER_SP;++instructions; /* MOVEA.W #USP,A0 */
+    words[n++]=0x4e60;++instructions; /* MOVE A0,USP */
+    words[n++]=0x46fc;words[n++]=user_sr;++instructions; /* MOVE #user SR,SR */
+    loop_pc=0x1000+(uint32_t)n*2;witness->loop_pc=loop_pc;
+    words[n++]=0x3039;words[n++]=0x00f0;words[n++]=0x00e0; /* MOVE.W INT1,D0 */
+    words[n++]=0x33c0;words[n++]=0x0000;words[n++]=(uint16_t)VI_OBSERVED; /* guest-visible pending witness */
+    words[n++]=0x60f2; /* branch back over the 12-byte read/store pair */
+    for(i=0;i<n;++i)put16(payload+2*i,words[i]);
+    /* A one-word STOP object gives the time base a valid field at each rollover. */
+    put64(payload+0x100,4);
+    n=0;
+    words[n++]=0x3039;words[n++]=0x00f0;words[n++]=0x00e0; /* MOVE.W INT1,D0 */
+    words[n++]=0x33c0;words[n++]=0x0000;words[n++]=(uint16_t)VI_OBSERVED; /* MOVE.W D0,observed */
+    words[n++]=0x3239;words[n++]=0x0000;words[n++]=(uint16_t)VI_COUNT; /* MOVE.W count,D1 */
+    words[n++]=0x5241; /* ADDQ.W #1,D1 */
+    words[n++]=0x33c1;words[n++]=0x0000;words[n++]=(uint16_t)VI_COUNT; /* MOVE.W D1,count */
+    words[n++]=0x33fc;words[n++]=0x003f;words[n++]=0x00f0;words[n++]=0x0058; /* BG green */
+    words[n++]=0x33fc;words[n++]=0x0101;words[n++]=0x00f0;words[n++]=0x00e0; /* ack VI, keep enabled */
+    words[n++]=0x33fc;words[n++]=0x0000;words[n++]=0x00f0;words[n++]=0x00e2; /* INT2 write */
+    words[n++]=0x4e73; /* RTE */
+    for(i=0;i<n;++i)put16(payload+VI_HANDLER-0x1000+2*i,words[i]);
+    return make_envelope(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM,sizeof(payload),payload,image,image_size);
+}
+static int read_word(jw_machine *m,uint32_t address,uint16_t *value)
+{
+    uint8_t bytes[2];size_t copied=0;
+    if(jw_machine_read_ram(m,address,bytes,sizeof(bytes),&copied)!=JW_OK||copied!=sizeof(bytes))return 0;
+    *value=(uint16_t)(((uint16_t)bytes[0]<<8)|bytes[1]);return 1;
+}
+typedef struct vi_capture {
+    uint32_t admitted,completed,output_mask,compare_clock;
+    uint32_t sample[2];
+    uint64_t entries;
+    uint16_t guest_count,guest_pending;
+} vi_capture;
+typedef enum vi_check_result { VI_CHECK_OK,VI_CHECK_EXECUTION,VI_CHECK_TIMING,VI_CHECK_PIXEL } vi_check_result;
+static int load_vi_guest(jw_machine *m,uint16_t compare,int delivery,uint16_t user_sr,vi_witness *witness)
+{
+    uint8_t *image=NULL;size_t size=0;int result;
+    result=make_vi_guest(compare,delivery,user_sr,&image,&size,witness);
+    if(!result)return 0;
+    result=jw_machine_load(m,image,size)==JW_OK;free(image);return result;
+}
+static int capture_vi_fields(jw_machine *m,const vi_witness *witness,uint32_t chunk,vi_capture *capture)
+{
+    jw_input input={{0,0}};jw_advance_result r;uint64_t target=(uint64_t)witness->enable_step+38399u;
+    while(m->state.total_steps<target) {
+        uint64_t remaining=target-m->state.total_steps;
+        uint32_t request=chunk && remaining>chunk ? chunk : (uint32_t)remaining;
+        if(jw_machine_advance(m,request,&input,&r)!=JW_OK || !r.actual_steps || m->state.fault)return 0;
+        /* Copy borrowed pixels before the next native call can replace them. */
+        if(r.video.valid) {
+            uint64_t field=r.video.field_index;
+            if(field>1 || !r.video.pixels || r.video.width!=160 || r.video.height!=120 || r.video.stride_pixels!=160)return 0;
+            capture->sample[field]=r.video.pixels[8*r.video.stride_pixels+64];
+            capture->output_mask|=1u<<(uint32_t)field;
+        }
+    }
+    capture->entries=m->state.interrupt_entries;
+    if(!read_word(m,VI_COUNT,&capture->guest_count)||!read_word(m,VI_OBSERVED,&capture->guest_pending))return 0;
+    capture->completed=m->state.total_steps==target && m->state.video_fields==2 && capture->output_mask==3;
+    return capture->completed!=0;
+}
+static vi_check_result check_vi_capture(const vi_capture *capture,uint32_t expected_clock,uint64_t expected_entries,
+                                        uint16_t expected_count,uint32_t expected_pixel)
+{
+    if(!capture->admitted||!capture->completed||capture->output_mask!=3||capture->sample[0]!=0)return VI_CHECK_EXECUTION;
+    if(capture->compare_clock!=expected_clock)return VI_CHECK_TIMING;
+    if(capture->entries!=expected_entries||capture->guest_count!=expected_count)return VI_CHECK_EXECUTION;
+    if(capture->sample[1]!=expected_pixel)return VI_CHECK_PIXEL;
+    return VI_CHECK_OK;
+}
+static int measure_vi_boundary(jw_machine *m,uint16_t compare,int delivery,uint16_t user_sr,uint32_t *event_clock)
+{
+    jw_input input={{0,0}};jw_advance_result r;vi_witness witness;uint32_t enabled=1,expected=(uint32_t)compare*80u;
+    uint64_t retired_before;
+    CHECK(load_vi_guest(m,compare,delivery,user_sr,&witness));
+    CHECK(jw_machine_advance(m,witness.enable_step-1,&input,&r)==JW_OK && m->state.total_steps==witness.enable_step-1);
+    CHECK(jw_machine_advance(m,1,&input,&r)==JW_OK && m->state.total_steps==witness.enable_step && m->state.video_mode==0x87);
+    while(!m->devices.vi_pending && enabled<expected+1u) {
+        CHECK(jw_machine_advance(m,1,&input,&r)==JW_OK && r.actual_steps==1);
+        ++enabled;
+        if(enabled<expected)CHECK(!m->devices.vi_pending && !m->state.interrupt_entries);
+    }
+    CHECK(enabled==expected && m->devices.vi_pending && !m->state.interrupt_entries && m->devices.tom_h==0 && m->devices.tom_v==compare);
+    *event_clock=enabled;
+    retired_before=m->state.retired_instructions;
+    CHECK(jw_machine_advance(m,1,&input,&r)==JW_OK && r.actual_steps==1 && m->state.total_steps==witness.enable_step+expected);
+    if(delivery && ((user_sr>>8)&7)<2) {
+        CHECK(r.interrupt_entries==1 && !r.retired_instructions && m->state.interrupt_entries==1 && m->state.pc==VI_HANDLER);
+    } else {
+        CHECK(!r.interrupt_entries && !m->state.interrupt_entries && m->devices.vi_pending);
+        /* The guest's next loop iteration reads INT1 and records pending itself. */
+        CHECK(jw_machine_advance(m,2,&input,&r)==JW_OK && r.actual_steps==2 && !m->state.interrupt_entries);
+        { uint16_t observed=0;CHECK(read_word(m,VI_OBSERVED,&observed) && observed==1); }
+    }
+    CHECK(retired_before<=m->state.retired_instructions);
+    return 0;
+}
+static int test_vi_rollover(jw_machine *m)
+{
+    jw_input input={{0,0}};jw_advance_result r;vi_witness witness;uint32_t enabled=1;
+    CHECK(load_vi_guest(m,17,0,0,&witness));
+    CHECK(jw_machine_advance(m,witness.enable_step,&input,&r)==JW_OK && m->state.total_steps==witness.enable_step);
+    CHECK(jw_machine_advance(m,19198,&input,&r)==JW_OK && m->devices.tom_fields==0 && m->devices.tom_h==79 && m->devices.tom_v==239);
+    enabled+=19198;
+    CHECK(enabled==19199 && !m->devices.tom_fields && m->devices.vi_pending);
+    CHECK(jw_machine_advance(m,1,&input,&r)==JW_OK && r.video.valid && r.video.field_index==0 && m->devices.tom_fields==1 && m->devices.tom_h==0 && m->devices.tom_v==0);
+    ++enabled;CHECK(enabled==19200);
+    CHECK(jw_machine_advance(m,1,&input,&r)==JW_OK && !r.video.valid && m->devices.tom_h==1 && m->devices.tom_v==0 && m->devices.tom_fields==1);
+    ++enabled;CHECK(enabled==19201);
+    return 0;
+}
+static int run_vi_fields_case(jw_machine *m,uint16_t compare,int delivery,uint32_t chunk,uint32_t event_clock,vi_capture *capture,vi_witness *witness)
+{
+    CHECK(load_vi_guest(m,compare,delivery,0,witness));
+    capture->admitted=1;capture->compare_clock=event_clock;
+    CHECK(capture_vi_fields(m,witness,chunk,capture));
+    return 0;
+}
+static int make_pit_vi_ack_guest(int vi_first,uint8_t **image,size_t *image_size)
+{
+    uint8_t payload[0x300]={0};uint16_t words[64];size_t n=0;unsigned i;
+    put_move_w(words,&n,17,0x004e);
+    put_move_w(words,&n,9,0x00e0);
+    words[n++]=0x46fc;words[n++]=0x2200; /* supervisor IPL 2 masks both sources */
+    put_move_w(words,&n,1359,0x0050); /* period 1360; this is one instruction before VMODE */
+    put_move_w(words,&n,0x0087,0x0028);
+    { size_t poll=n;
+      words[n++]=0x3039;words[n++]=0x00f0;words[n++]=0x00e0; /* MOVE.W INT1,D0 */
+      words[n++]=0x67f8; /* BEQ.S poll until a source is pending */
+      words[n++]=0x33c0;words[n++]=0x0000;words[n++]=(uint16_t)VI_OBSERVED;
+      put_move_w(words,&n,vi_first?0x0109:0x0809,0x00e0);
+      words[n++]=0x3039;words[n++]=0x00f0;words[n++]=0x00e0;
+      words[n++]=0x33c0;words[n++]=0x0000;words[n++]=(uint16_t)(VI_OBSERVED+2);
+      put_move_w(words,&n,vi_first?0x0809:0x0109,0x00e0);
+      words[n++]=0x3039;words[n++]=0x00f0;words[n++]=0x00e0;
+      words[n++]=0x33c0;words[n++]=0x0000;words[n++]=(uint16_t)(VI_OBSERVED+4);
+      words[n++]=0x33fc;words[n++]=0xcafe;words[n++]=0x0000;words[n++]=0x1816;
+      if(n-poll>64)return 0;
+    }
+    for(i=0;i<n;++i)put16(payload+2*i,words[i]);
+    put64(payload+0x100,4);
+    return make_envelope(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM,sizeof(payload),payload,image,image_size);
+}
+static int test_vi_pit_ack(jw_machine *m,int vi_first)
+{
+    uint8_t *image=NULL;size_t size=0;jw_input input={{0,0}};jw_advance_result r;
+    uint16_t first=0,after_first=0,after_both=0,marker=0;
+    CHECK(make_pit_vi_ack_guest(vi_first,&image,&size) && jw_machine_load(m,image,size)==JW_OK);free(image);
+    /* Four setup instructions precede VMODE; its enabled clock is one. */
+    CHECK(jw_machine_advance(m,4,&input,&r)==JW_OK && m->state.total_steps==4 && !m->state.video_mode && m->state.tom.countdown==1360);
+    CHECK(jw_machine_advance(m,1,&input,&r)==JW_OK && m->state.total_steps==5 && m->devices.tom_h==1 && m->state.tom.countdown==1359);
+    CHECK(jw_machine_advance(m,1358,&input,&r)==JW_OK && m->state.total_steps==1363 && m->devices.tom_h==79 && m->devices.tom_v==16 &&
+          m->state.tom.countdown==1 && !m->state.tom.pending && !m->devices.vi_pending);
+    CHECK(jw_machine_advance(m,1,&input,&r)==JW_OK && m->state.total_steps==1364 && m->devices.tom_h==0 && m->devices.tom_v==17 &&
+          m->state.tom.pending && m->devices.vi_pending && !m->state.interrupt_entries);
+    CHECK(advance_work(m,3,&input,&r)==JW_OK && !m->state.interrupt_entries && m->state.d[0]==9);
+    { jw_status status=advance_work(m,20,&input,&r);
+      CHECK(status==JW_OK && read_word(m,VI_OBSERVED,&first) &&
+          read_word(m,VI_OBSERVED+2,&after_first) && read_word(m,VI_OBSERVED+4,&after_both) && read_word(m,0x1816,&marker));
+    }
+    CHECK(first==9 && after_first==(vi_first?8:1) && after_both==0 && marker==0xcafe);
+    CHECK(!m->state.tom.pending && !m->devices.vi_pending && m->state.tom.enabled && m->devices.vi_enabled && !m->state.interrupt_entries);
+    return 0;
+}
+static int test_vi_ack_preserves_object(jw_machine *m)
+{
+    uint8_t *image=NULL;size_t size=0;jw_input input={{0,0}};jw_advance_result r;
+    vi_witness witness;uint16_t observed=0;
+    CHECK(make_vi_guest(17,0,0,&image,&size,&witness));
+    CHECK(jw_machine_load(m,image,size)==JW_OK);free(image);
+    /* Compose an already-pending object flag with the independently clocked VI
+     * source to check that acknowledging VI leaves the existing object bit. */
+    m->state.tom.object_pending=1;
+    CHECK(jw_machine_advance(m,witness.enable_step+19199,&input,&r)==JW_OK && r.video.valid && r.video.field_index==0 &&
+          m->devices.vi_pending && m->state.tom.object_pending && !m->state.interrupt_entries);
+    /* Field rollover was a read instruction before the object flag committed;
+     * complete the guest store, branch and next read/store pair. */
+    CHECK(advance_work(m,4,&input,&r)==JW_OK && read_word(m,VI_OBSERVED,&observed) && observed==5);
+    /* Execute the guest's selective VI acknowledgment. Object pending must stay. */
+    m->state.pc=VI_HANDLER+34;
+    CHECK(jw_machine_advance(m,1,&input,&r)==JW_OK && !m->devices.vi_pending && m->state.tom.object_pending);
+    m->state.pc=witness.loop_pc;
+    CHECK(jw_machine_advance(m,2,&input,&r)==JW_OK && read_word(m,VI_OBSERVED,&observed) && observed==4 && m->state.tom.object_pending);
+    return 0;
+}
+static int test_int1_refusals(void)
+{
+    jw_config tom_config={JW_API_VERSION,JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM};
+    jw_config exception_config={JW_API_VERSION,JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_EXCEPTIONS};
+    jw_machine *tom=NULL,*exceptions=NULL;size_t i;
+    const uint16_t reserved_vi[]={0x33fc,0x0002,0x00f0,0x00e0};
+    const uint16_t reserved_ack[]={0x33fc,0x0200,0x00f0,0x00e0};
+    const uint16_t long_write[]={0x23fc,0x0000,0x0001,0x00f0,0x00e0};
+    const uint16_t byte_write[]={0x13fc,0x0001,0x00f0,0x00e0};
+    const uint16_t long_read[]={0x2039,0x00f0,0x00e0};
+    const struct {const uint16_t *words;size_t count;} invalid[]={
+        {reserved_vi,4},{reserved_ack,4},{long_write,5},{byte_write,4},{long_read,3}};
+    const uint16_t old_vi[]={0x33fc,0x0001,0x00f0,0x00e0};
+    const uint16_t old_ack[]={0x33fc,0x0100,0x00f0,0x00e0};
+    const uint16_t *legacy[]={old_vi,old_ack};
+    CHECK(jw_machine_create(&tom_config,&tom)==JW_OK && jw_machine_create(&exception_config,&exceptions)==JW_OK);
+    for(i=0;i<sizeof(invalid)/sizeof(invalid[0]);++i) {
+        CHECK(load_profile(tom,JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM,invalid[i].words,invalid[i].count)==JW_OK);
+        CHECK(!fault_is_atomic(tom));
+    }
+    for(i=0;i<sizeof(legacy)/sizeof(legacy[0]);++i) {
+        CHECK(load_profile(exceptions,JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_EXCEPTIONS,legacy[i],4)==JW_OK);
+        CHECK(!fault_is_atomic(exceptions));
+    }
+    jw_machine_destroy(tom);jw_machine_destroy(exceptions);return 0;
+}
+static int tom_vi_replays(void)
+{
+    jw_config config={JW_API_VERSION,JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM};
+    jw_machine *timing=NULL,*on17=NULL,*off17=NULL,*on37=NULL,*off37=NULL;
+    uint32_t clock17=0,clock37=0;vi_witness on_witness,off_witness;
+    vi_capture on={0},replay={0},off={0},on_late={0},off_late={0};
+    uint8_t *on_image=NULL,*off_image=NULL;size_t on_size=0,off_size=0;unsigned i;
+    CHECK(jw_machine_create(&config,&timing)==JW_OK && jw_machine_create(&config,&on17)==JW_OK &&
+          jw_machine_create(&config,&off17)==JW_OK && jw_machine_create(&config,&on37)==JW_OK &&
+          jw_machine_create(&config,&off37)==JW_OK);
+    /* The arithmetic oracle is 80 enabled clocks per half-line. Sample both
+     * sides of each compare and the next-step CPU boundary. */
+    CHECK(!measure_vi_boundary(timing,17,1,0,&clock17) && clock17==1360);
+    CHECK(!measure_vi_boundary(timing,17,0,0,&i) && i==1360);
+    CHECK(!measure_vi_boundary(timing,17,1,0x0200,&i) && i==1360);
+    CHECK(!measure_vi_boundary(timing,37,1,0,&clock37) && clock37==2960);
+    CHECK(!test_vi_pit_ack(timing,1) && !test_vi_pit_ack(timing,0));
+    CHECK(!test_vi_ack_preserves_object(timing) && !test_int1_refusals());
+    CHECK(!test_vi_rollover(timing));
+
+    /* Matched guests differ only in the one INT1 delivery-enable immediate. */
+    CHECK(make_vi_guest(17,1,0,&on_image,&on_size,&on_witness));
+    CHECK(make_vi_guest(17,0,0,&off_image,&off_size,&off_witness) && on_size==off_size);
+    for(i=0;i<on_size;++i)if(i!=32+46 && i!=32+47)CHECK(on_image[i]==off_image[i]);
+    CHECK(on_image[32+46]==0 && on_image[32+47]==1 && off_image[32+46]==0 && off_image[32+47]==0);
+    free(on_image);free(off_image);
+
+    CHECK(!run_vi_fields_case(on17,17,1,0,clock17,&on,&on_witness));
+    CHECK(check_vi_capture(&on,1360,2,2,0x00fc00)==VI_CHECK_OK);
+    /* Reset a used instance. The original guest in the preserved payload must
+     * reinstall vector 64 and reproduce both fields using a different partition. */
+    CHECK(jw_machine_reset(on17)==JW_OK && on17->state.total_steps==0 && !on17->devices.vi_enabled && !on17->devices.vi_pending);
+    CHECK(capture_vi_fields(on17,&on_witness,137,&replay));
+    replay.admitted=1;replay.compare_clock=clock17;
+    CHECK(check_vi_capture(&replay,1360,2,2,0x00fc00)==VI_CHECK_OK && replay.sample[0]==on.sample[0] && replay.sample[1]==on.sample[1]);
+    CHECK(!run_vi_fields_case(off17,17,0,251,clock17,&off,&off_witness));
+    CHECK(check_vi_capture(&off,1360,0,0,0xf80000)==VI_CHECK_OK && off.guest_pending==1);
+    CHECK(!run_vi_fields_case(on37,37,1,4096,clock37,&on_late,&on_witness));
+    CHECK(check_vi_capture(&on_late,2960,2,2,0x00fc00)==VI_CHECK_OK);
+    CHECK(!run_vi_fields_case(off37,37,0,16384,clock37,&off_late,&off_witness));
+    CHECK(check_vi_capture(&off_late,2960,0,0,0xf80000)==VI_CHECK_OK && off_late.guest_pending==1);
+    /* The same passing capture must reject independently perturbed timing and
+     * pixel expectations while admission, execution and output stay successful. */
+    { vi_capture wrong=on;CHECK(wrong.admitted && wrong.completed && wrong.output_mask==3);
+      CHECK(check_vi_capture(&wrong,1361,2,2,0x00fc00)==VI_CHECK_TIMING);
+      CHECK(check_vi_capture(&wrong,1360,2,2,0x00fc01)==VI_CHECK_PIXEL); }
+    jw_machine_destroy(timing);jw_machine_destroy(on17);jw_machine_destroy(off17);jw_machine_destroy(on37);jw_machine_destroy(off37);
+    return 0;
+}
+static int tom_vi_entry(void)
+{
+    jw_config config={JW_API_VERSION,JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM};jw_machine *m=NULL;
+    uint8_t *image=NULL,frame[6],expected[6];size_t image_size=0,copied=0;vi_witness witness;
+    jw_input input={{0,0}};jw_advance_result r;jw_state before;uint16_t value;unsigned i;
+    CHECK(jw_machine_create(&config,&m)==JW_OK);
+    CHECK(make_vi_guest(17,1,0,&image,&image_size,&witness));
+    CHECK(jw_machine_load(m,image,image_size)==JW_OK);free(image);
+    CHECK(witness.enable_step==7 && witness.loop_pc==0x1046);
+    CHECK(jw_machine_advance(m,witness.enable_step-1,&input,&r)==JW_OK && m->state.total_steps==6 && !m->state.video_mode && !m->devices.tom_h);
+    CHECK(jw_machine_advance(m,1,&input,&r)==JW_OK && m->state.total_steps==7 && m->devices.tom_h==1 && m->devices.tom_v==0);
+    CHECK(jw_machine_advance(m,1358,&input,&r)==JW_OK && m->state.total_steps==1365 && m->devices.tom_h==79 && m->devices.tom_v==16 && !m->devices.vi_pending && !m->state.interrupt_entries);
+    CHECK(jw_machine_advance(m,1,&input,&r)==JW_OK && m->state.total_steps==1366 && m->devices.tom_h==0 && m->devices.tom_v==17 && m->devices.vi_pending && !m->state.interrupt_entries);
+    before=m->state;
+    CHECK(jw_machine_advance(m,1,&input,&r)==JW_OK && r.actual_steps==1 && !r.retired_instructions && r.interrupt_entries==1 && m->state.total_steps==1367);
+    CHECK(m->state.interrupt_entries==1 && m->state.pc==VI_HANDLER && m->state.sr==0x2204 && m->state.sp==0x1ffffa && m->state.inactive_sp==VI_USER_SP && !m->state.tom.priority_restored);
+    CHECK(m->state.retired_instructions==before.retired_instructions && m->devices.vi_pending);
+    put16(expected,4);put32(expected+2,witness.loop_pc);
+    CHECK(jw_machine_read_ram(m,0x1ffffa,frame,sizeof(frame),&copied)==JW_OK && copied==sizeof(frame) && !memcmp(frame,expected,sizeof(frame)));
+    /* Read the guest's pending value, record it, increment its marker and change BG. */
+    for(i=0;i<6;++i)CHECK(jw_machine_advance(m,1,&input,&r)==JW_OK && r.actual_steps==1);
+    CHECK(m->state.pc==VI_HANDLER+34 && m->devices.vi_pending && !m->state.tom.priority_restored);
+    CHECK(m->state.interrupt_entries==1 && (m->state.sr&0x2700)==0x2200);
+    CHECK(read_word(m,VI_OBSERVED,&value) && value==1);
+    CHECK(read_word(m,VI_COUNT,&value) && value==1);
+    CHECK(jw_machine_advance(m,1,&input,&r)==JW_OK && !m->devices.vi_pending && !m->state.tom.priority_restored);
+    CHECK(jw_machine_advance(m,1,&input,&r)==JW_OK && m->state.tom.priority_restored);
+    CHECK(jw_machine_advance(m,1,&input,&r)==JW_OK && m->state.sr==4 && m->state.pc==witness.loop_pc &&
+          m->state.sp==VI_USER_SP && m->state.inactive_sp==0x200000 && m->state.interrupt_entries==1);
+    CHECK(jw_machine_advance(m,19200-(uint32_t)(m->state.total_steps-witness.enable_step+1),&input,&r)==JW_OK &&
+          r.video.valid && r.video.field_index==0 && r.video.pixels[8*r.video.stride_pixels+64]==0);
+    CHECK(jw_machine_advance(m,19200,&input,&r)==JW_OK && r.video.valid && r.video.field_index==1 &&
+          r.video.pixels[8*r.video.stride_pixels+64]==0x00fc00);
+    CHECK(m->state.video_fields==2 && m->state.interrupt_entries==2 && read_word(m,VI_COUNT,&value) && value==2);
+    jw_machine_destroy(m);
+    return 0;
+}
+
 static int tom_contract(void)
 {
     jw_config config={JW_API_VERSION,JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM};
@@ -495,7 +811,7 @@ int main(int argc,char **argv)
     CHECK(jw_machine_create(&c,&m)==JW_OK);
     if(argc==3 && !strcmp(argv[1],"--emit-fixtures")) result=emit_tom_fixtures(argv[2]) ? 0 : 1;
     else if(argc==2 && !strcmp(argv[1],"--boundaries"))
-        result=boundaries(m) || tom_contract() || tom_stop_fields() || tom_bitmap_capture() || tom_render_boundaries();
+        result=boundaries(m) || tom_contract() || tom_vi_entry() || tom_vi_replays() || tom_stop_fields() || tom_bitmap_capture() || tom_render_boundaries();
     else if(argc==2) result=generated(m,argv[1]);
     else { CHECK(load(m,words,10)==JW_OK); CHECK(jw_machine_advance(m,10,&input,&r)==JW_OK); result=0; }
     jw_machine_destroy(m);return result;
