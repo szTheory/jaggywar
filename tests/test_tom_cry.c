@@ -68,6 +68,20 @@ int main(void)
           be32(machine->ram + bitmap + 4) == prior_height);
     CHECK(machine->devices.pixels[2 * JW_CRY_WIDTH + 2] == border);
 
+    /* Shortening HP while active must not leave the counter outside the
+     * new period, where a one-clock tick could no longer advance the beam. */
+    uint8_t installed_handoff = 0;
+    jw_advance_result result = {0};
+    machine->handoff = &installed_handoff;
+    machine->profile_id = JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM;
+    machine->devices.tom_timing[JW_TOM_VP] = 10;
+    machine->devices.tom_timing[JW_TOM_VDB] = 4;
+    machine->devices.tom_h = 79;
+    CHECK(jw_devices_writable(machine, 0xf0002e, 2, 0));
+    jw_devices_write(machine, &machine->state, 0xf0002e, 2, 0);
+    CHECK(machine->devices.tom_h == 0);
+    CHECK(jw_devices_tick(machine, &result) && machine->devices.tom_v == 1);
+
     free(machine);
     return 0;
 }

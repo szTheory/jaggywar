@@ -45,6 +45,7 @@ static void timing_word_write(jw_devices *devices,uint32_t address,uint32_t valu
     else {
         const uint32_t index=(address-JW_TOM_TIMING_BASE)/2;
         devices->tom_timing[index]=(uint16_t)(value&(index==JW_TOM_HP || index==JW_TOM_HVS ? 0x3ffu : 0x7ffu));
+        if(index==JW_TOM_HP) devices->tom_h=(uint16_t)(devices->tom_h%(devices->tom_timing[index]+1u));
     }
 }
 
