@@ -1,0 +1,55 @@
+#!/bin/sh
+# Install as an alternate command for the existing Atari Jaguar ES-DE entry.
+# Usage: run-cartridge-smoke RETROARCH CONFIG CORE EXPECTED_MASK CONTENT
+set -eu
+umask 077
+
+if [ "$#" -ne 5 ]; then
+    echo 'usage: run-cartridge-smoke RETROARCH CONFIG CORE EXPECTED_MASK CONTENT' >&2
+    exit 2
+fi
+retroarch=$1
+config=$2
+core=$3
+mask=$4
+content=$5
+
+case "$content" in *.jwh) ;; *) echo 'Expected a private .jwh handoff' >&2; exit 2 ;; esac
+case "$mask" in ''|*[!0-9a-f]*) echo 'Expected a 16-digit lowercase frame-mask digest' >&2; exit 2 ;; esac
+if [ "${#mask}" -ne 16 ] || [ ! -f "$config" ] || [ ! -f "$core" ] || [ ! -f "$content" ]; then
+    echo 'Expected a 16-digit frame-mask digest and readable configuration, core, and content files' >&2
+    exit 2
+fi
+
+log_dir=${JW_DECK_SMOKE_LOG_DIR:-"$HOME/.local/state/jaggywar"}
+mkdir -p "$log_dir"
+run=$(mktemp -d "$log_dir/cartridge-smoke.XXXXXX")
+checksum=$(sha256sum -- "$core")
+printf 'core_sha256=%s\nexpected_mask=%s\n' "${checksum%% *}" "$mask" >"$run/receipt.txt"
+
+exit_code=0
+"$retroarch" --verbose --config "$config" -L "$core" "$content" >"$run/retroarch.log" 2>&1 || exit_code=$?
+awk -v expected="$mask" '
+/Jaggywar: core=Jaggywar / && /boot_mode=diagnostic-direct-handoff/ {
+    for (i=1; i<=NF; ++i) {
+        if ($i ~ /^core=/) core=$i
+        if ($i ~ /^version=/) version=$i
+        if ($i ~ /^boot_mode=/) boot=$i
+    }
+    if (core && version && boot) last="loaded"
+}
+/Jaggywar: checkpoint=first-video-frame/ && boot {
+    if (last=="loaded") last="first-video-frame"
+}
+/Jaggywar: checkpoint=video-mask / && boot {
+    for (i=1; i<=NF; ++i) if ($i=="mask=" expected) last="atari-publisher-logo"
+}
+/Jaggywar: checkpoint=guest-fault / && boot { fault=1 }
+END {
+    if (core && version && boot) print core "\n" version "\n" boot
+    print "last_checkpoint=" (last ? last : "none")
+    print "guest_fault=" (fault ? "yes" : "no")
+}' "$run/retroarch.log" >>"$run/receipt.txt"
+printf 'retroarch_exit=%s\n' "$exit_code" >>"$run/receipt.txt"
+cat "$run/receipt.txt"
+exit "$exit_code"

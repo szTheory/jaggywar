@@ -476,7 +476,7 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `clrw`: Dn; d16(An); -(An)
 - `cmpal`: An,An
 - `cmpil`: #imm,Dn; #imm,(An)
-- `cmpiw`: #imm,Dn
+- `cmpiw`: #imm,Dn; #imm,d16(An)
 - `cmpl`: An,Dn; d16(An),Dn; #imm,Dn
 - `dbf`: Dn,label
 - `divuw`: Dn,Dn
@@ -484,7 +484,7 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `lea`: abs.l,An; d16(An),An; d8(An,Xn),An; d16(PC),An
 - `lsll`: #imm,Dn; Dn,Dn
 - `lsrl`: #imm,Dn; Dn,Dn
-- `moveal`: An,An; Dn,An; d16(An),An; d8(An,Xn),An; (An),An; (An)+,An
+- `moveal`: An,An; Dn,An; d16(An),An; d16(PC),An; d8(An,Xn),An; (An),An; (An)+,An
 - `moveaw`: #imm,An
 - `moveb`: d16(An),(An)+; Dn,d16(An); d8(PC,Xn),Dn; -(An),Dn; d16(An),Dn; (An)+,(An)+; Dn,Dn; (An),Dn; (An)+,Dn; #imm,Dn; Dn,(An); Dn,(An)+
 - `movel`: #imm,Dn; #imm,abs.l; (An)+,Dn; (An),Dn; An,(An)+; An,-(An); An,Dn; An,d16(An); Dn,(An); Dn,-(An); Dn,Dn; Dn,abs.l; Dn,d16(An); d16(An),Dn; d16(An),d16(An); (An)+,abs.w; #imm,d16(An); d16(An),-(An); #imm,(An)+; An,(An); d16(PC),Dn; Dn,(An)+; abs.l,Dn
@@ -503,20 +503,21 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `subl`: An,Dn; Dn,Dn
 - `subql`: #imm,An; #imm,Dn
 - `swap`: Dn
-- `tstb`: Dn; (An); (An)+
+- `tstb`: Dn; (An); (An)+; d16(An)
 - `tstw`: Dn
 - `cmpb`: (An)+,Dn; #imm,Dn
 - `subw`: (An)+,Dn
 - `cmpw`: #imm,Dn
 - `movemw`: regs,-(An)
+- `clrb`: d16(An)
 - `addqb`: #q,Dn
+- `addqw`: #q,d16(An); #q,An; #imm,Dn
+- `subqw`: #q,d16(An); #imm,Dn
 - `subqb`: #q,Dn
-- `addqw`: #q,An; #imm,Dn
 - `bmis`
 - `cmpmb`: (An)+,(An)+
 - `subb`: Dn,Dn
 - `addb`: Dn,Dn
-- `subqw`: #imm,Dn
 - `andiw`: #imm,Dn; #imm,(An); #imm,(An)+; #imm,-(An); #imm,d16(An); #imm,d8(An,Xn); #imm,abs.W; #imm,abs.L
 - `bhis`
 - `beqs`

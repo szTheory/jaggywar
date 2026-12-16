@@ -76,7 +76,7 @@ static inline uint32_t mem_read(const jw_machine *machine, uint32_t address, uin
     return value;
 #else
     const uint8_t *source = address >= JW_HANDOFF_ROM_BASE
-        ? machine->handoff + JW_HANDOFF_HEADER_BYTES + JW_ARENA_BYTES + (address - JW_HANDOFF_ROM_BASE)
+        ? machine->handoff + machine->handoff_header_bytes + JW_ARENA_BYTES + (address - JW_HANDOFF_ROM_BASE)
         : machine->ram + address;
     return width == 1 ? source[0] : width == 2 ? be16(source) : be32(source);
 #endif

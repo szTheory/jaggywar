@@ -3,6 +3,7 @@
 
 #ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
 #include "../cartridge_handoff.h"
+#include "../tom_cry.h"
 #include <inttypes.h>
 #endif
 #include <stdint.h>
@@ -11,7 +12,11 @@
 enum {
     JW_LIBRETRO_WIDTH = 160,
     JW_LIBRETRO_HEIGHT = 120,
+#ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+    JW_LIBRETRO_PIXEL_COUNT = JW_CRY_WIDTH * JW_CRY_HEIGHT,
+#else
     JW_LIBRETRO_PIXEL_COUNT = JW_LIBRETRO_WIDTH * JW_LIBRETRO_HEIGHT,
+#endif
     JW_LIBRETRO_RUN_TICKS = 131072,
     JW_LIBRETRO_TICK_RATE = 3072000,
     JW_LIBRETRO_AUDIO_RATE = 48000,
@@ -45,8 +50,11 @@ typedef struct jw_libretro_core {
     bool runtime_fault;
     bool error_logged;
 #ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+    unsigned video_width, video_height;
+    uint64_t video_mask;
     bool cartridge_handoff;
     bool video_ready;
+    bool video_pending;
     bool first_frame_logged;
 #endif
 } jw_libretro_core;
@@ -65,6 +73,7 @@ static void clear_output_state(void)
     core.audio_hold_valid = false;
 #ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
     core.video_ready = false;
+    core.video_pending = false;
 #endif
 }
 
@@ -73,6 +82,9 @@ static void reset_timeline(void)
     core.machine_ticks = 0;
     clear_output_state();
 #ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+    core.video_width = JW_LIBRETRO_WIDTH;
+    core.video_height = JW_LIBRETRO_HEIGHT;
+    core.video_mask = 0;
     core.first_frame_logged = false;
 #endif
 }
@@ -124,9 +136,15 @@ static void configure_environment(void)
 
 static void refresh_video(void)
 {
+    unsigned width = JW_LIBRETRO_WIDTH, height = JW_LIBRETRO_HEIGHT;
+#ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+    if (core.cartridge_handoff) {
+        width = core.video_width;
+        height = core.video_height;
+    }
+#endif
     if (core.video_refresh)
-        core.video_refresh(core.pixels, JW_LIBRETRO_WIDTH, JW_LIBRETRO_HEIGHT,
-                           JW_LIBRETRO_WIDTH * sizeof(core.pixels[0]));
+        core.video_refresh(core.pixels, width, height, width * sizeof(core.pixels[0]));
 }
 
 static void send_audio(void)
@@ -143,10 +161,13 @@ static bool input_pressed(unsigned id)
 
 static bool video_output_is_valid(const jw_video *video)
 {
+    bool geometry = video->width == JW_LIBRETRO_WIDTH && video->height == JW_LIBRETRO_HEIGHT;
+#ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+    geometry = geometry ||
+        (core.cartridge_handoff && video->width == JW_CRY_WIDTH && video->height == JW_CRY_HEIGHT);
+#endif
     return video->valid && video->pixels &&
-           video->width == JW_LIBRETRO_WIDTH &&
-           video->height == JW_LIBRETRO_HEIGHT &&
-           video->stride_pixels == JW_LIBRETRO_WIDTH &&
+           geometry && video->stride_pixels == video->width &&
            video->format == JW_PIXELS_XRGB8888 && !video->interlaced;
 }
 
@@ -219,7 +240,12 @@ static bool accept_audio_output(const jw_audio *audio)
 static void fail_run(const char *message)
 {
     core.runtime_fault = true;
-    clear_output_state();
+#ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+    if (core.cartridge_handoff && core.video_ready)
+        memset(core.audio, 0, sizeof(core.audio));
+    else
+#endif
+        clear_output_state();
 #ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
     if (core.cartridge_handoff && core.log && !core.error_logged) {
         jw_state state;
@@ -288,9 +314,21 @@ static bool process_run(void)
             if (!video_output_is_valid(&result.video) ||
                 ++fields > JW_LIBRETRO_MAX_FIELDS)
                 return false;
-            memcpy(core.pixels, result.video.pixels, sizeof(core.pixels));
+            memcpy(core.pixels, result.video.pixels,
+                   (size_t)result.video.width * result.video.height * sizeof(core.pixels[0]));
 #ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+            if (core.cartridge_handoff &&
+                (core.video_width != result.video.width || core.video_height != result.video.height)) {
+                struct retro_game_geometry geometry = {
+                    result.video.width, result.video.height, JW_CRY_WIDTH, JW_CRY_HEIGHT, 4.0f / 3.0f
+                };
+                core.video_width = result.video.width;
+                core.video_height = result.video.height;
+                if (core.environment)
+                    (void)core.environment(RETRO_ENVIRONMENT_SET_GEOMETRY, &geometry);
+            }
             core.video_ready = true;
+            core.video_pending = true;
 #endif
         }
         if (result.audio.valid && !accept_audio_output(&result.audio))
@@ -395,6 +433,14 @@ RETRO_API void retro_get_system_av_info(struct retro_system_av_info *info)
     info->geometry.base_height = JW_LIBRETRO_HEIGHT;
     info->geometry.max_width = JW_LIBRETRO_WIDTH;
     info->geometry.max_height = JW_LIBRETRO_HEIGHT;
+#ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+    if (core.cartridge_handoff) {
+        info->geometry.base_width = core.video_width;
+        info->geometry.base_height = core.video_height;
+        info->geometry.max_width = JW_CRY_WIDTH;
+        info->geometry.max_height = JW_CRY_HEIGHT;
+    }
+#endif
     info->geometry.aspect_ratio = 4.0f / 3.0f;
     info->timing.fps = (double)JW_LIBRETRO_TICK_RATE / JW_LIBRETRO_RUN_TICKS;
     info->timing.sample_rate = JW_LIBRETRO_AUDIO_RATE;
@@ -421,6 +467,35 @@ RETRO_API void retro_reset(void)
     reset_timeline();
 }
 
+#ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+static void log_video_checkpoint(void)
+{
+    if (!core.cartridge_handoff || !core.video_ready || !core.video_pending ||
+        !core.video_refresh || !core.log)
+        return;
+    core.video_pending = false;
+    if (!core.first_frame_logged) {
+        core.first_frame_logged = true;
+        core.log(RETRO_LOG_INFO, "Jaggywar: checkpoint=first-video-frame\n");
+    }
+    /* FNV-1a over row-major nonblack pixels lets the launcher recognize a
+     * verified silhouette independently of the current fade intensity. */
+    uint64_t mask = UINT64_C(14695981039346656037);
+    unsigned nonblack = 0;
+    for (size_t i = 0; i < (size_t)core.video_width * core.video_height; ++i) {
+        const unsigned present = !!(core.pixels[i] & UINT32_C(0xffffff));
+        mask = (mask ^ present) * UINT64_C(1099511628211);
+        nonblack += present;
+    }
+    if (nonblack && mask != core.video_mask) {
+        core.video_mask = mask;
+        core.log(RETRO_LOG_INFO,
+                 "Jaggywar: checkpoint=video-mask width=%u height=%u nonblack=%u mask=%016" PRIx64 "\n",
+                 core.video_width, core.video_height, nonblack, mask);
+    }
+}
+#endif
+
 RETRO_API void retro_run(void)
 {
     if (!core.loaded)
@@ -431,11 +506,7 @@ RETRO_API void retro_run(void)
         fail_run("guest stopped, faulted, or exceeded an output bound");
     refresh_video();
 #ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
-    if (core.cartridge_handoff && core.video_ready && core.video_refresh &&
-        core.log && !core.first_frame_logged) {
-        core.first_frame_logged = true;
-        core.log(RETRO_LOG_INFO, "Jaggywar: checkpoint=first-video-frame\n");
-    }
+    log_video_checkpoint();
 #endif
     send_audio();
 }
@@ -477,11 +548,13 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game)
     jw_status status;
     size_t max_content_bytes = JW_MAX_CONTENT_BYTES;
 #ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
-    bool cartridge_handoff = game && game->data && game->size >= 4 &&
-                             memcmp(game->data, "JWH1", 4) == 0;
+    bool timed_handoff = game && game->data && game->size >= 4 &&
+                         memcmp(game->data, "JWH2", 4) == 0;
+    bool cartridge_handoff = timed_handoff || (game && game->data && game->size >= 4 &&
+                             memcmp(game->data, "JWH1", 4) == 0);
     if (cartridge_handoff) {
         config.profile_id = JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM;
-        max_content_bytes = JW_HANDOFF_CONTENT_BYTES;
+        max_content_bytes = timed_handoff ? JW_HANDOFF_TIMED_CONTENT_BYTES : JW_HANDOFF_CONTENT_BYTES;
     }
 #endif
     destroy_machine();

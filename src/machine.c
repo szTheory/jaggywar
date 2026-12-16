@@ -6,6 +6,8 @@
 
 _Static_assert(CHAR_BIT == 8, "Jaggywar requires 8-bit bytes");
 _Static_assert(sizeof(uint32_t) == 4 && sizeof(uint64_t) == 8, "integer widths");
+_Static_assert(JW_HANDOFF_TIMED_HEADER_BYTES == JW_HANDOFF_HEADER_BYTES +
+               2u * (JW_TOM_TIMING_REGISTERS + 2u), "timed handoff header layout");
 
 #ifdef JW_TESTING
 extern void *jw_test_allocate(size_t size);
@@ -80,23 +82,37 @@ jw_status jw_machine_load_cartridge_handoff(jw_machine *machine, const uint8_t *
 {
     if (!machine || !bytes) return JW_INVALID_ARGUMENT;
     if (machine->profile_id != JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM) return JW_UNSUPPORTED_PROFILE;
-    if (size > JW_HANDOFF_CONTENT_BYTES) return JW_LIMIT_EXCEEDED;
-    if (size != JW_HANDOFF_CONTENT_BYTES) return JW_MALFORMED_CONTENT;
-    if (memcmp(bytes, "JWH1", 4)) return JW_UNSUPPORTED_FORMAT;
+    if (size > JW_HANDOFF_TIMED_CONTENT_BYTES) return JW_LIMIT_EXCEEDED;
+    if (size < 4) return JW_MALFORMED_CONTENT;
+    const int timed = !memcmp(bytes, "JWH2", 4);
+    if (!timed && memcmp(bytes, "JWH1", 4)) return JW_UNSUPPORTED_FORMAT;
+    const uint32_t header = timed ? JW_HANDOFF_TIMED_HEADER_BYTES : JW_HANDOFF_HEADER_BYTES;
+    if (size != header + JW_ARENA_BYTES + JW_HANDOFF_ROM_BYTES) return JW_MALFORMED_CONTENT;
 
     const uint32_t sp = be32(bytes + 64), inactive_sp = be32(bytes + 68);
     const uint32_t pc = be32(bytes + 72), sr = be32(bytes + 76);
-    const uint8_t *ram = bytes + JW_HANDOFF_HEADER_BYTES;
+    const uint8_t *ram = bytes + header;
     if ((sp & 1u) || sp > JW_ARENA_BYTES || (inactive_sp & 1u) || inactive_sp > JW_ARENA_BYTES ||
         (pc & 1u) || pc < JW_HANDOFF_ROM_BASE || pc - JW_HANDOFF_ROM_BASE > JW_HANDOFF_ROM_BYTES - 2u ||
         (sr & ~UINT32_C(0x271f)) || be32(bytes + 80) || be32(ram) != sp || be32(ram + 4) != pc)
         return JW_MALFORMED_CONTENT;
+    if (timed) {
+        const uint8_t *timing = bytes + JW_HANDOFF_HEADER_BYTES;
+        for (size_t n = 0; n < JW_TOM_TIMING_REGISTERS; ++n) {
+            const uint16_t mask = n == JW_TOM_HP || n == JW_TOM_HVS ? 0x3ffu : 0x7ffu;
+            if (be16(timing + 2*n) > mask) return JW_MALFORMED_CONTENT;
+        }
+        if (be16(timing + 2*JW_TOM_TIMING_REGISTERS) > 0x3ffu) return JW_MALFORMED_CONTENT;
+        const uint16_t vi = be16(timing + 2*(JW_TOM_TIMING_REGISTERS+1));
+        if (vi > 0x7ffu || (vi && !(vi&1u))) return JW_MALFORMED_CONTENT;
+    }
 
-    uint8_t *handoff = malloc(JW_HANDOFF_CONTENT_BYTES);
+    uint8_t *handoff = malloc(size);
     if (!handoff) return JW_OUT_OF_MEMORY;
-    memcpy(handoff, bytes, JW_HANDOFF_CONTENT_BYTES);
+    memcpy(handoff, bytes, size);
     free(machine->handoff);
     machine->handoff = handoff;
+    machine->handoff_header_bytes = header;
     return jw_machine_reset(machine);
 }
 jw_status jw_machine_load(jw_machine *machine, const uint8_t *bytes, size_t size)
@@ -122,6 +138,7 @@ jw_status jw_machine_load(jw_machine *machine, const uint8_t *bytes, size_t size
      * instance allocation, as documented by the public load contract. */
     free(machine->handoff);
     machine->handoff = NULL;
+    machine->handoff_header_bytes = 0;
     memset(machine->payload, 0, sizeof(machine->payload));
     memcpy(machine->payload, bytes + 32, count);
     memset(&machine->state, 0, sizeof(machine->state));
@@ -145,8 +162,15 @@ jw_status jw_machine_reset(jw_machine *machine)
         machine->state.inactive_sp = be32(bytes + 68);
         machine->state.pc = machine->state.entry_address = be32(bytes + 72);
         machine->state.sr = be32(bytes + 76);
-        memcpy(machine->ram, bytes + JW_HANDOFF_HEADER_BYTES, sizeof(machine->ram));
+        memcpy(machine->ram, bytes + machine->handoff_header_bytes, sizeof(machine->ram));
         jw_devices_reset(machine);
+        if (machine->handoff_header_bytes == JW_HANDOFF_TIMED_HEADER_BYTES) {
+            const uint8_t *timing = bytes + JW_HANDOFF_HEADER_BYTES;
+            for (size_t n = 0; n < JW_TOM_TIMING_REGISTERS; ++n)
+                machine->devices.tom_timing[n] = be16(timing + 2*n);
+            machine->devices.tom_heq = be16(timing + 2*JW_TOM_TIMING_REGISTERS);
+            machine->devices.vi_compare = be16(timing + 2*(JW_TOM_TIMING_REGISTERS+1));
+        }
         return JW_OK;
     }
     memset(machine->ram, 0, sizeof(machine->ram));

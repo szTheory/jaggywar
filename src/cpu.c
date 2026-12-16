@@ -91,7 +91,7 @@ static const struct { uint8_t size, source, destination, a7; } moves[] = {
     {4,EA_DN,EA_IND,1}, {4,EA_DN,EA_POST,0}, {4,EA_DN,EA_PRE,1}, {4,EA_DN,EA_DISP,1},
     {4,EA_IMM,EA_POST,1}, {4,EA_IMM,EA_DISP,1}, {4,EA_POST,EA_ABSW,1},
     {4,EA_AN,EA_IND,1}, {4,EA_AN,EA_POST,1}, {4,EA_AN,EA_PRE,1}, {4,EA_AN,EA_DISP,1},
-    {4,EA_IND,EA_AN,1}, {4,EA_POST,EA_AN,1}, {4,EA_DISP,EA_AN,1}, {4,EA_INDEX,EA_AN,1},
+    {4,EA_IND,EA_AN,1}, {4,EA_POST,EA_AN,1}, {4,EA_DISP,EA_AN,1}, {4,EA_INDEX,EA_AN,1}, {4,EA_PCDISP,EA_AN,1},
     {4,EA_DISP,EA_PRE,1}, {4,EA_DISP,EA_DISP,1},
     {4,EA_DN,EA_AN,1}, {4,EA_AN,EA_AN,1},
 };
@@ -774,9 +774,9 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
     } else if ((op&0xfff8)==0x4240) {
         s->d[r]&=UINT32_C(0xffff0000);
         jw_move_flags(s,0,0x8000);
-    } else if ((op&0xfff0)==0x4260 || (op&0xfff0)==0x42a0) {
-        /* CLR.W/L -(An) and d16(An). The store requires RAM. */
-        const uint32_t size=(op&0x80) ? 4u : 2u;
+    } else if ((op&0xfff8)==0x4228 || (op&0xfff0)==0x4260 || (op&0xfff0)==0x42a0) {
+        /* CLR.B d16(An) and CLR.W/L -(An) or d16(An) write RAM only. */
+        const uint32_t size=1u<<((op>>6)&3);
         uint32_t *a=address_register(s,r);
         if (mode==EA_DISP) {
             *address=s->pc;
@@ -812,18 +812,23 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
     } else if ((op&0xf1f8)==0x5048 || (op&0xf1f8)==0x5088 || (op&0xf1f8)==0x5188) {
         uint32_t q=n ? n : 8u,*a=address_register(s,r);
         *a=(op&0x100) ? *a-q : *a+q;
-    } else if ((op&0xf1ff)==0x50b9 || (op&0xf1f8)==0x5090) {
-        /* ADDQ.L to memory reads and writes RAM only. */
+    } else if ((op&0xf1ff)==0x50b9 || (op&0xf1f8)==0x5090 ||
+               (op&0xf0f8)==0x5068) {
+        /* These quick arithmetic memory operands read and write RAM only. */
+        const uint32_t size=(op&0x80) ? 4u : 2u;
         uint32_t q=n ? n : 8u,v;
         if (mode==EA_IND) *address=*address_register(s,r);
         else {
+            const uint32_t width=mode==EA_DISP ? 2u : 4u;
             *address=s->pc;
-            if (!mem_read_extent(m,*address,4)) return -1;
-            *address=mem_read(m,*address,4);s->pc+=4;
+            if (!mem_read_extent(m,*address,width)) return -1;
+            v=mem_read(m,*address,width);s->pc+=width;
+            *address=mode==EA_DISP ? *address_register(s,r)+sign_extend_word(v) : v;
         }
-        if (!mem_extent(*address,4)) return -1;
-        v=add_extend(s,mem_read(m,*address,4),q,UINT32_MAX);
-        jw_writes_add(writes,*address,4,v);
+        if (!mem_extent(*address,size)) return -1;
+        v=mem_read(m,*address,size);
+        v=(op&0x100) ? subtract_extend(s,v,q,jw_op_mask(size)) : add_extend(s,v,q,jw_op_mask(size));
+        jw_writes_add(writes,*address,size,v);
     } else if ((op&0xfff8)==0x0640 || (op&0xfff8)==0x0680) {
         uint32_t size=(op&0x80) ? 4u : 2u,mask=size==2 ? 65535u : UINT32_MAX,v;
         *address=pc+2;if (!mem_read_extent(m,*address,size)) return -1;
@@ -832,19 +837,29 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
     } else if ((op&0xfff8)==0x4400 || (op&0xfff8)==0x4480) {
         uint32_t mask=(op&0x80) ? UINT32_MAX : 255u;
         s->d[r]=(s->d[r]&~mask)|subtract_extend(s,0,s->d[r],mask);
-    } else if ((op&0xfff8)==0x0c90) {
+    } else if ((op&0xfff8)==0x0c68 || (op&0xfff8)==0x0c90) {
+        const uint32_t size=(op&0x80) ? 4u : 2u;
         uint32_t src,dst;
         *address=s->pc;
-        if (!mem_read_extent(m,*address,4)) return -1;
-        src=mem_read(m,*address,4);s->pc+=4;
-        *address=*address_register(s,r);
-        if (!jw_bus_read(m,s,*address,4,&dst)) return -1;
-        jw_arithmetic_flags(s,dst,src,dst-src,UINT32_MAX,1);
-    } else if ((op&0xfff0)==0x4a10) {
+        if (!mem_read_extent(m,*address,size)) return -1;
+        src=mem_read(m,*address,size);s->pc+=size;
+        if (mode==EA_DISP) {
+            *address=s->pc;
+            if (!mem_read_extent(m,*address,2)) return -1;
+            *address=*address_register(s,r)+sign_extend_word(mem_read(m,*address,2));s->pc+=2;
+        } else *address=*address_register(s,r);
+        if (!jw_bus_read(m,s,*address,size,&dst)) return -1;
+        jw_arithmetic_flags(s,dst,src,dst-src,jw_op_mask(size),1);
+    } else if ((op&0xfff0)==0x4a10 || (op&0xfff8)==0x4a28) {
         uint32_t v,*a=address_register(s,r);
         *address=*a;
+        if (mode==EA_DISP) {
+            *address=s->pc;
+            if (!mem_read_extent(m,*address,2)) return -1;
+            *address=*a+sign_extend_word(mem_read(m,*address,2));s->pc+=2;
+        }
         if (!jw_bus_read(m,s,*address,1,&v)) return -1;
-        if (op&8) *a+=r==7 ? 2u : 1u;
+        if (mode==EA_POST) *a+=r==7 ? 2u : 1u;
         jw_move_flags(s,v,0x80);
     } else if ((op&0xfff8)==0x4a00) {
         jw_move_flags(s,s->d[r]&255,0x80);

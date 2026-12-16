@@ -1,0 +1,73 @@
+#include "tom_cry.h"
+#include "cpu.h"
+#include <stdio.h>
+#include <stdlib.h>
+
+#define CHECK(condition) do { \
+    if (!(condition)) { \
+        fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #condition); \
+        free(machine); \
+        return 1; \
+    } \
+} while (0)
+
+static void put_phrase(jw_machine *machine, uint32_t address, uint64_t phrase)
+{
+    store_be(machine->ram + address, 4, (uint32_t)(phrase >> 32));
+    store_be(machine->ram + address + 4, 4, (uint32_t)phrase);
+}
+
+int main(void)
+{
+    jw_machine *machine = calloc(1, sizeof(*machine));
+    CHECK(machine != NULL);
+    const uint32_t list = 0x1008, bitmap = 0x1010, stop = 0x1020, data = 0x2000;
+    const uint32_t border = 0x123456;
+    const uint64_t branch_before_start = UINT64_C(3) | (UINT64_C(6) << 3) |
+        (UINT64_C(1) << 14) | ((uint64_t)(stop >> 3) << 24);
+    const uint64_t original_bitmap = (UINT64_C(3) << 14) | (UINT64_C(6) << 3) |
+        ((uint64_t)(stop >> 3) << 24) | ((uint64_t)(data >> 3) << 43);
+    const uint64_t attrs = (UINT64_C(3) << 12) | (UINT64_C(1) << 15) |
+        (UINT64_C(1) << 18) | (UINT64_C(1) << 28) | (UINT64_C(1) << 47);
+    machine->state.video_olp = list;
+    machine->state.video_mode = JW_TOM_CRY_MODE;
+    machine->devices.tom_timing[JW_TOM_HDE] = 40;
+    machine->devices.tom_bord1 = 0x3412;
+    machine->devices.tom_bord2 = 0x0056;
+    machine->devices.palette[0] = 0xf0ff;
+    machine->devices.palette[1] = 0x00ff;
+    machine->ram[data] = 1;
+    put_phrase(machine, list, branch_before_start);
+    put_phrase(machine, bitmap, original_bitmap);
+    put_phrase(machine, bitmap + 8, attrs);
+    put_phrase(machine, stop, 4);
+
+    CHECK(jw_cry_scanline(machine, 4, 0, 2));
+    CHECK(machine->devices.pixels[2] == 0);
+    CHECK(be32(machine->ram + bitmap + 4) == (uint32_t)original_bitmap);
+
+    CHECK(jw_cry_scanline(machine, 6, 1, 2));
+    const uint32_t *line = machine->devices.pixels + JW_CRY_WIDTH;
+    /* The original reference chart independently produced blue 254 at this
+     * chroma and intensity and blue 127 at half intensity. */
+    CHECK(jw_cry_rgb(0x0080) == 0x00007f);
+    CHECK(line[0] == border && line[2] == 0x0000fe);
+    CHECK(line[3] == 0 && line[11] == 0 && line[12] == border);
+    CHECK(be32(machine->ram + bitmap) == (uint32_t)((original_bitmap + (UINT64_C(1) << 43)) >> 32));
+    CHECK(be32(machine->ram + bitmap + 4) == (uint32_t)(original_bitmap - (UINT64_C(1) << 14)));
+
+    const uint64_t loop = UINT64_C(3) | (UINT64_C(0x7ff) << 3) |
+        ((uint64_t)(bitmap >> 3) << 24);
+    put_phrase(machine, stop, loop);
+    const uint32_t prior_data = be32(machine->ram + bitmap);
+    const uint32_t prior_height = be32(machine->ram + bitmap + 4);
+    machine->devices.pixels[2 * JW_CRY_WIDTH + 2] = border;
+    CHECK(!jw_cry_scanline(machine, 8, 2, 2));
+    CHECK(machine->state.fault == JW_FAULT_DEVICE && machine->state.fault_address == bitmap);
+    CHECK(be32(machine->ram + bitmap) == prior_data &&
+          be32(machine->ram + bitmap + 4) == prior_height);
+    CHECK(machine->devices.pixels[2 * JW_CRY_WIDTH + 2] == border);
+
+    free(machine);
+    return 0;
+}
