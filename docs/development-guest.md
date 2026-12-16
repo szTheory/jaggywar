@@ -188,6 +188,8 @@ repository metadata, not admitted content. The wrapper accepts exact two-digit
 hex tokens and bounds payload and whitespace work before writing output.
 A spec may set `JW_GUEST_PROFILE` to `2`, `3`, `4` or `5`. The recipe passes it to
 the wrapper as `--profile` and defaults to a profile-2 envelope when the key is absent.
+See the [profile 5 TOM contract](native-contract.md#profile-5-tom-time-base) for
+its register and timing limits.
 
 The software PIT period is `(255+1)*(511+1)=131072` ticks. At the nominal
 3072000 transport ticks/s this is23.4375 updates/s; this is not physical Jaguar
