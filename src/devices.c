@@ -136,32 +136,31 @@ static int render_field(jw_machine *machine,jw_advance_result *out)
     const jw_profile_desc *profile=jw_profile_lookup(machine->profile_id);
     uint32_t address=s->video_olp,data,height,x,y,i,staged[32]={0};
     uint64_t header,attrs,stop,new_header;
+    int header_read=0;
     if(machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM) {
         uint32_t border=((uint32_t)(machine->devices.tom_bord1&0xff)<<16)|
             ((uint32_t)(machine->devices.tom_bord1>>8)<<8)|(machine->devices.tom_bord2&0xff);
-        uint64_t expected_header;
         if((address&15) || !extent(address,24))goto fail;
-        header=phrase(machine->ram+address);attrs=phrase(machine->ram+address+8);stop=phrase(machine->ram+address+16);
-        expected_header=(uint64_t)((address+16)/8)<<24;
-        if(header!=expected_header || attrs!=0 || stop!=4) goto development_field;
-        for(y=0;y<profile->height;++y)for(x=0;x<profile->width;++x) {
-            uint32_t color;
-            if(x<16 || x>=144 || y<5 || y>=115) color=0;
-            else if(x>=32 && x<128 && y>=8 && y<112) color=rgb16_zero_fill(machine->devices.tom_fill);
-            else color=border;
-            machine->devices.pixels[y*profile->width+x]=color;
+        header=phrase(machine->ram+address);header_read=1;
+        if(header==4) {
+            for(y=0;y<profile->height;++y)for(x=0;x<profile->width;++x) {
+                uint32_t color;
+                if(x<16 || x>=144 || y<5 || y>=115) color=0;
+                else if(x>=32 && x<128 && y>=8 && y<112) color=rgb16_zero_fill(machine->devices.tom_fill);
+                else color=border;
+                machine->devices.pixels[y*profile->width+x]=color;
+            }
+            ++s->video_fields;s->video_phase=0;
+            out->video.pixels=machine->devices.pixels;out->video.width=profile->width;out->video.height=profile->height;
+            out->video.stride_pixels=profile->width;out->video.valid=1;out->video.format=JW_PIXELS_XRGB8888;
+            out->video.field_index=s->video_fields-1;
+            if(s->video_mode&0x80) machine->devices.tom_fill=machine->devices.tom_bg;
+            return 1;
         }
-        ++s->video_fields;s->video_phase=0;
-        out->video.pixels=machine->devices.pixels;out->video.width=profile->width;out->video.height=profile->height;
-        out->video.stride_pixels=profile->width;out->video.valid=1;out->video.format=JW_PIXELS_XRGB8888;
-        out->video.field_index=s->video_fields-1;
-        if(s->video_mode&0x80) machine->devices.tom_fill=machine->devices.tom_bg;
-        return 1;
-development_field:
-        if(attrs!=profile->rgb16_attrs) goto fail;
     }
     if((address&15) || !extent(address,24))goto fail;
-    header=phrase(machine->ram+address);attrs=phrase(machine->ram+address+8);stop=phrase(machine->ram+address+16);
+    if(!header_read)header=phrase(machine->ram+address);
+    attrs=phrase(machine->ram+address+8);stop=phrase(machine->ram+address+16);
     height=(uint32_t)((header>>14)&1023);data=(uint32_t)(header>>43)<<3;x=(uint32_t)(attrs&4095);
     if(profile->development) {
         const uint32_t field_pixels=profile->width*profile->height;
@@ -278,10 +277,8 @@ int jw_devices_tick(jw_machine *machine,jw_advance_result *out)
         }
         if(d->tom_fields!=previous_fields && !render_field(machine,out))return 0;
     }
-    if(machine->state.video_mode) {
-        if(machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM) {
-            /* The synthetic beam is not a rendered field or output event. */
-        } else if(machine->state.video_phase==63) {
+    if(machine->profile_id!=JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM && machine->state.video_mode) {
+        if(machine->state.video_phase==63) {
             if(!render_field(machine,out))return 0;
         } else ++machine->state.video_phase;
     }

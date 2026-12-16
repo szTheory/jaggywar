@@ -3,7 +3,7 @@
 Jaggywar provides five experimental software profiles through API version 2: a
 diagnostic fixture, two authored direct-load guest profiles at 160×120 and
 320×240, a development profile at 160×120 that adds guest-visible exceptions,
-and a time-base profile that adds exceptions without rendering. All execute
+and a time-base profile that adds exceptions and fixed synthetic raw video. All execute
 only the declared partial 68000. None boots firmware. Selected OP video and
 JERRY serial raw audio are available where queried. The diagnostic profile's NTSC-oriented
 name is a development target, not board, clock, raster or retail compatibility
@@ -323,7 +323,8 @@ consumed (h=0,v=0); map coordinates with `x=80*(v mod 2)+h` and
 `y=floor(v/2)`. A zero-based field index is assigned to the field that just
 completed, after its final coordinate has been consumed; one output result can
 carry at most one complete field. A successful field increments public
-`video_fields` and yields immediately at the boundary, before serial audio.
+`video_fields`; serial audio then processes that same step before the machine
+returns the output yield.
 
 When neither axis is blanked, active samples require x in [32,128) and y in
 [8,112); other samples are border. A sample is blank if either axis is in the
@@ -334,10 +335,8 @@ units follow the [Atari Jaguar Technical Reference Manual, revision 8,
 pages 12–17](https://www.hillsoftware.com/files/atari/jaguar/jag_v8.pdf#page=12);
 the logical-step conversion and this geometry do not establish physical timing.
 
-An aligned OLP with exactly a non-interrupting STOP object selects the fixed
-window renderer: its header contains only the link to the STOP phrase at
-`OLP+16`, its attribute phrase is zero, and the final phrase is `4`. Active fill
-starts at zero on load/reset. If BGEN is enabled, a successful STOP field
+An aligned OLP pointing directly at the exact STOP phrase `4` selects the fixed
+window renderer. Active fill starts at zero on load/reset. If BGEN is enabled, a successful STOP field
 samples BG after rendering; that value affects the next field, never the field
 that sampled it. With BGEN clear, the previous fill is preserved. Mixed objects,
 clipping, line-buffer behavior and other Object Processor shapes are not

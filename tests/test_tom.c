@@ -10,8 +10,7 @@ static void put32(uint8_t *p,uint32_t n) { put16(p,n>>16);put16(p+2,n); }
 static void put64(uint8_t *p,uint64_t n) { put32(p,(uint32_t)(n>>32));put32(p+4,(uint32_t)n); }
 static void install_stop_object(jw_machine *m)
 {
-    put64(m->ram+0x1100,((uint64_t)(0x1110/8))<<24);
-    put64(m->ram+0x1108,0);put64(m->ram+0x1110,4);m->state.video_olp=0x1100;
+    put64(m->ram+0x1100,4);m->state.video_olp=0x1100;
 }
 static void put_move_w(uint16_t *words,size_t *n,uint16_t value,uint16_t address);
 static void put_move_l(uint16_t *words,size_t *n,uint32_t value,uint32_t address);
@@ -33,8 +32,8 @@ static int make_stop_guest(uint8_t **out,size_t *size,int bgen,int bg_while_enab
     if(bg_while_enabled)put_move_w(words,&n,0xf800,0x0058);
     words[n++]=0x4e72;words[n++]=0x2700;
     {size_t i;for(i=0;i<n;++i)put16(payload+2*i,words[i]);}
-    header=(uint64_t)(0x1110/8)<<24;
-    put64(payload+0x100,header);put64(payload+0x108,0);put64(payload+0x110,4);
+    header=4;
+    put64(payload+0x100,header);
     return make_envelope(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM,sizeof(payload),payload,out,size);
 }
 static int make_bitmap_guest(uint8_t **out,size_t *size)
@@ -451,8 +450,8 @@ static int tom_fault_case(jw_machine *m,const uint8_t *image,size_t size,uint32_
     pixels=(uint32_t *)malloc(JW_MAX_FIELD_PIXELS*sizeof(*pixels));CHECK(pixels);
     CHECK(jw_machine_load(m,image,size)==JW_OK);
     CHECK(jw_machine_advance(m,before_steps,&input,&r)==JW_OK && !r.video.valid && m->devices.tom_fields==0);
-    if(kind==0)put64(m->ram+0x1108,1);                 /* invalid STOP flags */
-    if(kind==1)put64(m->ram+0x1110,5);                /* invalid STOP terminator */
+    if(kind==0)put64(m->ram+0x1100,5);                /* invalid STOP type */
+    if(kind==1)put64(m->ram+0x1100,UINT64_C(0x8000000000000004)); /* invalid STOP flags */
     if(kind==2)put64(m->ram+0x1108,UINT64_C(0x0000000280a0c001)); /* bad bitmap attributes */
     if(kind==3) {
         header=0;{unsigned i;for(i=0;i<8;++i)header=(header<<8)|m->ram[0x1100+i];}

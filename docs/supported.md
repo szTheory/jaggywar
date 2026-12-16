@@ -73,13 +73,14 @@ four is a target of the current profiles.
 
 **Supported:** the selected Object Processor video subset, the selected JERRY
 serial raw audio, and the TOM timer with its interrupt. Profile 5 adds a bounded
-synthetic TOM time base and private VI compare state, without VI CPU delivery or
-rendered video. On profiles 2, 3 and 4 a
-16-bit write to the background register and 32-bit zero writes to the GPU and
-DSP control registers are accepted and discarded.
+synthetic TOM time base, private VI compare state, and its fixed STOP-window and
+opaque RGB16 field output. VI is not delivered to the CPU in profile 5. On
+profiles 2, 3 and 4 a 16-bit write to the background register and 32-bit zero
+writes to the GPU and DSP control registers are accepted and discarded.
 
 **Not supported:** GPU, DSP and blitter behavior, background color, and physical
-audio or video accuracy.
+audio or video accuracy. Profile 5's one-value STOP fill does not model the
+general background generator.
 
 ## The 68000 CPU
 
