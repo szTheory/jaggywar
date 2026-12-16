@@ -56,7 +56,7 @@ static int surface(void)
     CHECK(strcmp(profile.name, "jaggywar-development-direct-load-exceptions") == 0);
     CHECK(profile.max_video_width == 160 && profile.max_video_height == 120);
     CHECK(profile.execution_available == 1 && profile.video_available == 1 && profile.audio_available == 1);
-    CHECK(jw_profile_query(5, &profile) == JW_UNSUPPORTED_PROFILE);
+    CHECK(jw_profile_query(6, &profile) == JW_UNSUPPORTED_PROFILE);
 
     CHECK(jw_machine_create(&config, &machine) == JW_OK && machine);
     CHECK(jw_machine_inspect(machine, &state) == JW_OK && state.inactive_sp == 0);

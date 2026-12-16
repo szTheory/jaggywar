@@ -128,13 +128,13 @@ static int run_guest(int argc,char **argv)
        (argc==16 && (!count || strcmp(argv[14],"--expect") || strlen(argv[15])!=2*(size_t)count))) {
         puts("{\"status\":\"usage_error\"}");return 2;
     }
-    if(steps>JW_MAX_WORK_STEPS) {
-        puts("{\"status\":\"limit_exceeded\",\"admitted\":false,\"executed\":false}");return 4;
-    }
     if(has_expectation) for(i=0;i<count;++i) {
         int high=hex_digit(argv[15][2*i]),low=hex_digit(argv[15][2*i+1]);
         if(high<0 || low<0) { puts("{\"status\":\"usage_error\"}");return 2; }
         expected[i]=(uint8_t)(high*16+low);
+    }
+    if(id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM && steps>JW_MAX_WORK_STEPS) {
+        puts("{\"status\":\"limit_exceeded\",\"admitted\":false,\"executed\":false}");return 4;
     }
     config.api_version=JW_API_VERSION;config.profile_id=id;
     status=jw_machine_create(&config,&machine);
@@ -212,10 +212,6 @@ int main(int argc, char **argv)
         uint8_t *bytes;
         int read_result;
         size_t size = 0;
-        if (probe && steps > JW_MAX_WORK_STEPS) {
-            puts("{\"status\":\"limit_exceeded\",\"admitted\":false,\"executed\":false}");
-            return 4;
-        }
         status = jw_machine_create(&config, &machine);
         if (status != JW_OK) {
             printf("{\"status\":\"%s\",\"admitted\":false,\"executed\":false}\n", jw_status_string(status));
