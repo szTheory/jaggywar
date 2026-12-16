@@ -163,7 +163,7 @@ if(NOT JW_PROGRESS AND NOT JW_FAILURES)
   field("${profile5_output}" max_video_width 160)
   field("${profile5_output}" max_video_height 120)
   field("${profile5_output}" execution ON)
-  field("${profile5_output}" video OFF)
+  field("${profile5_output}" video ON)
   field("${profile5_output}" audio ON)
   execute_process(COMMAND "${JW_CLI}" profile --profile 3
     RESULT_VARIABLE profile3_result OUTPUT_VARIABLE profile3_output ERROR_VARIABLE profile3_errors TIMEOUT 5)

@@ -24,6 +24,7 @@ typedef struct jw_devices {
     uint16_t tom_h, tom_v, vi_compare;
     uint64_t tom_fields;
     uint32_t vi_pending;
+    uint16_t tom_bord1, tom_bord2, tom_bg, tom_fill;
     uint16_t palette[256];
     uint32_t pixels[JW_MAX_FIELD_PIXELS];
     uint32_t tx[2], shifter[2], unconsumed[2], audio_restart;

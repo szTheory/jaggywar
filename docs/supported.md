@@ -27,10 +27,10 @@ needed. The compiled C guest does ship third-party MIT-0 sources; the
 
 **Supported:** raw software output fields from the selected Object Processor
 bitmap subset: 16×2 on profile 1, 160×120 indexed or RGB16 on profiles 2 and 4
-and 320×240 RGB16 on profile 3. Profile 5 has a fixed synthetic TOM time base
-but no rendered field; its video capability is unavailable. The full
+and 320×240 RGB16 on profile 3. Profile 5 provides a fixed synthetic TOM time
+base, a bounded 160×120 STOP window and an opaque RGB16 capture path. The full
 [profile-5 contract](native-contract.md#profile-5-tom-time-base) documents its
-register policy and the later field-output boundary.
+register policy and field-output boundary.
 
 **Not supported:** no hardware PAL or NTSC raster, clock, refresh rate or
 interlace behavior is modeled or claimed. Profile 5's software clock does not

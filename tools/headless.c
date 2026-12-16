@@ -195,7 +195,7 @@ int main(int argc, char **argv)
              "  profile 2: jaggywar-development-direct-load (maximum video: 160x120)\n"
              "  profile 3: jaggywar-development-direct-load-320x240 (maximum video: 320x240)\n"
              "  profile 4: jaggywar-development-direct-load-exceptions (maximum video: 160x120)\n"
-             "  profile 5: jaggywar-development-direct-load-tom (maximum video: 160x120; output unavailable)\n"
+             "  profile 5: jaggywar-development-direct-load-tom (maximum video: 160x120)\n"
              "usage: jaggywar-headless profile --profile {1|2|3|4|5}\n"
              "       jaggywar-headless admit --profile {1|2|3|4|5} --content PATH\n"
              "       jaggywar-headless probe --profile 1 --content PATH --steps N\n"

@@ -530,7 +530,7 @@ static int test_tom_profile_lifecycle(void)
     CHECK(strcmp(profile.name,"jaggywar-development-direct-load-tom")==0);
     CHECK(profile.max_video_width==160 && profile.max_video_height==120);
     CHECK(profile.execution_available && profile.admission_available && profile.input_available && profile.audio_available);
-    CHECK(!profile.video_available);
+    CHECK(profile.video_available);
     CHECK(jw_machine_create(&c5,&tom)==JW_OK && jw_machine_create(&c4,&exceptions)==JW_OK);
     before=malloc(sizeof(*before)); CHECK(before);
     tom_fixture(bytes); CHECK(jw_machine_load(tom,bytes,54)==JW_OK);

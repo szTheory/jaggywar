@@ -7,13 +7,86 @@
 void *jw_test_allocate(size_t n) { return calloc(1,n); }
 static void put16(uint8_t *p,uint32_t n) { p[0]=(uint8_t)(n>>8); p[1]=(uint8_t)n; }
 static void put32(uint8_t *p,uint32_t n) { put16(p,n>>16);put16(p+2,n); }
+static void put64(uint8_t *p,uint64_t n) { put32(p,(uint32_t)(n>>32));put32(p+4,(uint32_t)n); }
+static void install_stop_object(jw_machine *m)
+{
+    put64(m->ram+0x1100,((uint64_t)(0x1110/8))<<24);
+    put64(m->ram+0x1108,0);put64(m->ram+0x1110,4);m->state.video_olp=0x1100;
+}
+static void put_move_w(uint16_t *words,size_t *n,uint16_t value,uint16_t address);
+static void put_move_l(uint16_t *words,size_t *n,uint32_t value,uint32_t address);
+static int make_envelope(uint32_t profile,uint32_t payload_size,const uint8_t *payload,uint8_t **out,size_t *size)
+{
+    uint8_t *image=(uint8_t *)calloc(1,32+payload_size);
+    if(!image)return 0;
+    memcpy(image,"JGD1",4);put16(image+4,1);put16(image+6,32);put32(image+8,profile);
+    put32(image+12,0x1000);put32(image+16,0x1000);put32(image+20,0x200000);put32(image+24,payload_size);
+    memcpy(image+32,payload,payload_size);*out=image;*size=32+payload_size;return 1;
+}
+static int make_stop_guest(uint8_t **out,size_t *size,int bgen,int bg_while_enabled)
+{
+    uint8_t payload[0x300]={0};uint16_t words[64];size_t n=0;uint64_t header;
+    put_move_l(words,&n,0x11000000,0xf00020);
+    put_move_w(words,&n,0xe040,0x002a);put_move_w(words,&n,0x0080,0x002c);
+    if(!bg_while_enabled)put_move_w(words,&n,0xf800,0x0058);
+    put_move_w(words,&n,bgen?0x87:7,0x0028);
+    if(bg_while_enabled)put_move_w(words,&n,0xf800,0x0058);
+    words[n++]=0x4e72;words[n++]=0x2700;
+    {size_t i;for(i=0;i<n;++i)put16(payload+2*i,words[i]);}
+    header=(uint64_t)(0x1110/8)<<24;
+    put64(payload+0x100,header);put64(payload+0x108,0);put64(payload+0x110,4);
+    return make_envelope(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM,sizeof(payload),payload,out,size);
+}
+static int make_bitmap_guest(uint8_t **out,size_t *size)
+{
+    enum { PAYLOAD_SIZE=0x9800, DATA_OFFSET=0x200, SOURCE_BYTES=160*120*2 };
+    uint8_t *payload=(uint8_t *)calloc(1,PAYLOAD_SIZE);uint16_t words[32];size_t n=0;uint64_t header;unsigned i;
+    if(!payload)return 0;
+    put_move_l(words,&n,0x11000000,0xf00020);put_move_w(words,&n,7,0x0028);words[n++]=0x4e72;words[n++]=0x2700;
+    for(i=0;i<n;++i)put16(payload+2*i,words[i]);
+    header=((uint64_t)(0x1200/8)<<43)|((uint64_t)(0x1110/8)<<24)|((uint64_t)120<<14);
+    put64(payload+0x100,header);put64(payload+0x108,UINT64_C(0x0000000280a0c000));put64(payload+0x110,4);
+    for(i=0;i<160*120;++i)put16(payload+DATA_OFFSET+2*i,0x8410);
+    /* Channel and corner witnesses are independent of the generator pattern. */
+    put16(payload+DATA_OFFSET+2*(10*160+10),0xf800);
+    put16(payload+DATA_OFFSET+2*(20*160+20),0x003f);
+    put16(payload+DATA_OFFSET+2*(30*160+30),0x07c0);
+    put16(payload+DATA_OFFSET+2*(40*160+40),0xffff);
+    put16(payload+DATA_OFFSET+2*(50*160+50),0xabcd);
+    put16(payload+DATA_OFFSET+2*0,0xf800);
+    put16(payload+DATA_OFFSET+2*159,0x003f);
+    put16(payload+DATA_OFFSET+2*(119*160),0x07c0);
+    put16(payload+DATA_OFFSET+2*(119*160+159),0xffff);
+    i=(unsigned)make_envelope(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM,PAYLOAD_SIZE,payload,out,size);
+    free(payload);return (int)i;
+}
+static int emit_tom_fixtures(const char *directory)
+{
+    uint8_t *stop=NULL,*bitmap=NULL;size_t stop_size=0,bitmap_size=0;char path[1024];FILE *f;
+    if(!make_stop_guest(&stop,&stop_size,1,1)||!make_bitmap_guest(&bitmap,&bitmap_size))goto fail;
+    if(snprintf(path,sizeof(path),"%s/tom-stop.jgd",directory)>=(int)sizeof(path))goto fail;
+    f=fopen(path,"wb");if(!f)goto fail;if(fwrite(stop,1,stop_size,f)!=stop_size||fclose(f)!=0)goto fail;
+    if(snprintf(path,sizeof(path),"%s/tom-bitmap.jgd",directory)>=(int)sizeof(path))goto fail;
+    f=fopen(path,"wb");if(!f)goto fail;if(fwrite(bitmap,1,bitmap_size,f)!=bitmap_size||fclose(f)!=0)goto fail;
+    free(stop);free(bitmap);return 1;
+fail:
+    free(stop);free(bitmap);return 0;
+}
 static jw_status load_profile(jw_machine *m,uint32_t profile,const uint16_t *words,size_t n)
 {
     uint8_t image[512]={0};size_t i;
     memcpy(image,"JGD1",4);put16(image+4,1);put16(image+6,32);put32(image+8,profile);
     put32(image+12,0x1000);put32(image+16,0x1000);put32(image+20,0x200000);put32(image+24,(uint32_t)n*2);
     for(i=0;i<n;++i) put16(image+32+2*i,words[i]);
-    return jw_machine_load(m,image,32+2*n);
+    {
+        jw_status status=jw_machine_load(m,image,32+2*n);
+        if(status==JW_OK && profile==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM) {
+            /* Every Phase 20 timing guest has a valid STOP object, so its
+             * scheduled render cannot accidentally change a clock test. */
+            install_stop_object(m);
+        }
+        return status;
+    }
 }
 static jw_status load(jw_machine *m,const uint16_t *words,size_t n)
 { return load_profile(m,1,words,n); }
@@ -56,6 +129,16 @@ static int same_state(const jw_state *a,const jw_state *b)
       a->tom.pit0==b->tom.pit0 && a->tom.pit1==b->tom.pit1 && a->tom.period==b->tom.period &&
       a->tom.countdown==b->tom.countdown && a->tom.pending==b->tom.pending &&
       a->tom.enabled==b->tom.enabled && a->tom.priority_restored==b->tom.priority_restored;
+}
+static jw_status advance_work(jw_machine *m,uint32_t steps,const jw_input *input,jw_advance_result *last)
+{
+    while(steps) {
+        jw_status status=jw_machine_advance(m,steps,input,last);
+        if(status!=JW_OK)return status;
+        if(!last->actual_steps)return JW_GUEST_FAULT;
+        steps-=last->actual_steps;
+    }
+    return JW_OK;
 }
 static int fault_is_atomic(jw_machine *m)
 {
@@ -171,8 +254,8 @@ static int tom_contract(void)
     CHECK(jw_machine_advance(m,19118,&input,&r)==JW_OK && m->devices.tom_h==79 && m->devices.tom_v==239 && m->devices.tom_fields==0);
     CHECK(jw_machine_advance(m,1,&input,&r)==JW_OK && m->devices.tom_h==0 && m->devices.tom_v==0 && m->devices.tom_fields==1);
     CHECK(jw_machine_advance(m,1,&input,&r)==JW_OK && m->devices.tom_h==1 && m->devices.tom_v==0);
-    CHECK(jw_machine_advance(m,19199,&input,&r)==JW_OK && m->devices.tom_h==0 && m->devices.tom_v==0 && m->devices.tom_fields==2);
-    CHECK(m->state.video_fields==0 && !r.video.valid);
+    CHECK(advance_work(m,19199,&input,&r)==JW_OK && m->devices.tom_h==0 && m->devices.tom_v==0 && m->devices.tom_fields==2);
+    CHECK(m->state.video_fields==2 && r.video.valid && r.video.field_index==1);
 
     n=0;put_move_w(compare,&n,17,0x004e);put_move_w(compare,&n,7,0x0028);compare[n++]=0x60fe;
     CHECK(load_profile(m,5,compare,n)==JW_OK);
@@ -188,8 +271,8 @@ static int tom_contract(void)
     CHECK(jw_machine_advance(m,2,&input,&r)==JW_OK && m->devices.vi_compare==37 && m->devices.tom_h==0 && m->devices.tom_v==0);
     CHECK(jw_machine_advance(m,1,&input,&r)==JW_OK && m->devices.tom_h==1);
 
-    n=0;put_move_w(compare,&n,7,0x0028);compare[n++]=0x4e71;
-    put_move_w(compare,&n,7,0x0028);compare[n++]=0x60fe;
+    n=0;put_move_w(compare,&n,0x87,0x0028);compare[n++]=0x4e71;
+    put_move_w(compare,&n,0x87,0x0028);compare[n++]=0x60fe;
     CHECK(load_profile(m,5,compare,n)==JW_OK);
     CHECK(jw_machine_advance(m,3,&input,&r)==JW_OK && m->devices.tom_h==3 && m->devices.tom_v==0);
 
@@ -210,15 +293,16 @@ static int tom_contract(void)
     /* Equivalent cumulative work has an independent arithmetic endpoint. */
     CHECK(jw_machine_create(&config,&single)==JW_OK && jw_machine_create(&config,&chunked)==JW_OK);
     CHECK(load_profile(single,5,loop,5)==JW_OK && load_profile(chunked,5,loop,5)==JW_OK);
-    CHECK(jw_machine_advance(single,38400,&input,&r)==JW_OK);
+    CHECK(advance_work(single,38400,&input,&r)==JW_OK);
     CHECK(jw_machine_advance(chunked,1,&input,&r)==JW_OK);
     { static const uint32_t parts[]={0,78,1,80,191,1,16384,21664};
-      for(i=0;i<sizeof(parts)/sizeof(parts[0]);++i) CHECK(jw_machine_advance(chunked,parts[i],&input,&r)==JW_OK); }
+      for(i=0;i<sizeof(parts)/sizeof(parts[0]);++i) CHECK(advance_work(chunked,parts[i],&input,&r)==JW_OK); }
     CHECK(single->devices.tom_h==chunked->devices.tom_h && single->devices.tom_v==chunked->devices.tom_v &&
           single->devices.tom_fields==chunked->devices.tom_fields && single->state.total_steps==chunked->state.total_steps);
     CHECK(single->devices.tom_fields==2 && single->devices.tom_h==0 && single->devices.tom_v==0);
     CHECK(jw_machine_reset(single)==JW_OK && !single->devices.vi_compare && !single->devices.tom_fields);
-    CHECK(jw_machine_advance(single,38400,&input,&r)==JW_OK && single->devices.tom_fields==2 && single->devices.tom_h==0 && single->devices.tom_v==0);
+    install_stop_object(single);
+    CHECK(advance_work(single,38400,&input,&r)==JW_OK && single->devices.tom_fields==2 && single->devices.tom_h==0 && single->devices.tom_v==0);
 
     /* A guest-configured PIT interrupt entry is one committed TOM step. */
     { uint16_t pit_guest[32];size_t count=0;
@@ -244,7 +328,7 @@ static int tom_contract(void)
 
     /* A refused staged MMIO write faults before committing its instruction or clock. */
     { jw_machine *before=malloc(sizeof(*before));jw_input fault_input={{JW_PAD_A,JW_PAD_B}};CHECK(before);
-    for(i=0;i<10;++i) {
+    for(i=0;i<13;++i) {
         uint16_t bad[12];size_t count=0;uint16_t addr=0x0028,val=6;
         if(i==0) { put_move_w(bad,&count,7,0x0028);addr=0x0028;val=6; }
         if(i==1) { addr=0x004e;val=0; }
@@ -256,9 +340,13 @@ static int tom_contract(void)
         if(i==7) { addr=0x0058;val=1; }
         if(i==8) { put_move_w(bad,&count,7,0x0028);addr=0x004e;val=17; }
         if(i==9) { bad[count++]=0x23fc;bad[count++]=0;bad[count++]=7;bad[count++]=0x00f0;bad[count++]=0x0028; }
-        if(i!=9) put_move_w(bad,&count,val,addr);
+        if(i==10) { put_move_w(bad,&count,7,0x0028);addr=0x0028;val=0x87; }
+        if(i==11) { put_move_w(bad,&count,7,0x0028);addr=0x002a;val=0xe040; }
+        if(i==12) { addr=0x002c;val=0x0100; }
+        if(i==7) { bad[count++]=0x23fc;bad[count++]=0;bad[count++]=1;bad[count++]=0x00f0;bad[count++]=0x0058; }
+        else if(i!=9) put_move_w(bad,&count,val,addr);
         CHECK(load_profile(m,5,bad,count)==JW_OK);
-        if(i==0 || i==8) CHECK(jw_machine_advance(m,1,&input,&r)==JW_OK && m->devices.tom_h==1);
+        if(i==0 || i==8 || i==10 || i==11) CHECK(jw_machine_advance(m,1,&input,&r)==JW_OK && m->devices.tom_h==1);
         memcpy(before,m,sizeof(*before));
         CHECK(jw_machine_advance(m,1,&fault_input,&r)==JW_GUEST_FAULT && !r.actual_steps);
         before->state.fault=m->state.fault;before->state.fault_pc=m->state.fault_pc;
@@ -268,19 +356,137 @@ static int tom_contract(void)
         memcpy(before,m,sizeof(*before));
         CHECK(jw_machine_advance(m,1,&input,&r)==JW_GUEST_FAULT && !r.actual_steps && !memcmp(m,before,sizeof(*m)));
     }
-    { const uint16_t read_vi[]={0x3039,0x00f0,0x004e};
-      CHECK(load_profile(m,5,read_vi,3)==JW_OK);
-      CHECK(jw_machine_advance(m,1,&input,&r)==JW_GUEST_FAULT && !r.actual_steps &&
-            m->state.fault==JW_FAULT_ADDRESS && !m->devices.tom_h && !m->devices.tom_v); }
+    { static const uint16_t reads[][3]={{0x3039,0x00f0,0x004e},{0x3039,0x00f0,0x002a},
+          {0x3039,0x00f0,0x002c},{0x3039,0x00f0,0x0058}};
+      for(i=0;i<sizeof(reads)/sizeof(reads[0]);++i) {
+          CHECK(load_profile(m,5,reads[i],3)==JW_OK);
+          CHECK(jw_machine_advance(m,1,&input,&r)==JW_GUEST_FAULT && !r.actual_steps &&
+                m->state.fault==JW_FAULT_ADDRESS && !m->devices.tom_h && !m->devices.tom_v);
+      }
+    }
     free(before); }
     /* Enabled TOM work keeps a stopped guest progressing, with the existing hard request bound. */
     { uint16_t stopped[]={0x33fc,7,0x00f0,0x0028,0x4e72,0x2700};
       CHECK(load_profile(m,5,stopped,6)==JW_OK);
       CHECK(jw_machine_advance(m,2,&input,&r)==JW_OK && m->state.stopped && m->devices.tom_h==2);
-      CHECK(jw_machine_advance(m,1000000,&input,&r)==JW_OK && r.actual_steps==1000000);
+      CHECK(advance_work(m,1000000,&input,&r)==JW_OK && m->state.total_steps==1000002);
       { jw_machine *before=malloc(sizeof(*before));jw_input rejected_input={{JW_PAD_A,JW_PAD_HASH}};CHECK(before);memcpy(before,m,sizeof(*before));
         CHECK(jw_machine_advance(m,1000001,&rejected_input,&r)==JW_LIMIT_EXCEEDED && !r.actual_steps && !memcmp(m,before,sizeof(*m)));free(before); } }
     jw_machine_destroy(m);jw_machine_destroy(single);jw_machine_destroy(chunked);return 0;
+}
+static int tom_stop_fields(void)
+{
+    jw_config c={JW_API_VERSION,JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM};
+    jw_machine *m=NULL;uint8_t *image=NULL,*clear_image=NULL;size_t size=0,clear_size=0;
+    jw_input input={{0,0}};jw_advance_result r;
+    CHECK(jw_machine_create(&c,&m)==JW_OK);
+    CHECK(make_stop_guest(&image,&size,1,1));
+    CHECK(jw_machine_load(m,image,size)==JW_OK);
+    CHECK(jw_machine_advance(m,19202,&input,&r)==JW_OK && !r.video.valid &&
+          r.actual_steps==19202 && m->devices.tom_fields==0 && m->devices.tom_h==79 && m->devices.tom_v==239);
+    CHECK(jw_machine_advance(m,1,&input,&r)==JW_OK && r.actual_steps==1 && r.stop_reason==JW_STOP_OUTPUT);
+    CHECK(r.video.valid && r.video.width==160 && r.video.height==120 && r.video.stride_pixels==160 &&
+          r.video.format==JW_PIXELS_XRGB8888 && !r.video.interlaced && r.video.field_index==0);
+    CHECK(r.video.pixels[8*160+64]==0 && r.video.pixels[0*160+64]==0 && r.video.pixels[8*160+0]==0);
+    CHECK(r.video.pixels[8*160+16]==0x40e080 && r.video.pixels[8*160+31]==0x40e080 &&
+          r.video.pixels[8*160+128]==0x40e080 && r.video.pixels[8*160+143]==0x40e080);
+    CHECK(r.video.pixels[8*160+32]==0 && r.video.pixels[8*160+127]==0);
+    CHECK(r.video.pixels[8*160+144]==0 && r.video.pixels[8*160+159]==0);
+    CHECK(r.video.pixels[5*160+64]==0x40e080 && r.video.pixels[7*160+64]==0x40e080 &&
+          r.video.pixels[112*160+64]==0x40e080 && r.video.pixels[114*160+64]==0x40e080);
+    CHECK(r.video.pixels[4*160+64]==0 && r.video.pixels[115*160+64]==0 &&
+          r.video.pixels[119*160+64]==0 && m->devices.tom_fill==0xf800);
+    CHECK(advance_work(m,19200,&input,&r)==JW_OK && r.stop_reason==JW_STOP_OUTPUT &&
+          r.actual_steps==19200 && r.video.valid && r.video.field_index==1 && m->state.video_fields==2);
+    CHECK(r.video.pixels[8*160+64]==0xf80000 && r.video.pixels[8*160+16]==0x40e080 &&
+          r.video.pixels[0*160+64]==0 && r.video.pixels[8*160+0]==0);
+
+    /* Disable, select BGEN-clear mode and restart: the prior fill is retained. */
+    put16(m->ram+0x1600,0x33fc);put16(m->ram+0x1602,0);put32(m->ram+0x1604,0xf00028);
+    put16(m->ram+0x1608,0x33fc);put16(m->ram+0x160a,7);put32(m->ram+0x160c,0xf00028);
+    put16(m->ram+0x1610,0x60fe);m->state.pc=0x1600;m->state.stopped=0;
+    CHECK(jw_machine_advance(m,1,&input,&r)==JW_OK && m->state.video_mode==0 && m->devices.tom_h==0);
+    CHECK(jw_machine_advance(m,1,&input,&r)==JW_OK && m->state.video_mode==7 && m->devices.tom_h==1);
+    CHECK(advance_work(m,19199,&input,&r)==JW_OK && r.video.valid && r.video.field_index==2 &&
+          r.video.pixels[8*160+64]==0xf80000 && m->devices.tom_fill==0xf800);
+    CHECK(jw_machine_reset(m)==JW_OK && m->devices.tom_fill==0 && !m->devices.tom_bord1 && !m->devices.tom_bord2);
+
+    CHECK(make_stop_guest(&clear_image,&clear_size,0,0));
+    CHECK(jw_machine_load(m,clear_image,clear_size)==JW_OK && m->devices.tom_fill==0);
+    CHECK(jw_machine_advance(m,19203,&input,&r)==JW_OK && !r.video.valid && m->devices.tom_fields==0);
+    CHECK(jw_machine_advance(m,1,&input,&r)==JW_OK && r.video.valid && r.video.field_index==0 &&
+          r.video.pixels[8*160+64]==0 && m->devices.tom_fill==0);
+    CHECK(advance_work(m,19200,&input,&r)==JW_OK && r.video.valid && r.video.field_index==1 &&
+          r.video.pixels[8*160+64]==0 && m->devices.tom_fill==0);
+
+    /* The repeated enabled mode retains its clock position. */
+    free(image);free(clear_image);jw_machine_destroy(m);return 0;
+}
+static int tom_bitmap_capture(void)
+{
+    jw_config c={JW_API_VERSION,JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM};jw_machine *m=NULL;
+    uint8_t *image=NULL;size_t size=0;jw_input input={{0,0}};jw_advance_result r;uint64_t header;
+    CHECK(jw_machine_create(&c,&m)==JW_OK && make_bitmap_guest(&image,&size));
+    CHECK(jw_machine_load(m,image,size)==JW_OK);
+    CHECK(jw_machine_advance(m,19200,&input,&r)==JW_OK && !r.video.valid && m->devices.tom_fields==0);
+    CHECK(jw_machine_advance(m,1,&input,&r)==JW_OK && r.actual_steps==1 && r.stop_reason==JW_STOP_OUTPUT &&
+          r.video.valid && r.video.width==160 && r.video.height==120 && r.video.stride_pixels==160 &&
+          r.video.format==JW_PIXELS_XRGB8888 && !r.video.interlaced && r.video.field_index==0);
+    CHECK(r.video.pixels[0]==0xf80000 && r.video.pixels[159]==0x00fc00 &&
+          r.video.pixels[119*160]==0x0000f8 && r.video.pixels[119*160+159]==0xf8fcf8);
+    CHECK(r.video.pixels[10*160+10]==0xf80000 && r.video.pixels[20*160+20]==0x00fc00 &&
+          r.video.pixels[30*160+30]==0x0000f8 && r.video.pixels[40*160+40]==0xf8fcf8 &&
+          r.video.pixels[50*160+50]==0xa83478);
+    header=(((uint64_t)m->ram[0x1100]<<56)|((uint64_t)m->ram[0x1101]<<48)|
+            ((uint64_t)m->ram[0x1102]<<40)|((uint64_t)m->ram[0x1103]<<32)|
+            ((uint64_t)m->ram[0x1104]<<24)|((uint64_t)m->ram[0x1105]<<16)|
+            ((uint64_t)m->ram[0x1106]<<8)|m->ram[0x1107]);
+    CHECK(((header>>43)*8)==0xa800 && ((header>>14)&0x3ff)==0);
+    free(image);jw_machine_destroy(m);return 0;
+}
+static int tom_fault_case(jw_machine *m,const uint8_t *image,size_t size,uint32_t before_steps,int kind)
+{
+    jw_input input={{0,0}};jw_advance_result r;uint8_t descriptor[24];uint32_t *pixels;
+    uint64_t header;uint32_t data;uint64_t steps_before;
+    pixels=(uint32_t *)malloc(JW_MAX_FIELD_PIXELS*sizeof(*pixels));CHECK(pixels);
+    CHECK(jw_machine_load(m,image,size)==JW_OK);
+    CHECK(jw_machine_advance(m,before_steps,&input,&r)==JW_OK && !r.video.valid && m->devices.tom_fields==0);
+    if(kind==0)put64(m->ram+0x1108,1);                 /* invalid STOP flags */
+    if(kind==1)put64(m->ram+0x1110,5);                /* invalid STOP terminator */
+    if(kind==2)put64(m->ram+0x1108,UINT64_C(0x0000000280a0c001)); /* bad bitmap attributes */
+    if(kind==3) {
+        header=0;{unsigned i;for(i=0;i<8;++i)header=(header<<8)|m->ram[0x1100+i];}
+        data=JW_ARENA_BYTES-160*120*2+8;
+        header=(header&~(UINT64_C(0x1fffff)<<43))|((uint64_t)(data/8)<<43);
+        put64(m->ram+0x1100,header);
+    }
+    memcpy(descriptor,m->ram+0x1100,sizeof(descriptor));
+    memset(m->devices.pixels,0xa5,JW_MAX_FIELD_PIXELS*sizeof(*pixels));
+    memcpy(pixels,m->devices.pixels,JW_MAX_FIELD_PIXELS*sizeof(*pixels));
+    m->state.audio_mode=5;m->state.audio_divider=0;m->state.audio_phase=63;m->devices.audio_restart=0;
+    steps_before=m->state.total_steps;
+    CHECK(jw_machine_advance(m,1,&input,&r)==JW_GUEST_FAULT && r.actual_steps==1 && !r.video.valid &&
+          !r.audio.valid && !r.audio.frames && m->state.fault==JW_FAULT_DEVICE);
+    CHECK(m->state.total_steps==steps_before+1 && m->devices.tom_fields==1 && m->state.video_fields==0 &&
+          m->devices.tom_h==0 && m->devices.tom_v==0 && m->state.audio_phase==63 && !m->state.audio_pairs);
+    CHECK(!memcmp(descriptor,m->ram+0x1100,sizeof(descriptor)) &&
+          !memcmp(pixels,m->devices.pixels,JW_MAX_FIELD_PIXELS*sizeof(*pixels)));
+    steps_before=m->state.total_steps;
+    CHECK(jw_machine_advance(m,1,&input,&r)==JW_GUEST_FAULT && !r.actual_steps &&
+          m->state.total_steps==steps_before && !r.video.valid);
+    free(pixels);return 0;
+}
+static int tom_render_boundaries(void)
+{
+    jw_config c={JW_API_VERSION,JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM};jw_machine *m=NULL;
+    uint8_t *stop=NULL,*bitmap=NULL;size_t stop_size=0,bitmap_size=0;
+    CHECK(jw_machine_create(&c,&m)==JW_OK && make_stop_guest(&stop,&stop_size,1,1) &&
+          make_bitmap_guest(&bitmap,&bitmap_size));
+    CHECK(!tom_fault_case(m,stop,stop_size,19202,0));
+    CHECK(!tom_fault_case(m,stop,stop_size,19202,1));
+    CHECK(!tom_fault_case(m,bitmap,bitmap_size,19200,2));
+    CHECK(!tom_fault_case(m,bitmap,bitmap_size,19200,3));
+    free(stop);free(bitmap);jw_machine_destroy(m);return 0;
 }
 int main(int argc,char **argv)
 {
@@ -288,7 +494,9 @@ int main(int argc,char **argv)
     const uint16_t words[]={0x33fc,3,0x00f0,0x0050,0x33fc,1,0x00f0,0x0052,0x4e72,0x2700};
     jw_input input={{0,0}};jw_advance_result r;
     CHECK(jw_machine_create(&c,&m)==JW_OK);
-    if(argc==2 && !strcmp(argv[1],"--boundaries")) result=boundaries(m) || tom_contract();
+    if(argc==3 && !strcmp(argv[1],"--emit-fixtures")) result=emit_tom_fixtures(argv[2]) ? 0 : 1;
+    else if(argc==2 && !strcmp(argv[1],"--boundaries"))
+        result=boundaries(m) || tom_contract() || tom_stop_fields() || tom_bitmap_capture() || tom_render_boundaries();
     else if(argc==2) result=generated(m,argv[1]);
     else { CHECK(load(m,words,10)==JW_OK); CHECK(jw_machine_advance(m,10,&input,&r)==JW_OK); result=0; }
     jw_machine_destroy(m);return result;

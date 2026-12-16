@@ -263,13 +263,10 @@ Select profile 5 with `JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM` or the headless
 `--profile 5` route. It is named
 `jaggywar-development-direct-load-tom`, keeps API version 2, and requires a
 matching profile-5 JGD1 envelope. It includes profile 4's partial 68000,
-exceptions and supervisor behavior. Its 160×120 maximum is a geometry limit,
-not a video capability: profile 5 reports `video_available=0`, never produces a
-pixel field in this phase, and never advances public `video_fields`. Its
-deterministic private timing-field count is not rendered output. Capture still
-runs a guest under the normal work budget and can return an empty pixel array.
-Logical input and the existing JERRY serial audio path remain available. SDL and
-libretro continue to select profile 2.
+exceptions and supervisor behavior. It reports `video_available=1` and
+publishes a borrowed 160×120 row-major XRGB8888 field at the existing timing
+rollover. Logical input and the existing JERRY serial audio path remain
+available. SDL and libretro continue to select profile 2.
 
 The synthetic clock uses the manual's counter units but has no hardware clock
 rate, physical raster or timing qualification. HP is fixed at 79, meaning 80
@@ -281,11 +278,19 @@ committed work and cannot exceed total committed steps.
 
 | Register | Guest access | Profile-5 contract |
 |---|---|---|
-| VMODE `0xF00028` | 16-bit write only | `0` disables; `7` enables fixed RGB16 mode (VIDEN, MODE=3, PWIDTH=0). All other values and widths fault before commit. |
+| VMODE `0xF00028` | 16-bit write only | `0` disables; `7` enables the fixed RGB16 mode; `0x87` enables the same mode with BGEN. Repeating the current enabled value preserves the beam. Changing between `7` and `0x87` requires disabling first. Other values and widths fault before commit. |
 | HP `0xF0002E`, VP `0xF0003E` | No guest read or write | Fixed encodings 79 and 239. Attempts to access them fault. |
 | VI `0xF0004E` | 16-bit write only while disabled | Accept odd values 1 through 239. Zero, even, out-of-range, wrong-width and enabled-timebase writes fault before commit. Zero is the private unset sentinel. |
 | Display-window registers | No guest read or write | Fixed profile parameters; writes fault. HBB/HBE=144/16, HDB1/HDB2/HDE=32/32/128 output clocks; VBB/VBE=230/10 and VDB/VDE=16/224 half-lines. |
-| BGEN, BORD1/BORD2 and BG | No pixel behavior | Background generation and border/background accesses are unsupported and fault; profile 5 does not inherit the older profiles' discarded BG write. |
+| BORD1 `0xF0002A` | 16-bit write only while disabled | Low byte is the border red byte; high byte is green. |
+| BORD2 `0xF0002C` | 16-bit write only while disabled | Low byte is blue; the high byte must be zero. |
+| BG `0xF00058` | 16-bit write only | Accepted while enabled or disabled. Reads remain unsupported. BGEN samples BG after a successful STOP field and uses it for the following field. |
+
+These video registers are write-only; attempts to read them fault. Invalid
+widths, reserved values and state-dependent writes fault before the instruction
+or its TOM clock commits. The border output is the 24-bit XRGB value made from
+the BORD1 red and green bytes and the BORD2 blue byte. RGB16 background values
+use the direct RGB16 zero-fill conversion, with unused low component bits zero.
 
 A rising VMODE enable starts from (h=0,v=0) and its own instruction consumes
 the first clock. Repeated enabled writes keep the current beam. Disable consumes
@@ -295,15 +300,15 @@ origin and retains the field count. Load and reset clear all timing state and
 compare configuration. Configure VI only while disabled, then enable. Mid-field
 timing changes and visible effects within a field are deferred.
 
-The device order is PIT, profile-5 TOM clock, then serial audio, after the guest
+The device order is PIT, profile-5 TOM clock and field processing, then serial
+audio, after the guest
 instruction, interrupt entry or progressing STOP idle step commits. Disabled
 video, waiting STOP without another active device, zero-work yield, a call
 boundary, and a pre-device CPU/access fault consume no TOM clock. A refused
 instruction changes only the sticky fault record; later requested work sees
-that fault. A later field-stage rendering failure (added by a downstream phase)
-occurs after the logical step and TOM clock commit, produces no valid field, and
-becomes a sticky device fault before serial audio runs. Profile 5's clock stage
-itself has no fallible rendering operation.
+that fault. A field-stage rendering failure occurs after the logical step and
+TOM clock commit, produces no valid field or partial pixel/descriptor write,
+and becomes a sticky device fault before serial audio runs.
 
 VI compares on entry to its configured half-line. For VI=17 this occurs on
 enabled step 1,360; the CPU eligibility sample is at the beginning of step
@@ -312,13 +317,13 @@ phase does not route VI into INT1 or CPU delivery; delivery and acknowledgment
 belong to Phase 22. The compare is a development-profile state assertion, not a
 hardware interrupt-timing claim.
 
-The eventual field uses 160×120 row-major samples, stride 160, and a native
-XRGB8888 transport for guest RGB16 pixels. The sample origin is the first
+The field uses 160×120 row-major samples, stride 160, and a native XRGB8888
+transport. The sample origin is the first
 consumed (h=0,v=0); map coordinates with `x=80*(v mod 2)+h` and
 `y=floor(v/2)`. A zero-based field index is assigned to the field that just
 completed, after its final coordinate has been consumed; one output result can
-carry at most one complete field. Pixel effects and raw field delivery belong
-to Phase 21.
+carry at most one complete field. A successful field increments public
+`video_fields` and yields immediately at the boundary, before serial audio.
 
 When neither axis is blanked, active samples require x in [32,128) and y in
 [8,112); other samples are border. A sample is blank if either axis is in the
@@ -328,6 +333,41 @@ settings are fixed synthetic profile policy. Register names and their hardware
 units follow the [Atari Jaguar Technical Reference Manual, revision 8,
 pages 12–17](https://www.hillsoftware.com/files/atari/jaguar/jag_v8.pdf#page=12);
 the logical-step conversion and this geometry do not establish physical timing.
+
+An aligned OLP with exactly a non-interrupting STOP object selects the fixed
+window renderer: its header contains only the link to the STOP phrase at
+`OLP+16`, its attribute phrase is zero, and the final phrase is `4`. Active fill
+starts at zero on load/reset. If BGEN is enabled, a successful STOP field
+samples BG after rendering; that value affects the next field, never the field
+that sampled it. With BGEN clear, the previous fill is preserved. Mixed objects,
+clipping, line-buffer behavior and other Object Processor shapes are not
+implemented.
+
+The separate opaque bitmap path accepts only the profile-5 direct-RGB16
+attribute phrase `0x0000000280A0C000`, a 160×120 header and linked STOP phrase
+`4`. It preflights the complete aligned object list and 38,400-byte source
+extent before writing pixels or the descriptor. It copies the full plane,
+including the corners, then advances the header data pointer by 38,400 bytes and
+clears height. Source words pack R5 in bits 15–11, B5 in 10–6 and G6 in 5–0;
+the high bits fill the corresponding XRGB component fields and the remaining
+low bits stay zero. It does not compose with the STOP background or border.
+
+The clock and private timing-field count have committed when field rendering
+fails, but public `video_fields` does not advance. The fault is sticky, no valid
+field is returned, serial audio does not tick on that boundary, and pixel and
+descriptor storage remain unchanged. Load and reset clear border, background
+and active-fill state.
+
+The original test-built STOP and bitmap JGD1 witnesses live in
+[`tests/test_tom.c`](../tests/test_tom.c). After building `jw-test-tom` and
+`jaggywar-headless`, emit them with
+`build/verify-debug/jw-test-tom --emit-fixtures build/verify-debug/tom-fixtures`
+and capture one field with
+`build/verify-debug/jaggywar-headless capture --profile 5 --content build/verify-debug/tom-fixtures/tom-stop.jgd --steps 1000000 --pad0 0 --pad1 0`.
+The STOP and bitmap fields are returned after 19,203 and 19,201 guest steps.
+`jw-test-tom --boundaries` checks two STOP fields, delayed BG, the full bitmap
+plane, failure ordering and timing arithmetic. These synthetic software
+captures do not establish physical raster or hardware accuracy.
 
 ## Operation postconditions
 
