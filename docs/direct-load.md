@@ -2,10 +2,12 @@
 
 JGD1 is Jaggywar's bounded software direct-load envelope. Development profile 2
 (`jaggywar-development-direct-load`, 160×120), profile 3
-(`jaggywar-development-direct-load-320x240`, 320×240) and profile 4
+(`jaggywar-development-direct-load-320x240`, 320×240), profile 4
 (`jaggywar-development-direct-load-exceptions`, 160×120, guest-visible
-exceptions) each accept only envelopes that name their own ID; a profile 4
-instance refuses an envelope for profile 2 or 3 and the reverse, with
+exceptions) and profile 5
+(`jaggywar-development-direct-load-tom`, 160×120, TOM time base with
+exceptions) each accept only envelopes that name their own ID; an instance
+refuses an envelope for another profile with
 `unsupported_profile`. The diagnostic fixture uses profile 1. It bypasses retail reset vectors, ROM/security
 firmware, cartridge decoding and boot. It is not a historical Jaguar `.jag`,
 COFF or ELF format. File extensions never select byte order or behavior. All
@@ -16,7 +18,7 @@ numbers below are unsigned **big-endian**.
 | 0 | 4 | ASCII JGD1 |
 | 4 | 2 | Version 1 |
 | 6 | 2 | Header size 32 |
-| 8 | 4 | Profile 1 diagnostic, 2 development 160×120, 3 development 320×240 or 4 development 160×120 with exceptions; must match the machine instance exactly |
+| 8 | 4 | Profile 1 diagnostic, 2 development 160×120, 3 development 320×240, 4 development 160×120 with exceptions, or 5 development 160×120 with the TOM time base; must match the machine instance exactly |
 | 12 | 4 | Even load address, at least 0x1000 |
 | 16 | 4 | Even entry, with a complete two-byte word inside payload |
 | 20 | 4 | Even initial supervisor stack, 0x1004 through 0x200000 inclusive |
@@ -65,6 +67,13 @@ changed or released after the call. A rejected replacement preserves all prior
 metadata, progress, RAM and retained payload. Reset restores retained content and
 initial registers into clean RAM; successful replacement clears the old tail.
 
+The existing `jw-wrap-guest --wrap` and `--emit-hex` commands can select profile
+5 explicitly with `--profile 5`. The default remains profile 2, including
+`--emit-recorded`. The recipe's profile allowlist matches the wrapper. Profile 5
+has the timing and register contract documented in the
+[native API reference](native-contract.md#profile-5-tom-time-base); it currently
+returns no rendered video field.
+
 ## Runnable authored boundary example
 
 After canonical verification, the test build contains a tiny original envelope
@@ -85,3 +94,15 @@ This example is the original C-emitted diagnostic fixture. The separately
 assembled profile-2 guest, its tool identities, image digest, independent oracle
 and rights notes are recorded in the [development guest guide](development-guest.md).
 Both fixtures are covered by the project's Apache-2.0 license.
+
+The guest wrapper keeps profile 2 as its default and can write a matching
+profile-5 envelope explicitly in either supported wrapping mode:
+
+```sh
+build/verify-debug/jaggywar-wrap-guest --emit-hex fixtures/development/exceptions.hex profile5.jgd --profile 5
+```
+
+The ID is stored big-endian at JGD1 offset 8. A profile-5 instance refuses a
+profile-4 envelope, and the reverse, without changing the loaded machine. The
+TOM register and timing policy is described in the
+[native profile-5 contract](native-contract.md#profile-5-tom-time-base).

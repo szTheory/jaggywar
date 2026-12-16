@@ -18,6 +18,8 @@ static const jw_profile_desc profiles[] = {
     {JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_320X240, "jaggywar-development-direct-load-320x240", 320, 240, 1,
      UINT64_C(0x000000050140c000), 0, 0},
     {JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_EXCEPTIONS, "jaggywar-development-direct-load-exceptions", 160, 120, 1,
+     UINT64_C(0x0000000280a0c000), UINT64_C(0x000100014050b000), 1},
+    {JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM, "jaggywar-development-direct-load-tom", 160, 120, 1,
      UINT64_C(0x0000000280a0c000), UINT64_C(0x000100014050b000), 1}
 };
 const jw_profile_desc *jw_profile_lookup(uint32_t id)
@@ -45,7 +47,7 @@ jw_status jw_profile_query(uint32_t id, jw_profile *out)
     out->admission_available = 1;
     out->execution_available = 1;
     out->input_available = 1;
-    out->video_available = 1;
+    out->video_available = id != JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM;
     out->audio_available = 1;
     out->logical_input_ports = 2;
     out->logical_input_mask = JW_PAD_MASK;

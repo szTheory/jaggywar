@@ -8,14 +8,16 @@ linked documents, and a statement here is no wider than those documents.
 
 **Supported:** development direct load. A JGD1 envelope ([format](direct-load.md))
 is admitted through the native API into profile 1 (diagnostic), profile 2
-(160×120), profile 3 (320×240) or profile 4 (160×120 with guest-visible
-exceptions), with the entry address and the initial supervisor stack taken from
-the envelope. The authored assembly guests and the compiled C guest all run this
-way. Profile 4 is a development profile for guests that take 68000 exceptions and
-use user mode; the native API, `jaggywar-headless`, the guest wrapper and the
-compiled-guest recipe offer it, and the SDL host and libretro core do not.
+(160×120), profile 3 (320×240), profile 4 (160×120 with guest-visible
+exceptions) or profile 5 (160×120 TOM time base with exceptions), with the
+entry address and the initial supervisor stack taken from the envelope. The
+authored assembly guests and the compiled C guest all run this way. Profiles 4
+and 5 are development profiles for guests that take 68000 exceptions and use
+user mode. The native API, `jaggywar-headless`, guest wrapper and
+compiled-guest recipe offer them; the SDL host and libretro core keep using
+profile 2.
 
-**Not supported:** retail boot (profile 4 included), reset vectors, ROM or security firmware, any
+**Not supported:** retail boot (profiles 4 and 5 included), reset vectors, ROM or security firmware, any
 firmware or BIOS image, cartridge decoding, and loading historical .jag, COFF or
 ELF files. No firmware, retail game, save or vendor SDK material is bundled or
 needed. The compiled C guest does ship third-party MIT-0 sources; the
@@ -25,11 +27,15 @@ needed. The compiled C guest does ship third-party MIT-0 sources; the
 
 **Supported:** raw software output fields from the selected Object Processor
 bitmap subset: 16×2 on profile 1, 160×120 indexed or RGB16 on profiles 2 and 4
-and 320×240 RGB16 on profile 3.
+and 320×240 RGB16 on profile 3. Profile 5 has a fixed synthetic TOM time base
+but no rendered field; its video capability is unavailable. The full
+[profile-5 contract](native-contract.md#profile-5-tom-time-base) documents its
+register policy and the later field-output boundary.
 
-**Not supported:** no PAL or NTSC raster, clock, refresh rate or interlace
-behavior is modeled or claimed. The NTSC in profile 1's name is a development
-target name, not evidence. Steps and ticks are software units.
+**Not supported:** no hardware PAL or NTSC raster, clock, refresh rate or
+interlace behavior is modeled or claimed. Profile 5's software clock does not
+qualify physical timing. The NTSC in profile 1's name is a development target
+name, not evidence. Steps and ticks are software units.
 
 ## Cartridge and EEPROM
 
@@ -66,7 +72,9 @@ four is a target of the current profiles.
 ## Graphics and audio hardware
 
 **Supported:** the selected Object Processor video subset, the selected JERRY
-serial raw audio, and the TOM timer with its interrupt. On profiles 2, 3 and 4 a
+serial raw audio, and the TOM timer with its interrupt. Profile 5 adds a bounded
+synthetic TOM time base and private VI compare state, without VI CPU delivery or
+rendered video. On profiles 2, 3 and 4 a
 16-bit write to the background register and 32-bit zero writes to the GPU and
 DSP control registers are accepted and discarded.
 

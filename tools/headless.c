@@ -128,6 +128,9 @@ static int run_guest(int argc,char **argv)
        (argc==16 && (!count || strcmp(argv[14],"--expect") || strlen(argv[15])!=2*(size_t)count))) {
         puts("{\"status\":\"usage_error\"}");return 2;
     }
+    if(steps>JW_MAX_WORK_STEPS) {
+        puts("{\"status\":\"limit_exceeded\",\"admitted\":false,\"executed\":false}");return 4;
+    }
     if(has_expectation) for(i=0;i<count;++i) {
         int high=hex_digit(argv[15][2*i]),low=hex_digit(argv[15][2*i+1]);
         if(high<0 || low<0) { puts("{\"status\":\"usage_error\"}");return 2; }
@@ -192,11 +195,12 @@ int main(int argc, char **argv)
              "  profile 2: jaggywar-development-direct-load (maximum video: 160x120)\n"
              "  profile 3: jaggywar-development-direct-load-320x240 (maximum video: 320x240)\n"
              "  profile 4: jaggywar-development-direct-load-exceptions (maximum video: 160x120)\n"
-             "usage: jaggywar-headless profile --profile {1|2|3|4}\n"
-             "       jaggywar-headless admit --profile {1|2|3|4} --content PATH\n"
+             "  profile 5: jaggywar-development-direct-load-tom (maximum video: 160x120; output unavailable)\n"
+             "usage: jaggywar-headless profile --profile {1|2|3|4|5}\n"
+             "       jaggywar-headless admit --profile {1|2|3|4|5} --content PATH\n"
              "       jaggywar-headless probe --profile 1 --content PATH --steps N\n"
-             "       jaggywar-headless run --profile {1|2|3|4} --content PATH --steps N --pad0 MASK --pad1 MASK [--observe ADDRESS:COUNT [--expect HEXBYTES]]\n"
-             "       jaggywar-headless capture --profile {1|2|3|4} --content PATH --steps N --pad0 MASK --pad1 MASK");
+             "       jaggywar-headless run --profile {1|2|3|4|5} --content PATH --steps N --pad0 MASK --pad1 MASK [--observe ADDRESS:COUNT [--expect HEXBYTES]]\n"
+             "       jaggywar-headless capture --profile {1|2|3|4|5} --content PATH --steps N --pad0 MASK --pad1 MASK");
         return 0;
     }
     if (((argc == 6 && !strcmp(argv[1], "admit")) ||
@@ -208,6 +212,10 @@ int main(int argc, char **argv)
         uint8_t *bytes;
         int read_result;
         size_t size = 0;
+        if (probe && steps > JW_MAX_WORK_STEPS) {
+            puts("{\"status\":\"limit_exceeded\",\"admitted\":false,\"executed\":false}");
+            return 4;
+        }
         status = jw_machine_create(&config, &machine);
         if (status != JW_OK) {
             printf("{\"status\":\"%s\",\"admitted\":false,\"executed\":false}\n", jw_status_string(status));

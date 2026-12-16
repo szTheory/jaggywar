@@ -31,11 +31,13 @@ accept(three 3 --emit-hex "${hex}" three.jgd --profile 3)
 accept(wrapped 3 --wrap guest.raw wrapped.jgd --profile 3)
 accept(four 4 --emit-hex "${hex}" four.jgd --profile 4)
 accept(wrapped_four 4 --wrap guest.raw wrapped_four.jgd --profile 4)
+accept(five 5 --emit-hex "${hex}" five.jgd --profile 5)
+accept(wrapped_five 5 --wrap guest.raw wrapped_five.jgd --profile 5)
 
 # A refusal is a usage error that names its reason on the line before the usage
 # text and leaves no file of any name behind.
 set(raw "${JW_TEST_DIR}/accepted/guest.raw")
-set(reason_profile "--profile must be 2, 3 or 4")
+set(reason_profile "--profile must be 2, 3, 4 or 5")
 set(reason_load "--load must be a decimal address not above 2097152")
 set(reason_entry "--entry must be a decimal address not above 2097152")
 set(reason_option "option is unrecognized, repeated or missing its value")
@@ -54,7 +56,7 @@ function(refuse reason)
     message(FATAL_ERROR "Wrapper did not refuse '${ARGN}' with '${reason}': result=${result}; files=${written}\n${output}${errors}")
   endif()
 endfunction()
-foreach(value 1 5)
+foreach(value 1 6)
   refuse("${reason_profile}" --emit-hex "${hex}" out.jgd --profile ${value})
   refuse("${reason_profile}" --wrap "${raw}" out.jgd --profile ${value})
 endforeach()
@@ -116,10 +118,27 @@ refuse("${reason_command}" --emit-recorded out.jgd --entry 4096)
 set(tree "${JW_TEST_DIR}/tree")
 file(COPY "${fixtures}/bitmap320.s" "${fixtures}/bitmap320.hex" "${fixtures}/layout.ld"
   "${fixtures}/provenance.cmake" DESTINATION "${tree}/fixtures/development")
+file(COPY "${JW_SOURCE_DIR}/cmake/BuildDevelopmentGuest.cmake" DESTINATION "${tree}/cmake")
+file(COPY "${JW_SOURCE_DIR}/tools/wrap_guest.c" DESTINATION "${tree}/tools")
 file(READ "${fixtures}/bitmap320.cmake" spec)
-string(REPLACE "set(JW_GUEST_PROFILE \"3\")" "set(JW_GUEST_PROFILE \"5\")" illegal "${spec}")
-if(illegal STREQUAL spec)
-  message(FATAL_ERROR "Recipe control setup did not change JW_GUEST_PROFILE")
+string(REPLACE "set(JW_GUEST_PROFILE \"3\")" "set(JW_GUEST_PROFILE \"5\")" tom_spec "${spec}")
+if(tom_spec STREQUAL spec)
+  message(FATAL_ERROR "Recipe profile-5 control did not change JW_GUEST_PROFILE")
+endif()
+string(REGEX REPLACE "set\\(JW_GUEST_SOURCE_SHA256 \"[0-9a-f]+\"\\)"
+  "set(JW_GUEST_SOURCE_SHA256 \"0000000000000000000000000000000000000000000000000000000000000000\")" tom_spec "${tom_spec}")
+file(WRITE "${tree}/fixtures/development/bitmap320.cmake" "${tom_spec}")
+execute_process(COMMAND "${CMAKE_COMMAND}" "-DJW_SOURCE_DIR=${tree}" "-DJW_BINARY_DIR=${tree}/build"
+  -DJW_DEVELOPMENT_REBUILD=OFF "-DJW_GUEST_SPEC=${tree}/fixtures/development/bitmap320.cmake"
+  "-DJW_GUEST_CHECKER=${JW_WRAP_GUEST}" "-DJW_WRAP_GUEST=${JW_WRAP_GUEST}"
+  -P "${JW_SOURCE_DIR}/cmake/BuildDevelopmentGuest.cmake"
+  RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE errors TIMEOUT 10)
+if(NOT result STREQUAL "1" OR NOT errors MATCHES "development assembly source identity mismatch" OR errors MATCHES "unsupported JW_GUEST_PROFILE")
+  message(FATAL_ERROR "Recipe did not accept profile 5 through its allowlist: ${result}\n${output}${errors}")
+endif()
+string(REPLACE "set(JW_GUEST_PROFILE \"5\")" "set(JW_GUEST_PROFILE \"6\")" illegal "${tom_spec}")
+if(illegal STREQUAL tom_spec)
+  message(FATAL_ERROR "Recipe refusal control did not change JW_GUEST_PROFILE")
 endif()
 file(WRITE "${tree}/fixtures/development/bitmap320.cmake" "${illegal}")
 execute_process(COMMAND "${CMAKE_COMMAND}" "-DJW_SOURCE_DIR=${tree}" "-DJW_BINARY_DIR=${tree}/build"
@@ -128,5 +147,5 @@ execute_process(COMMAND "${CMAKE_COMMAND}" "-DJW_SOURCE_DIR=${tree}" "-DJW_BINAR
   -P "${JW_SOURCE_DIR}/cmake/BuildDevelopmentGuest.cmake"
   RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE errors TIMEOUT 10)
 if(NOT result STREQUAL "1" OR NOT errors MATCHES "unsupported JW_GUEST_PROFILE")
-  message(FATAL_ERROR "Recipe did not refuse JW_GUEST_PROFILE 5: ${result}\n${output}${errors}")
+  message(FATAL_ERROR "Recipe did not refuse JW_GUEST_PROFILE 6: ${result}\n${output}${errors}")
 endif()

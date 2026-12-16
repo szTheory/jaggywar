@@ -42,6 +42,14 @@ int jw_devices_read(const jw_machine *machine,const jw_state *candidate,uint32_t
 }
 int jw_devices_writable(const jw_machine *machine,uint32_t address,uint32_t width,uint32_t value)
 {
+    const int tom_profile=machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM;
+    if(tom_profile) {
+        if(width==2 && address==0xf00028) return value==0 || value==7;
+        if(width==2 && address==0xf0004e)
+            return !machine->state.video_mode && value>=1 && value<=239 && (value&1);
+        /* Profile 5 does not inherit profile 2-4's accepted-but-discarded BG. */
+        if(width==2 && address==0xf00058) return 0;
+    }
     if(width==4 && (address==0xf1a148 || address==0xf1a14c)) {
         uint32_t channel=address==0xf1a148 ? 0u : 1u;
         return value<=65535 && (!machine->state.audio_mode || !machine->devices.unconsumed[channel]);
@@ -68,7 +76,17 @@ void jw_devices_write(jw_machine *machine,jw_state *candidate,uint32_t address,u
     (void)width;
     if(address==0xf14000) machine->devices.joystick=value;
     else if(address==0xf00020) candidate->video_olp=(value<<16)|(value>>16);
-    else if(address==0xf00028) {candidate->video_mode=value;candidate->video_phase=0;}
+    else if(address==0xf00028) {
+        if(machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM) {
+            if(!machine->state.video_mode && value==7) {
+                machine->devices.tom_h=machine->devices.tom_v=0;
+                machine->devices.vi_pending=0;
+            } else if(machine->state.video_mode && value==0) machine->devices.vi_pending=0;
+        }
+        candidate->video_mode=value;candidate->video_phase=0;
+    }
+    else if(address==0xf0004e && machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM)
+        machine->devices.vi_compare=(uint16_t)value;
     else if(address>=0xf00400 && address<=0xf007fe)
         machine->devices.palette[((address-0xf00400)&0x1ff)/2]=(uint16_t)value;
     else if(address==0xf1a148 || address==0xf1a14c) {
@@ -213,8 +231,18 @@ static int audio_tick(jw_machine *machine,jw_advance_result *out)
 }
 int jw_devices_tick(jw_machine *machine,jw_advance_result *out)
 {
+    if(machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM && machine->state.video_mode) {
+        jw_devices *d=&machine->devices;
+        if(++d->tom_h==80) {
+            d->tom_h=0;
+            if(++d->tom_v==240) { d->tom_v=0; ++d->tom_fields; }
+            if(d->vi_compare && d->tom_v==d->vi_compare) d->vi_pending=1;
+        }
+    }
     if(machine->state.video_mode) {
-        if(machine->state.video_phase==63) {
+        if(machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM) {
+            /* The synthetic beam is not a rendered field or output event. */
+        } else if(machine->state.video_phase==63) {
             if(!render_field(machine,out))return 0;
         } else ++machine->state.video_phase;
     }

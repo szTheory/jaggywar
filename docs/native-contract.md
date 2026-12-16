@@ -1,16 +1,17 @@
 # Experimental native contract
 
-Jaggywar provides four experimental software profiles through API version 2: a
+Jaggywar provides five experimental software profiles through API version 2: a
 diagnostic fixture, two authored direct-load guest profiles at 160×120 and
-320×240, and a development profile at 160×120 that adds guest-visible
-exceptions. All execute only the declared partial 68000. None boots firmware. Selected OP video and
-JERRY serial raw audio are available. The diagnostic profile's NTSC-oriented
+320×240, a development profile at 160×120 that adds guest-visible exceptions,
+and a time-base profile that adds exceptions without rendering. All execute
+only the declared partial 68000. None boots firmware. Selected OP video and
+JERRY serial raw audio are available where queried. The diagnostic profile's NTSC-oriented
 name is a development target, not board, clock, raster or retail compatibility
 evidence. No stable ABI is selected. The project is licensed under Apache-2.0. The [support page](supported.md)
 states what is and is not supported.
 
 Use the installed `jaggywar/jaggywar.h` with the static `jaggywar` library.
-`jw_config` must specify `JW_API_VERSION` (2) and profile 1, 2, 3 or 4.
+`jw_config` must specify `JW_API_VERSION` (2) and profile 1, 2, 3, 4 or 5.
 API version 1 and unknown versions return `JW_UNSUPPORTED` and clear the machine
 output to NULL. Config is borrowed for creation and never retained. All objects and byte spans must be live, sized
 and readable/writable as appropriate; output storage must not alias input spans,
@@ -255,6 +256,78 @@ address fault in profile 4 as in the others, and the trace bit is refused.
   listing.
 
 None of this is physical-CPU, bus-timing or Jaguar-board evidence.
+
+## Profile 5 TOM time base
+
+Select profile 5 with `JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM` or the headless
+`--profile 5` route. It is named
+`jaggywar-development-direct-load-tom`, keeps API version 2, and requires a
+matching profile-5 JGD1 envelope. It includes profile 4's partial 68000,
+exceptions and supervisor behavior. Its 160×120 maximum is a geometry limit,
+not a video capability: profile 5 reports `video_available=0`, never produces a
+pixel field in this phase, and never advances public `video_fields`. Its
+deterministic private timing-field count is not rendered output. Capture still
+runs a guest under the normal work budget and can return an empty pixel array.
+Logical input and the existing JERRY serial audio path remain available. SDL and
+libretro continue to select profile 2.
+
+The synthetic clock uses the manual's counter units but has no hardware clock
+rate, physical raster or timing qualification. HP is fixed at 79, meaning 80
+output clocks per half-line; VP is fixed at 239, meaning 240 half-lines per
+field. One enabled logical step samples the current coordinate and then advances
+the beam. The 19,200th clock completes a timing field and returns the beam to
+(0,0); two full timing fields take 38,400 enabled steps. The count tracks only
+committed work and cannot exceed total committed steps.
+
+| Register | Guest access | Profile-5 contract |
+|---|---|---|
+| VMODE `0xF00028` | 16-bit write only | `0` disables; `7` enables fixed RGB16 mode (VIDEN, MODE=3, PWIDTH=0). All other values and widths fault before commit. |
+| HP `0xF0002E`, VP `0xF0003E` | No guest read or write | Fixed encodings 79 and 239. Attempts to access them fault. |
+| VI `0xF0004E` | 16-bit write only while disabled | Accept odd values 1 through 239. Zero, even, out-of-range, wrong-width and enabled-timebase writes fault before commit. Zero is the private unset sentinel. |
+| Display-window registers | No guest read or write | Fixed profile parameters; writes fault. HBB/HBE=144/16, HDB1/HDB2/HDE=32/32/128 output clocks; VBB/VBE=230/10 and VDB/VDE=16/224 half-lines. |
+| BGEN, BORD1/BORD2 and BG | No pixel behavior | Background generation and border/background accesses are unsupported and fault; profile 5 does not inherit the older profiles' discarded BG write. |
+
+A rising VMODE enable starts from (h=0,v=0) and its own instruction consumes
+the first clock. Repeated enabled writes keep the current beam. Disable consumes
+no clock, freezes the beam, clears pending VI and retains both the configured
+compare and completed timing-field count. Re-enable restarts the beam at the
+origin and retains the field count. Load and reset clear all timing state and
+compare configuration. Configure VI only while disabled, then enable. Mid-field
+timing changes and visible effects within a field are deferred.
+
+The device order is PIT, profile-5 TOM clock, then serial audio, after the guest
+instruction, interrupt entry or progressing STOP idle step commits. Disabled
+video, waiting STOP without another active device, zero-work yield, a call
+boundary, and a pre-device CPU/access fault consume no TOM clock. A refused
+instruction changes only the sticky fault record; later requested work sees
+that fault. A later field-stage rendering failure (added by a downstream phase)
+occurs after the logical step and TOM clock commit, produces no valid field, and
+becomes a sticky device fault before serial audio runs. Profile 5's clock stage
+itself has no fallible rendering operation.
+
+VI compares on entry to its configured half-line. For VI=17 this occurs on
+enabled step 1,360; the CPU eligibility sample is at the beginning of step
+1,361. The private compare latch remains set until disable, load or reset. This
+phase does not route VI into INT1 or CPU delivery; delivery and acknowledgment
+belong to Phase 22. The compare is a development-profile state assertion, not a
+hardware interrupt-timing claim.
+
+The eventual field uses 160×120 row-major samples, stride 160, and a native
+XRGB8888 transport for guest RGB16 pixels. The sample origin is the first
+consumed (h=0,v=0); map coordinates with `x=80*(v mod 2)+h` and
+`y=floor(v/2)`. A zero-based field index is assigned to the field that just
+completed, after its final coordinate has been consumed; one output result can
+carry at most one complete field. Pixel effects and raw field delivery belong
+to Phase 21.
+
+When neither axis is blanked, active samples require x in [32,128) and y in
+[8,112); other samples are border. A sample is blank if either axis is in the
+blank interval: x in [144,160) or [0,16), or y in [115,120) or [0,5). Thus
+(64,0) is blank, (64,6) is border, and (64,8) is active. These display-window
+settings are fixed synthetic profile policy. Register names and their hardware
+units follow the [Atari Jaguar Technical Reference Manual, revision 8,
+pages 12–17](https://www.hillsoftware.com/files/atari/jaguar/jag_v8.pdf#page=12);
+the logical-step conversion and this geometry do not establish physical timing.
 
 ## Operation postconditions
 

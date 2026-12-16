@@ -20,6 +20,10 @@ const jw_profile_desc *jw_profile_lookup(uint32_t id);
 
 typedef struct jw_devices {
     uint32_t joystick;
+    /* Profile 5's deterministic synthetic TOM beam. Not part of the public ABI. */
+    uint16_t tom_h, tom_v, vi_compare;
+    uint64_t tom_fields;
+    uint32_t vi_pending;
     uint16_t palette[256];
     uint32_t pixels[JW_MAX_FIELD_PIXELS];
     uint32_t tx[2], shifter[2], unconsumed[2], audio_restart;
