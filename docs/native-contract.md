@@ -122,7 +122,7 @@ with the same fault kind, fault record and unchanged state as before.
 
 ### What it adds
 
-Profile 4 accepts 24,428 of the 65,536 opcode words, 561 more than profiles 2 and
+Profile 4 accepts 24,716 of the 65,536 opcode words, 561 more than profiles 2 and
 3: TRAP #0 to #15 (16 words), CHK.W over the 11 data addressing modes (424),
 MOVE from SR over the 8 data-alterable modes (50), MOVE to SR over the 11 data
 modes besides the immediate form profile 2 already runs (52), MOVE USP in both
@@ -481,13 +481,13 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `dbf`: Dn,label
 - `divuw`: Dn,Dn
 - `jsr`: (An); abs.l
-- `lea`: abs.l,An; d16(An),An; d8(An,Xn),An
+- `lea`: abs.l,An; d16(An),An; d8(An,Xn),An; d16(PC),An
 - `lsll`: #imm,Dn; Dn,Dn
 - `lsrl`: #imm,Dn; Dn,Dn
-- `moveal`: An,An; Dn,An
+- `moveal`: An,An; Dn,An; (An),An; (An)+,An
 - `moveaw`: #imm,An
-- `moveb`: d16(An),(An)+; Dn,Dn; (An),Dn; (An)+,Dn; #imm,Dn; Dn,(An); Dn,(An)+
-- `movel`: #imm,Dn; #imm,abs.l; (An)+,Dn; (An),Dn; An,(An)+; An,-(An); An,Dn; An,d16(An); Dn,(An); Dn,-(An); Dn,Dn; Dn,abs.l; Dn,d16(An); d16(An),Dn; Dn,(An)+; abs.l,Dn
+- `moveb`: d16(An),(An)+; (An)+,(An)+; Dn,Dn; (An),Dn; (An)+,Dn; #imm,Dn; Dn,(An); Dn,(An)+
+- `movel`: #imm,Dn; #imm,abs.l; (An)+,Dn; (An),Dn; An,(An)+; An,-(An); An,Dn; An,d16(An); Dn,(An); Dn,-(An); Dn,Dn; Dn,abs.l; Dn,d16(An); d16(An),Dn; #imm,(An)+; An,(An); d16(PC),Dn; Dn,(An)+; abs.l,Dn
 - `moveml`: (An)+,list; list,-(An)
 - `moveq`: #imm,Dn
 - `movew`: #imm,SR; Dn,(An)+; Dn,Dn; Dn,abs.l; d16(An),Dn; (An),Dn; (An)+,Dn; #imm,Dn; Dn,(An); #imm,abs.l; abs.l,Dn; Dn,CCR; (An),CCR; (An)+,CCR; -(An),CCR; d16(An),CCR; d8(An,Xn),CCR; abs.W,CCR; abs.L,CCR; d16(PC),CCR; d8(PC,Xn),CCR; #imm,CCR
@@ -496,7 +496,7 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `negl`: Dn
 - `nop`
 - `notb`: Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
-- `pea`: abs.w; abs.l
+- `pea`: abs.w; abs.l; (An)
 - `rts`
 - `stop`: #imm
 - `subal`: An,An; Dn,An

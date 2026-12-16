@@ -73,20 +73,22 @@ static uint32_t add_extend(jw_state *s, uint32_t a, uint32_t b, uint32_t mask)
 
 /* Effective addresses used by MOVE: the mode field, with mode 7 split by its
  * register field. */
-enum { EA_DN, EA_AN, EA_IND, EA_POST, EA_PRE, EA_DISP, EA_ABSL = 8, EA_IMM = 11 };
-/* One row per accepted (size, source, destination). `a7` marks the pairs of the
- * pinned image, which take A7 as an ordinary operand. The other rows are older
+enum { EA_DN, EA_AN, EA_IND, EA_POST, EA_PRE, EA_DISP, EA_ABSL = 8, EA_PCDISP, EA_IMM = 11 };
+/* One row per accepted (size, source, destination). `a7` marks forms
+ * which take A7 as an ordinary operand. The other rows are older
  * forms and keep their A0-A6 limit. */
 static const struct { uint8_t size, source, destination, a7; } moves[] = {
     {1,EA_DN,EA_DN,0}, {1,EA_IND,EA_DN,0}, {1,EA_POST,EA_DN,0}, {1,EA_IMM,EA_DN,0},
-    {1,EA_DN,EA_IND,0}, {1,EA_DN,EA_POST,0}, {1,EA_DISP,EA_POST,1},
+    {1,EA_DN,EA_IND,0}, {1,EA_DN,EA_POST,0}, {1,EA_DISP,EA_POST,1}, {1,EA_POST,EA_POST,1},
     {2,EA_DN,EA_DN,0}, {2,EA_IND,EA_DN,0}, {2,EA_POST,EA_DN,0}, {2,EA_IMM,EA_DN,0},
     {2,EA_DN,EA_IND,0}, {2,EA_DN,EA_POST,1}, {2,EA_DN,EA_ABSL,0}, {2,EA_DISP,EA_DN,1},
     {2,EA_IMM,EA_AN,1},
     {4,EA_DN,EA_DN,0}, {4,EA_AN,EA_DN,1}, {4,EA_IND,EA_DN,1}, {4,EA_POST,EA_DN,1},
-    {4,EA_DISP,EA_DN,1}, {4,EA_IMM,EA_DN,0},
+    {4,EA_DISP,EA_DN,1}, {4,EA_PCDISP,EA_DN,1}, {4,EA_IMM,EA_DN,0},
     {4,EA_DN,EA_IND,1}, {4,EA_DN,EA_POST,0}, {4,EA_DN,EA_PRE,1}, {4,EA_DN,EA_DISP,1},
-    {4,EA_AN,EA_POST,1}, {4,EA_AN,EA_PRE,1}, {4,EA_AN,EA_DISP,1},
+    {4,EA_IMM,EA_POST,1},
+    {4,EA_AN,EA_IND,1}, {4,EA_AN,EA_POST,1}, {4,EA_AN,EA_PRE,1}, {4,EA_AN,EA_DISP,1},
+    {4,EA_IND,EA_AN,1}, {4,EA_POST,EA_AN,1},
     {4,EA_DN,EA_AN,1}, {4,EA_AN,EA_AN,1},
 };
 /* MOVE and MOVEA. The source, including its extension words and register
@@ -116,10 +118,11 @@ static int move_step(const jw_machine *m, jw_state *s, uint32_t op,
     } else {
         uint32_t *a=address_register(s,r);
         *address=*a;
-        if (source==EA_DISP) {
+        if (source==EA_DISP || source==EA_PCDISP) {
             *address=s->pc;
             if (!mem_extent(*address,2)) return -1;
-            *address=*a+sign_extend_word(mem_read(m,*address,2));
+            uint32_t displacement=sign_extend_word(mem_read(m,*address,2));
+            *address=source==EA_PCDISP ? *address+displacement : *a+displacement;
             s->pc+=2;
         }
         if (!jw_bus_read(m,s,*address,size,&v)) return -1;
@@ -713,17 +716,18 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
     } else if (unary_match(op)) {
         int done=unary_step(m,s,op,pc,address,writes,fault_kind);
         if (done<=0) return done;
-    } else if ((op&0xf1ff)==0x41f9 || (op&0xf1f8)==0x41e8 || (op&0xf1f8)==0x41f0) {
-        /* LEA abs.L, d16(An) and d8(An,Xn). */
+    } else if ((op&0xf1ff)==0x41f9 || (op&0xf1ff)==0x41fa || (op&0xf1f8)==0x41e8 || (op&0xf1f8)==0x41f0) {
+        /* LEA abs.L, d16(PC), d16(An) and d8(An,Xn). */
         uint32_t v;
         *address=pc+2;
-        if (mode==7) {
+        if (mode==7 && r==1) {
             if (!mem_extent(*address,4)) return -1;
             v=mem_read(m,*address,4);s->pc+=4;
         } else {
             if (!mem_extent(*address,2)) return -1;
             v=mem_read(m,*address,2);
-            v=*address_register(s,r)+(mode==5 ? sign_extend_word(v) : jw_op_brief(s,v));
+            if (mode==7) v=s->pc+sign_extend_word(v);
+            else v=*address_register(s,r)+(mode==5 ? sign_extend_word(v) : jw_op_brief(s,v));
             s->pc+=2;
         }
         *address_register(s,n)=v;
@@ -791,13 +795,18 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
         if (displacement&0x8000) displacement|=UINT32_C(0xffff0000);
         s->d[r]=(s->d[r]&UINT32_C(0xffff0000))|v;
         s->pc=v==65535 ? pc+4 : pc+2+displacement;
-    } else if (op==0x4878 || op==0x4879) {
-        /* PEA abs.W (sign-extended) and abs.L. The push requires RAM. */
-        uint32_t size=op==0x4879 ? 4u : 2u,v;
-        *address=pc+2;if (!mem_extent(*address,size)) return -1;
-        v=mem_read(m,*address,size);
-        if (size==2 && (v&0x8000)) v|=UINT32_C(0xffff0000);
-        s->pc+=size;s->sp-=4;
+    } else if (op==0x4878 || op==0x4879 || (op&0xfff8)==0x4850) {
+        /* Compute the effective address before changing SP, then write it to the stack. */
+        uint32_t v;
+        if (mode==2) v=*address_register(s,r);
+        else {
+            uint32_t size=op==0x4879 ? 4u : 2u;
+            *address=pc+2;if (!mem_extent(*address,size)) return -1;
+            v=mem_read(m,*address,size);
+            if (size==2) v=sign_extend_word(v);
+            s->pc+=size;
+        }
+        s->sp-=4;
         *address=s->sp;if (!mem_extent(*address,4)) return -1;
         jw_writes_add(writes,*address,4,v);
     } else if ((op&0xfff8)==0x48e0 || (op&0xfff8)==0x4cd8) {

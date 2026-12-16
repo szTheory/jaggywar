@@ -545,6 +545,14 @@ static const breadth_form breadth_forms[] = {
 /* Forms the development decoder accepted before the breadth work and that no row
  * of tests/cpu_pairs.h names. Each has a hand vector in tests/test_cpu_pairs.c. */
 static const breadth_form baseline_extras[] = {
+    {"lea d16(PC),An", 0xf1ff, 0x41fa, 2, "PRM LEA; hand vector", FORM_VECTOR},
+    {"moveb (An)+,(An)+", 0xf1f8, 0x10d8, 1, "PRM MOVE; hand vector", FORM_VECTOR},
+    {"pea (An)", 0xfff8, 0x4850, 1, "PRM PEA; hand vector", FORM_VECTOR},
+    {"movel #imm,(An)+", 0xf1ff, 0x20fc, 3, "PRM MOVE; hand vector", FORM_VECTOR},
+    {"movel An,(An)", 0xf1f8, 0x2088, 1, "PRM MOVE; hand vector", FORM_VECTOR},
+    {"moveal (An),An", 0xf1f8, 0x2050, 1, "PRM MOVEA; hand vector", FORM_VECTOR},
+    {"moveal (An)+,An", 0xf1f8, 0x2058, 1, "PRM MOVEA; hand vector", FORM_VECTOR},
+    {"movel d16(PC),Dn", 0xf1ff, 0x203a, 2, "PRM MOVE; hand vector", FORM_VECTOR},
     {"moveb Dn,Dn", 0xf1f8, 0x1000, 1, "PRM MOVE; hand vector", FORM_VECTOR},
     {"moveb (An),Dn", 0xf1f8, 0x1010, 1, "PRM MOVE; hand vector", FORM_VECTOR},
     {"moveb (An)+,Dn", 0xf1f8, 0x1018, 1, "PRM MOVE; hand vector", FORM_VECTOR},

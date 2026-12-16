@@ -236,7 +236,7 @@ static int development_vectors(void)
         instruction(m,(uint16_t)(branches[i].op|(k ? 0 : 6)),j);put16(m->ram+0x1002,6);
         CHECK(!one(m) && m->state.pc==(taken ? 0x1008u : k ? 0x1004u : 0x1002u) && (m->state.sr&31)==j);
      }}
-    {static const uint16_t unsupported[]={0x101f,0x10df,0x1ec0,0x1018|7,0x41ff,0x4ffa,0x5348,0x5208,0x6802,0x0248,0x1020,0x3011|0x20};
+    {static const uint16_t unsupported[]={0x101f,0x1ec0,0x41ff,0x4ffb,0x5348,0x5208,0x6802,0x0248,0x1020,0x3011|0x20};
      for(i=0;i<sizeof(unsupported)/sizeof(unsupported[0]);++i){instruction(m,unsupported[i],31);CHECK(!failed_atomic(m,JW_FAULT_UNSUPPORTED_OPCODE));}}
     {static const uint16_t extensions[]={0x41f9,0x43e8,0x123c,0x323c,0x223c,0x0240,0x51c8,0x6700};
      for(i=0;i<sizeof(extensions)/sizeof(extensions[0]);++i){instruction(m,extensions[i],0);m->state.pc=0x1ffffe;put16(m->ram+0x1ffffe,extensions[i]);CHECK(!failed_atomic(m,JW_FAULT_ADDRESS));}}

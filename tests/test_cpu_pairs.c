@@ -16,6 +16,10 @@ static const row rows[] = {
     {.name = "move.l #imm,D2", .diagnostic = OPCODE,
      .words = {0x243c, 0x8000, 0x0001}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1006,
      .regs_after = {{D2, 0x80000001}}},
+    {.name = "move.l #imm,(A0)+ writes the long before advancing A0",
+     .diagnostic = OPCODE, .words = {0x20fc, 0x1234, 0x5678}, .sr = 0x271f,
+     .sr_after = 0x2710, .pc_after = 0x1006, .regs_after = {{A0, 0x1804}},
+     .ram_after = {{0x1800, 4, 0x12345678}}},
     {.name = "move.l (A7),D0", .diagnostic = OPCODE,
      .words = {0x2017}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
      .ram = {{0x8000, 4, 0xcafebabe}}, .regs_after = {{D0, 0xcafebabe}}},
@@ -25,6 +29,14 @@ static const row rows[] = {
     {.name = "move.l A7,D3", .diagnostic = OPCODE,
      .words = {0x260f}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1002,
      .regs_after = {{D3, 0x8000}}},
+    {.name = "move.l A2,(A7) stores the register value and sets N, keeping X",
+     .diagnostic = OPCODE, .words = {0x2e8a}, .sr = 0x2717, .sr_after = 0x2718,
+     .pc_after = 0x1002, .regs = {{A2, 0x89abcdef}},
+     .ram_after = {{0x8000, 4, 0x89abcdef}}},
+    {.name = "move.l A6,(A4) stores zero and sets Z, leaving X clear",
+     .diagnostic = OPCODE, .words = {0x288e}, .sr = 0x270b, .sr_after = 0x2704,
+     .pc_after = 0x1002, .regs = {{A6, 0}, {A4, 0x1960}},
+     .ram = {{0x1960, 4, 0xfeedbeef}}, .ram_after = {{0x1960, 4, 0}}},
     {.name = "move.l A0,(A1)+", .diagnostic = OPCODE,
      .words = {0x22c8}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1002,
      .regs_after = {{A1, 0x1904}}, .ram_after = {{0x1900, 4, 0x1800}}},
@@ -65,6 +77,28 @@ static const row rows[] = {
     {.name = "movea.l A7,A0", .diagnostic = OPCODE,
      .words = {0x204f}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1002,
      .regs_after = {{A0, 0x8000}}},
+    {.name = "movea.l (A7),A1 reads a long without changing A7 or the condition codes",
+     .diagnostic = OPCODE, .words = {0x2257}, .sr = 0x271f, .sr_after = 0x271f,
+     .pc_after = 0x1002, .ram = {{0x8000, 4, 0x89abcdef}},
+     .regs_after = {{A1, 0x89abcdef}}},
+    {.name = "movea.l (A7)+,A1 loads before advancing A7",
+     .diagnostic = OPCODE, .words = {0x225f}, .sr = 0x271f, .sr_after = 0x271f,
+     .pc_after = 0x1002, .ram = {{0x8000, 4, 0x89abcdef}},
+     .regs_after = {{A7, 0x8004}, {A1, 0x89abcdef}}},
+    {.name = "movea.l (A7)+,A7 writes the loaded value after source postincrement",
+     .diagnostic = OPCODE, .words = {0x2e5f}, .sr = 0x271f, .sr_after = 0x271f,
+     .pc_after = 0x1002, .ram = {{0x8000, 4, 0x12345678}},
+     .regs_after = {{A7, 0x12345678}}},
+    /* MOVE.L d16(PC),Dn uses the address of the extension word as its base. */
+    {.name = "move.l negative d16(PC),D2 uses the extension address and sign extends",
+     .diagnostic = OPCODE, .words = {0x243a, 0xfff6}, .sr = 0x271f,
+     .sr_after = 0x2718, .pc_after = 0x1004,
+     .ram = {{0x0ff8, 4, 0x80000001}}, .regs_after = {{D2, 0x80000001}}},
+    {.name = "move.l positive d16(PC),D2 uses the extension address",
+     .diagnostic = OPCODE, .words = {0x243a, 0x0010}, .sr = 0x271f,
+     .sr_after = 0x2718, .pc_after = 0x1004,
+     .ram = {{0x1012, 4, 0x81234567}, {0x1014, 4, 0x456789ab}},
+     .regs_after = {{D2, 0x81234567}}},
     {.name = "movea.w #imm,A4", .diagnostic = OPCODE,
      .words = {0x387c, 0xfea2}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1004,
      .regs_after = {{A4, 0xfffffea2}}},
@@ -95,6 +129,10 @@ static const row rows[] = {
     {.name = "move.b d16(A7),(A0)+", .diagnostic = OPCODE,
      .words = {0x10ef, 0x0017}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1004,
      .ram = {{0x8017, 1, 0x5a}}, .regs_after = {{A0, 0x1801}}, .ram_after = {{0x1800, 1, 0x5a}}},
+    {.name = "move.b (A7)+,(A7)+ writes at the incremented source and advances twice",
+     .diagnostic = OPCODE, .words = {0x1edf}, .sr = 0x271f, .sr_after = 0x2718,
+     .pc_after = 0x1002, .ram = {{0x8000, 1, 0x80}}, .regs_after = {{A7, 0x8004}},
+     .ram_after = {{0x8002, 1, 0x80}}},
     /* LEA, PRM section 4 "LEA": no access and no condition codes. */
     {.name = "lea abs.l,A0", .diagnostic = OPCODE,
      .words = {0x41f9, 0x0000, 0x62fc}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1006,
@@ -102,6 +140,9 @@ static const row rows[] = {
     {.name = "lea abs.l,A7", .diagnostic = OPCODE,
      .words = {0x4ff9, 0x0020, 0x0000}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1006,
      .regs_after = {{A7, 0x200000}}},
+    {.name = "lea -5(PC),A3 uses the extension word address and does not read the target",
+     .diagnostic = OPCODE, .words = {0x47fa, 0xfffb}, .sr = 0x271f,
+     .sr_after = 0x271f, .pc_after = 0x1004, .regs_after = {{A3, 0x0ffd}}},
     {.name = "lea d16(A7),A7", .diagnostic = OPCODE,
      .words = {0x4fef, 0x000c}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1004,
      .regs_after = {{A7, 0x800c}}},
@@ -133,7 +174,11 @@ static const row rows[] = {
     {.name = "swap D7", .diagnostic = OPCODE,
      .words = {0x4847}, .sr = 0x270f, .sr_after = 0x2708, .pc_after = 0x1002,
      .regs_after = {{D7, 0x80000000}}},
-    /* MOVEQ and PEA, already supported listed pairs. */
+    /* PEA (An) calculates the effective address without dereferencing it. */
+    {.name = "pea (A7) pushes the original stack pointer and keeps flags",
+     .diagnostic = OPCODE, .words = {0x4857}, .sr = 0x271f, .sr_after = 0x271f,
+     .pc_after = 0x1002, .regs_after = {{A7, 0x7ffc}}, .ram_after = {{0x7ffc, 4, 0x8000}}},
+    /* MOVEQ and absolute PEA. */
     {.name = "moveq #-1,D3", .diagnostic = SAME,
      .words = {0x76ff}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
      .regs_after = {{D3, 0xffffffff}}},
@@ -540,10 +585,10 @@ static const row rows[] = {
 
 /* Near misses of the listed pairs. Each must fault in every profile. */
 static const uint16_t unlisted[] = {
-    0x101f, 0x10df, 0x1ec0,         /* byte moves of older forms keep A0-A6 */
+    0x101f, 0x1ec0,                 /* byte moves of older forms keep A0-A6 */
     0x2ec0, 0x301f, 0x3e80, 0x3ed7,
-    0x3008, 0x2038, 0x2090, 0x3048, 0x207c, 0x2050, 0x31c0, 0x21c0,
-    0x41f8, 0x43f8, 0x41fa, 0x4ffa, /* LEA abs.W and d16(PC) */
+    0x3008, 0x2038, 0x2090, 0x3048, 0x207c, 0x31c0, 0x21c0,
+    0x41f8, 0x43f8, 0x41fb, 0x4ffb, /* LEA abs.W and d8(PC,Xn) */
     0x4250, 0x4280,                 /* CLR.W (An), CLR.L Dn */
     0x4890, 0x48a0, 0x48d0, 0x4ce8, /* MOVEM.W and unlisted MOVEM.L modes */
     0x4ea8, 0x4eb8, 0x4eba,         /* JSR d16(An), abs.W and d16(PC) */
@@ -594,6 +639,9 @@ static const failure failures[] = {
      .fault = JW_FAULT_ADDRESS, .address = 0xfffffffe},
     {.name = "move.l D0,-(A7) whose successor is outside RAM", .words = {0x2f00}, .pc = 0x1ffffe,
      .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "movea.l (A7),A1 from an unmapped device faults atomically", .words = {0x2257},
+     .regs = {{A7, 0xf00000}, {A1, 0x12345678}},
+     .fault = JW_FAULT_ADDRESS, .address = 0xf00000},
     {.name = "clr.l whose successor is outside RAM", .words = {0x42a7}, .pc = 0x1ffffe,
      .fault = JW_FAULT_ADDRESS, .address = 0x200000},
     {.name = "jsr to an odd target", .words = {0x4e90}, .regs = {{A0, 0x1001}},

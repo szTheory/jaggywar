@@ -270,7 +270,8 @@ string(REPLACE "decoder accepts " "decoder accepts 9" mutated_count "${first_cou
 # One line of the forms block: the NOP line.
 control(summary-digit docs/supported.md "${first_count}" "${mutated_count}" "jw:cpu-summary block of docs/supported.md differs")
 control(no-profile4-sentence docs/supported.md "On profile 4 the supported set also includes" "On profile four the supported set also includes" "does not name profile 4")
-control(profile4-count docs/supported.md "and 24,428 on profile 4" "and 24,429 on profile 4" "does not state 24,428 words accepted on profile 4")
+grouped("${JW_P4_ACCEPTED}" p4_display_count)
+control(profile4-count docs/supported.md "and ${p4_display_count} on profile 4" "and 0 on profile 4" "does not state ${p4_display_count} words accepted on profile 4")
 control(forms-line docs/native-contract.md "- `nop`\n" "" "jw:cpu-forms block of docs/native-contract.md differs")
 control(no-partial-readme README.md "partial" "limited" "README.md describes the CPU and does not say it is partial")
 control(no-slice-digest docs/native-contract.md "64d4024b373e9c9cadeb1cb6b3d4009d88e908722cf6ef0fe86343cf449a83f7" "digest-removed" "does not record the SHA-256 of tests/data/m68000-breadth-1.bin")
