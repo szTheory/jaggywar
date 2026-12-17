@@ -1,14 +1,48 @@
 #include "cpu.h"
 #include "cpu_operand.h"
 
-int jw_bus_read(const jw_machine *machine, const jw_state *candidate, uint32_t address, uint32_t width, uint32_t *value)
+#ifndef JW_TEST_FLAT_BUS
+/* The cartridge EEPROM strobes, present only with a cartridge handoff: a word
+ * access to one is a serial clock, to the other a chip-select pulse. */
+#define JW_EEPROM_CLOCK UINT32_C(0xf14800)
+#define JW_EEPROM_SELECT UINT32_C(0xf15000)
+#define JW_EEPROM_END UINT32_C(0xf16000)
+
+static int eeprom_address(const jw_machine *machine, uint32_t address)
+{ return machine->handoff && address >= JW_EEPROM_CLOCK && address < JW_EEPROM_END; }
+
+static jw_eeprom *staged_eeprom(const jw_machine *machine, jw_writes *writes)
+{
+    if (!writes->eeprom_used) {
+        writes->eeprom = machine->devices.eeprom;
+        writes->eeprom_used = 1;
+    }
+    return &writes->eeprom;
+}
+/* `data` is the written word, or NULL for a read. Returns 0 to refuse. */
+static int eeprom_strobe(const jw_machine *machine, jw_writes *writes, uint32_t address, uint32_t width,
+                         const uint32_t *data)
+{
+    jw_eeprom *chip;
+    if (width != 2 || (address != JW_EEPROM_CLOCK && address != JW_EEPROM_SELECT)) return 0;
+    chip = staged_eeprom(machine, writes);
+    if (address == JW_EEPROM_SELECT) {
+        jw_eeprom_pulse(chip);
+        return 1;
+    }
+    return data ? jw_eeprom_clock_write(chip, machine->eeprom_cells, *data & 1u) : jw_eeprom_clock_read(chip);
+}
+#endif
+
+int jw_bus_read(const jw_machine *machine, const jw_state *candidate, jw_writes *writes, uint32_t address,
+                uint32_t width, uint32_t *value)
 {
     if (mem_read_extent(machine, address, width)) {
         *value = mem_read(machine, address, width);
         return 1;
     }
 #ifdef JW_TEST_FLAT_BUS
-    (void)candidate; (void)value;
+    (void)candidate; (void)writes; (void)value;
     return 0;
 #else
     if (width == 2 && address == 0xf000e0) {
@@ -17,16 +51,27 @@ int jw_bus_read(const jw_machine *machine, const jw_state *candidate, uint32_t a
             (machine->profile_id == JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM && machine->devices.vi_pending ? 1u : 0u);
         return 1;
     }
-    return jw_devices_read(machine, candidate, address, width, value);
+    if (eeprom_address(machine, address)) {
+        *value = 0;
+        return eeprom_strobe(machine, writes, address, width, NULL);
+    }
+    if (!jw_devices_read(machine, candidate, address, width, value)) return 0;
+    /* A cartridge's EEPROM drives bit 0 of this word. */
+    if (machine->handoff && address == 0xf14000)
+        *value = (*value & ~UINT32_C(1)) |
+            jw_eeprom_do(writes->eeprom_used ? &writes->eeprom : &machine->devices.eeprom);
+    return 1;
 #endif
 }
-int jw_bus_writable(const jw_machine *machine, uint32_t address, uint32_t width, uint32_t value)
+int jw_bus_writable(const jw_machine *machine, jw_writes *writes, uint32_t address, uint32_t width,
+                    uint32_t value)
 {
 #ifdef JW_TEST_FLAT_BUS
-    (void)machine; (void)value;
+    (void)machine; (void)writes; (void)value;
     return mem_extent(address, width);
 #else
     if (mem_extent(address, width)) return 1;
+    if (eeprom_address(machine, address)) return eeprom_strobe(machine, writes, address, width, &value);
     if (width != 2) return jw_devices_writable(machine,address,width,value);
     if (address == 0xf00050 || address == 0xf00052 || address == 0xf000e2) return 1;
     if (address == 0xf000e0) {
@@ -136,7 +181,7 @@ static int move_step(const jw_machine *m, jw_state *s, uint32_t op,
             *address=(source==EA_PCDISP || source==EA_PCINDEX ? *address : *a)+displacement;
             s->pc+=2;
         }
-        if (!jw_bus_read(m,s,*address,size,&v)) return -1;
+        if (!jw_bus_read(m,s,writes,*address,size,&v)) return -1;
         /* Byte steps keep A7 even. */
         if (source==EA_POST) *a+=size==1 && r==7 ? 2u : size;
     }
@@ -164,7 +209,7 @@ static int move_step(const jw_machine *m, jw_state *s, uint32_t op,
             if (destination==EA_POST) *a+=step;
         }
         *address=target;
-        if (!jw_bus_writable(m,*address,size,v)) return -1;
+        if (!jw_bus_writable(m,writes,*address,size,v)) return -1;
         jw_writes_add(writes,*address,size,v);
     }
     jw_move_flags(s,v,(mask>>1)+1);
@@ -241,7 +286,7 @@ static int divide_unsigned(jw_state *s, uint32_t n, uint32_t divisor,
     return 1;
 }
 static int register_step(const jw_machine *m, jw_state *s, uint32_t op,
-                         uint32_t *address, jw_fault *fault_kind)
+                         uint32_t *address, jw_writes *writes, jw_fault *fault_kind)
 {
     uint32_t form=op&0xf1c0,n=(op>>9)&7,r=op&7,mode=(op>>3)&7,v;
     /* CMP with an immediate effective address has a different encoding than CMPI. */
@@ -274,7 +319,7 @@ static int register_step(const jw_machine *m, jw_state *s, uint32_t op,
             *address=*address_register(s,r)+sign_extend_word(mem_read(m,*address,2));
             s->pc+=2;
         }
-        if (!jw_bus_read(m,s,*address,size,&v)) return -1;
+        if (!jw_bus_read(m,s,writes,*address,size,&v)) return -1;
         if (mode==EA_POST) *address_register(s,r)+=size==1 && r==7 ? 2u : size;
     }
     switch (form) {
@@ -485,7 +530,7 @@ static int logic_match(uint32_t op)
 /* A data or address register or an immediate comes from the operand itself; a
  * memory source goes through the bus so it may be a device register. */
 static int operand_source(const jw_machine *m, jw_state *s, const jw_operand *o, uint32_t size,
-                          uint32_t *value, uint32_t *address)
+                          uint32_t *value, uint32_t *address, jw_writes *writes)
 {
     const uint32_t mask=jw_op_mask(size);
     if (o->kind==JW_OPERAND_DN) *value=s->d[o->reg]&mask;
@@ -493,7 +538,7 @@ static int operand_source(const jw_machine *m, jw_state *s, const jw_operand *o,
     else if (o->kind==JW_OPERAND_IMMEDIATE) *value=o->value;
     else {
         *address=o->address;
-        if (!jw_bus_read(m,s,o->address,size,value)) return 0;
+        if (!jw_bus_read(m,s,writes,o->address,size,value)) return 0;
     }
     return 1;
 }
@@ -539,7 +584,7 @@ static int logic_step(const jw_machine *m, jw_state *s, uint32_t op, uint32_t pc
     if (!jw_op_allows(mode,r,allowed)) return 0;
     if (divide) {
         if (jw_op_resolve(m,s,mode,r,size,allowed,&first,address)<=0) return -1;
-        if (!operand_source(m,s,&first,size,&a,address)) return -1;
+        if (!operand_source(m,s,&first,size,&a,address,writes)) return -1;
         return divide_signed(s,n,a,pc,address,fault_kind);
     }
     if (immediate) {
@@ -553,7 +598,7 @@ static int logic_step(const jw_machine *m, jw_state *s, uint32_t op, uint32_t pc
     } else if (to_register) {
         resolved=jw_op_resolve(m,s,mode,r,size,allowed,&first,address);
         if (resolved<=0) return resolved<0 ? -1 : 0;
-        if (!operand_source(m,s,&first,size,&a,address)) return -1;
+        if (!operand_source(m,s,&first,size,&a,address,writes)) return -1;
         second.kind=JW_OPERAND_DN;second.reg=n;
         resolved=1;
     } else {
@@ -671,7 +716,7 @@ static int bit_step(const jw_machine *m, jw_state *s, uint32_t op, uint32_t *add
     else if (o.kind==JW_OPERAND_IMMEDIATE) {bit&=7;old=o.value;}
     else {
         bit&=7;*address=o.address;
-        if (kind ? !jw_op_read(m,o.address,1,&old,address) : !jw_bus_read(m,s,o.address,1,&old)) return -1;
+        if (kind ? !jw_op_read(m,o.address,1,&old,address) : !jw_bus_read(m,s,writes,o.address,1,&old)) return -1;
     }
     s->sr=(s->sr&~UINT32_C(4))|((old>>bit)&1 ? 0u : 4u);
     if (!kind) return 1;
@@ -688,7 +733,7 @@ static int32_t signed16(uint32_t value)
 }
 /* JMP, MULS.W, MOVE to CCR and TRAPV. */
 static int jump_step(const jw_machine *m, jw_state *s, uint32_t op, uint32_t pc, uint32_t *address,
-                     jw_fault *fault_kind)
+                     jw_writes *writes, jw_fault *fault_kind)
 {
     const uint32_t mode=(op>>3)&7,r=op&7,n=(op>>9)&7;
     jw_operand o;
@@ -711,7 +756,7 @@ static int jump_step(const jw_machine *m, jw_state *s, uint32_t op, uint32_t pc,
     }
     resolved=jw_op_resolve(m,s,mode,r,2,JW_EA_DATA,&o,address);
     if (resolved<=0) return resolved<0 ? -1 : 0;
-    if (!operand_source(m,s,&o,2,&value,address)) return -1;
+    if (!operand_source(m,s,&o,2,&value,address,writes)) return -1;
     if ((op&0xffc0)==0x44c0) {
         /* Only the low five bits, the condition codes, are written. */
         s->sr=(s->sr&~UINT32_C(31))|(value&31);
@@ -729,7 +774,7 @@ static int unary_step(const jw_machine *m, jw_state *s, uint32_t op, uint32_t pc
     if ((op&0xf100)==0x0100 || (op&0xff00)==0x0800) return bit_step(m,s,op,address,writes);
     if ((op&0xff00)==0x4000 || (op&0xffc0)==0x4800 || (op&0xffc0)==0x4ac0 || (op&0xf0c0)==0x50c0)
         return rmw_unary_step(m,s,op,address,writes);
-    return jump_step(m,s,op,pc,address,fault_kind);
+    return jump_step(m,s,op,pc,address,writes,fault_kind);
 }
 int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
                         uint32_t *address, jw_writes *writes, jw_fault *fault_kind)
@@ -745,10 +790,10 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
         uint32_t src,dst;
         uint32_t *a=address_register(s,r),*b=address_register(s,n);
         *address=*a;
-        if (!jw_bus_read(m,s,*address,1,&src)) return -1;
+        if (!jw_bus_read(m,s,writes,*address,1,&src)) return -1;
         *a+=r==7 ? 2u : 1u;
         *address=*b;
-        if (!jw_bus_read(m,s,*address,1,&dst)) return -1;
+        if (!jw_bus_read(m,s,writes,*address,1,&dst)) return -1;
         *b+=n==7 ? 2u : 1u;
         jw_arithmetic_flags(s,dst,src,dst-src,255u,1);
     } else if (breadth_match(op)) {
@@ -839,7 +884,7 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
             if (!mem_read_extent(m,*address,2)) return -1;
             *address=*address_register(s,r)+sign_extend_word(mem_read(m,*address,2));s->pc+=2;
         } else *address=*address_register(s,r);
-        if (!jw_bus_read(m,s,*address,size,&dst)) return -1;
+        if (!jw_bus_read(m,s,writes,*address,size,&dst)) return -1;
         jw_arithmetic_flags(s,dst,src,dst-src,jw_op_mask(size),1);
     } else if ((op&0xff00)==0x4a00 && (op&0x00c0)!=0x00c0) {
         /* TST over the data alterable modes (PRM section 4 "TST"); it writes
@@ -852,14 +897,14 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
         if (o.kind==JW_OPERAND_DN) v=s->d[r]&jw_op_mask(size);
         else {
             *address=o.address;
-            if (!jw_bus_read(m,s,o.address,size,&v)) return -1;
+            if (!jw_bus_read(m,s,writes,o.address,size,&v)) return -1;
         }
         jw_move_flags(s,v,(jw_op_mask(size)>>1)+1);
     } else if (group==14) {
         int done=shift_step(m,s,op,address,writes);
         if (done<=0) return done;
     } else if (group==8 || group==9 || group==11 || group==12 || group==13) {
-        int done=register_step(m,s,op,address,fault_kind);
+        int done=register_step(m,s,op,address,writes,fault_kind);
         if (done<=0) return done;
     } else if ((op&0xfff8)==0x51c8) {
         uint32_t displacement,v=(s->d[r]-1)&65535;
@@ -1017,7 +1062,7 @@ int jw_exception_step(const jw_machine *m, jw_state *s, uint32_t op,
         int32_t low,limit;
         int resolved=jw_op_resolve(m,s,mode,r,2,JW_EA_DATA,&o,address);
         if (resolved<=0) return resolved<0 ? -1 : 0;
-        if (!operand_source(m,s,&o,2,&bound,address)) return -1;
+        if (!operand_source(m,s,&o,2,&bound,address,writes)) return -1;
         low=signed16(s->d[(op>>9)&7]);limit=signed16(bound);
         s->sr=(s->sr&~UINT32_C(15))|(low<0 ? 8u : 0u);
         if (low<0 || low>limit) {
@@ -1041,7 +1086,7 @@ int jw_exception_step(const jw_machine *m, jw_state *s, uint32_t op,
         uint32_t value;
         int resolved=jw_op_resolve(m,s,mode,r,2,JW_EA_DATA,&o,address);
         if (resolved<=0) return resolved<0 ? -1 : 0;
-        if (!operand_source(m,s,&o,2,&value,address)) return -1;
+        if (!operand_source(m,s,&o,2,&value,address,writes)) return -1;
         value&=JW_SR_IMPLEMENTED;
         if (value&0x8000) {*fault_kind=JW_FAULT_STATUS;return -1;}
         jw_set_sr(s,value);

@@ -365,6 +365,7 @@ static int cry_beam_tick(jw_machine *machine,jw_advance_result *out)
 
 int jw_devices_tick(jw_machine *machine,jw_advance_result *out)
 {
+    jw_eeprom_tick(&machine->devices.eeprom);
     if(machine->handoff && machine->state.video_mode==JW_TOM_CRY_MODE) {
         if(!cry_beam_tick(machine,out))return 0;
     } else if(machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM && machine->state.video_mode) {

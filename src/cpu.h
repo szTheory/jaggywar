@@ -8,7 +8,14 @@
 /* The status-register bits of a 68000: T, S, interrupt mask and CCR. */
 #define JW_SR_IMPLEMENTED UINT32_C(0xa71f)
 typedef struct jw_write { uint32_t address, width, value; } jw_write;
-typedef struct jw_writes { jw_write entry[JW_MAX_WRITES]; unsigned count; } jw_writes;
+/* A strobe access changes the staged copy of the EEPROM serial state, so a
+ * refused instruction changes no chip state. The copy is valid when used. */
+typedef struct jw_writes {
+    jw_write entry[JW_MAX_WRITES];
+    unsigned count;
+    jw_eeprom eeprom;
+    int eeprom_used;
+} jw_writes;
 
 /* Callers stage no more than JW_MAX_WRITES entries per instruction. */
 static inline void jw_writes_add(jw_writes *writes, uint32_t address, uint32_t width, uint32_t value)
@@ -93,8 +100,11 @@ static inline void mem_write(jw_machine *machine, uint32_t address, uint32_t wid
 #endif
 }
 
-int jw_bus_read(const jw_machine *machine, const jw_state *candidate, uint32_t address, uint32_t width, uint32_t *value);
-int jw_bus_writable(const jw_machine *machine, uint32_t address, uint32_t width, uint32_t value);
+/* Both may clock the EEPROM of a cartridge machine into writes->eeprom. */
+int jw_bus_read(const jw_machine *machine, const jw_state *candidate, jw_writes *writes, uint32_t address,
+                uint32_t width, uint32_t *value);
+int jw_bus_writable(const jw_machine *machine, jw_writes *writes, uint32_t address, uint32_t width,
+                    uint32_t value);
 void jw_move_flags(jw_state *state, uint32_t value, uint32_t sign);
 void jw_arithmetic_flags(jw_state *state, uint32_t a, uint32_t b, uint32_t result, uint32_t mask, int subtract);
 /* Development-profile instruction forms. Returns 0 for an unsupported shape, -1
