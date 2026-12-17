@@ -33,12 +33,13 @@ CTest generates `build/libretro/catch.jgd` before running the ABI test.
 
 The normal JGD1 route uses profile 2 and offers 160×120 output.
 The core negotiates XRGB8888 and provides 160×120 video at 4:3. Each loaded
-run samples the first controller port and attempts 131,072 software ticks. It sends the
-latest complete field and a batch of 2,048 interleaved stereo frames at
-48 kHz. The nominal frontend rate is 23.4375 updates per second. These
-are software time units. Guest stereo values are held for their native
-period on the frontend sample grid, with silence outside cue spans.
-A short batch write drops the unaccepted tail.
+run samples the first controller port and attempts 131,072 software ticks. It
+sends the latest complete field and a batch of interleaved stereo frames at
+48 kHz. With JGD1 content that batch is 2,048 frames and the nominal frontend
+rate is 23.4375 updates per second; these are software time units. The
+[handoff](#diagnostic-cartridge-handoff) times both from the system clock. Guest
+stereo values are held for their native period on the frontend sample grid, with
+silence outside cue spans. A short batch write drops the unaccepted tail.
 
 The core accepts an in-memory JGD1 span up to 65,568 bytes. The native
 machine owns the copied content. Failed content load leaves the core
@@ -56,6 +57,16 @@ bounded CPU and RAM snapshot with a read-only cartridge map. Reset restores
 the same handoff with fresh device state and any supplied TOM timing seed.
 The bounded CRY path presents a 352×240 field using fixed indexed objects.
 Raw cartridge boot and firmware remain outside this route.
+
+With a handoff loaded, a work step lasts 9/26,590,906 s. The system clock value
+26,590,906 Hz is NTSC, from a secondary source, and 9 clocks per step is emulator
+policy; see the [profile 5 serial clock](av-diagnostic.md#profile-5-serial-clock).
+The reported rate is 26,590,906/1,179,648 (about 22.5414) updates per second, and
+each run sends 2,129 or 2,130 stereo frames at 48 kHz. Each guest pair is held
+until the next one, with no filtering or interpolation, so small SCLK values
+(guest rates above 48 kHz, up to about 415 kHz) drop pairs and alias. Output is
+silent after the guest disables the serial clock or faults. This was checked with
+the project's own ABI test, not with a real frontend.
 
 The guest can use the cartridge [EEPROM](native-contract.md#cartridge-eeprom).
 With a handoff loaded, the core offers it as 128 bytes of

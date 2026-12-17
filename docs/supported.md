@@ -35,7 +35,9 @@ register policy and field-output boundary.
 **Not supported:** no hardware PAL or NTSC raster, clock, refresh rate or
 interlace behavior is modeled or claimed. Profile 5's software clock does not
 qualify physical timing. The NTSC in profile 1's name is a development target
-name, not evidence. Steps and ticks are software units.
+name, not evidence. Steps and ticks are software units. The exception is the
+profile 5 [serial audio rate](#graphics-and-audio-hardware); PAL audio timing is
+not modeled and no physical video or audio timing is qualified.
 
 ## Cartridge and EEPROM
 
@@ -90,7 +92,9 @@ register and 32-bit zero writes to the GPU and DSP control registers are
 accepted and discarded. With a handoff, profile 5 stores long words written to
 DSP local RAM and reads them back; nothing executes them. A handoff also
 accepts the serial mode with its interrupt enables; the sound is the same and no
-interrupt is delivered.
+interrupt is delivered. Profile 5 serial audio follows the NTSC system clock of
+26,590,906 Hz, a secondary-source value; profiles 1 to 4 keep the software rate.
+See the [profile 5 serial clock](av-diagnostic.md#profile-5-serial-clock).
 
 **Not supported:** GPU, DSP and blitter behavior, interrupt arbitration or bus
 stalls, background color outside the profile-5 BGEN fill, and physical audio or
