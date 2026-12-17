@@ -1,0 +1,592 @@
+/* Profile 4 (guest-visible exceptions): the profile surface, its lifecycle
+ * across profiles, and the identity differential showing that profile 4 runs
+ * every exception-free program exactly as profile 2 does.
+ *
+ * Default mode (no arguments) checks the surface, the lifecycle, the
+ * hand-derived exception rows and the delivery failures.
+ * --expect-wrong, --wrong-vector and --partial-commit are negative controls of
+ * the exception rows (also --wrong-chk-flags and --wrong-refusal); each must exit 1 with its marker.
+ * --wrong-stack, --wrong-privilege and --misclassify-privileged are controls of the user-mode rows
+ * and of the privileged-word predicate; --wrong-pc is a control of the line-A row and
+ * --wrong-interrupt-stack of the interrupt rows.
+ * --identity CATCH COLORCARD runs the differential over two guest envelopes.
+ * --expect-wrong-identity CATCH COLORCARD corrupts the profile 4 copy and must
+ * exit 1 with the marker identity_mismatch (a negative control). */
+#include "jaggywar/jaggywar.h"
+#include "cpu_exceptions.h"
+#include "opcode_classes.h"
+#include "legality.h"
+
+static void put32(uint8_t *p, uint32_t n)
+{ p[0] = (uint8_t)(n >> 24); p[1] = (uint8_t)(n >> 16); p[2] = (uint8_t)(n >> 8); p[3] = (uint8_t)n; }
+static void put16(uint8_t *p, uint32_t n)
+{ p[0] = (uint8_t)(n >> 8); p[1] = (uint8_t)n; }
+
+/* MOVEQ #5,D0 then STOP #$2700, as an envelope naming `profile`. */
+#define SMALL_BYTES 38u
+static void small_envelope(uint8_t *bytes, uint32_t profile)
+{
+    memset(bytes, 0, SMALL_BYTES);
+    memcpy(bytes, "JGD1", 4);
+    put16(bytes + 4, 1); put16(bytes + 6, 32);
+    put32(bytes + 8, profile); put32(bytes + 12, 0x1000);
+    put32(bytes + 16, 0x1000); put32(bytes + 20, 0x200000);
+    put32(bytes + 24, 6);
+    put16(bytes + 32, 0x7005); put16(bytes + 34, 0x4e72); put16(bytes + 36, 0x2700);
+}
+
+static int surface(void)
+{
+    jw_profile profile;
+    jw_machine *machine = NULL;
+    jw_state state;
+    uint8_t image[SMALL_BYTES];
+    jw_advance_result result;
+    jw_input input = {{0, 0}};
+    jw_config config = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_EXCEPTIONS};
+
+    CHECK(JW_API_VERSION == 2);
+    CHECK(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_EXCEPTIONS == 4);
+    CHECK(JW_FAULT_NONE == 0 && JW_FAULT_UNSUPPORTED_OPCODE == 1 && JW_FAULT_ADDRESS == 2 &&
+          JW_FAULT_STATUS == 3 && JW_FAULT_DEVICE == 4 && JW_FAULT_DIVIDE_BY_ZERO == 5);
+    CHECK(JW_FAULT_EXCEPTION_DELIVERY == 6);
+
+    CHECK(jw_profile_query(4, &profile) == JW_OK);
+    CHECK(profile.profile_id == 4);
+    CHECK(strcmp(profile.name, "jaggywar-development-direct-load-exceptions") == 0);
+    CHECK(profile.max_video_width == 160 && profile.max_video_height == 120);
+    CHECK(profile.execution_available == 1 && profile.video_available == 1 && profile.audio_available == 1);
+    CHECK(jw_profile_query(6, &profile) == JW_UNSUPPORTED_PROFILE);
+
+    CHECK(jw_machine_create(&config, &machine) == JW_OK && machine);
+    CHECK(jw_machine_inspect(machine, &state) == JW_OK && state.inactive_sp == 0);
+    small_envelope(image, 4);
+    CHECK(jw_machine_load(machine, image, sizeof(image)) == JW_OK);
+    CHECK(jw_machine_inspect(machine, &state) == JW_OK && state.inactive_sp == 0);
+    CHECK(jw_machine_advance(machine, 10, &input, &result) == JW_OK);
+    CHECK(jw_machine_inspect(machine, &state) == JW_OK);
+    CHECK(state.d[0] == 5 && state.stopped == 1 && state.fault == JW_FAULT_NONE && state.inactive_sp == 0);
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    CHECK(jw_machine_inspect(machine, &state) == JW_OK && state.inactive_sp == 0 && state.d[0] == 0);
+    jw_machine_destroy(machine);
+
+    /* The same program behaves the same on profile 2. */
+    {
+        jw_machine *two = NULL, *four = NULL;
+        jw_config c2 = {JW_API_VERSION, 2}, c4 = {JW_API_VERSION, 4};
+        jw_advance_result r2, r4;
+        CHECK(jw_machine_create(&c2, &two) == JW_OK && jw_machine_create(&c4, &four) == JW_OK);
+        small_envelope(image, 2);
+        CHECK(jw_machine_load(two, image, sizeof(image)) == JW_OK);
+        small_envelope(image, 4);
+        CHECK(jw_machine_load(four, image, sizeof(image)) == JW_OK);
+        CHECK(jw_machine_advance(two, 10, &input, &r2) == JW_OK);
+        CHECK(jw_machine_advance(four, 10, &input, &r4) == JW_OK);
+        CHECK(r2.stop_reason == r4.stop_reason && r2.actual_steps == r4.actual_steps &&
+              r2.retired_instructions == r4.retired_instructions);
+        /* Every machine field, device output and RAM byte matches once the
+         * profile id of a scratch copy is set to the other profile. */
+        {
+            jw_machine *scratch = malloc(sizeof(*scratch));
+            CHECK(scratch);
+            memcpy(scratch, four, sizeof(*scratch));
+            scratch->profile_id = 2;
+            CHECK(same_machine(two, scratch));
+            scratch->state.inactive_sp = 1;
+            CHECK(!same_machine(two, scratch));
+            free(scratch);
+        }
+        jw_machine_destroy(two);
+        jw_machine_destroy(four);
+    }
+    return 0;
+}
+
+/* A profile 4 instance refuses envelopes naming profiles 1 to 3, and instances
+ * of profiles 1 to 3 refuse an envelope naming profile 4. Every cross pair of
+ * the four profiles is refused. */
+static int lifecycle(void)
+{
+    uint32_t instance, named;
+    uint8_t image[SMALL_BYTES];
+    for (instance = 1; instance <= 4; ++instance) {
+        for (named = 1; named <= 4; ++named) {
+            jw_machine *machine = NULL;
+            jw_state state;
+            jw_config config = {JW_API_VERSION, instance};
+            jw_status status;
+            CHECK(jw_machine_create(&config, &machine) == JW_OK);
+            small_envelope(image, named);
+            status = jw_machine_load(machine, image, sizeof(image));
+            if (named == instance) {
+                CHECK(status == JW_OK);
+                CHECK(jw_machine_inspect(machine, &state) == JW_OK && state.content == JW_LOADED);
+            } else {
+                CHECK(status == JW_UNSUPPORTED_PROFILE);
+                CHECK(jw_machine_inspect(machine, &state) == JW_OK && state.content != JW_LOADED);
+            }
+            jw_machine_destroy(machine);
+        }
+    }
+    return 0;
+}
+
+/* The identity differential. */
+typedef struct {
+    jw_machine *two, *four, *scratch;
+} pair;
+
+static int same_output(const jw_advance_result *a, const jw_advance_result *b)
+{
+    size_t y;
+    if (a->status != b->status || a->stop_reason != b->stop_reason || a->actual_steps != b->actual_steps ||
+        a->retired_instructions != b->retired_instructions || a->interrupt_entries != b->interrupt_entries ||
+        a->idle_ticks != b->idle_ticks || a->virtual_ticks != b->virtual_ticks) return 0;
+    if (a->video.valid != b->video.valid) return 0;
+    if (a->video.valid) {
+        if (a->video.width != b->video.width || a->video.height != b->video.height ||
+            a->video.stride_pixels != b->video.stride_pixels || a->video.field_index != b->video.field_index ||
+            a->video.interlaced != b->video.interlaced || a->video.format != b->video.format) return 0;
+        for (y = 0; y < a->video.height; ++y)
+            if (memcmp(a->video.pixels + y * a->video.stride_pixels, b->video.pixels + y * b->video.stride_pixels,
+                       a->video.width * sizeof(uint32_t))) return 0;
+    }
+    if (a->audio.valid != b->audio.valid) return 0;
+    if (a->audio.valid) {
+        if (a->audio.frames != b->audio.frames || a->audio.channels != b->audio.channels ||
+            a->audio.sample_rate != b->audio.sample_rate || a->audio.format != b->audio.format) return 0;
+        if (a->audio.frames &&
+            memcmp(a->audio.samples, b->audio.samples, a->audio.frames * a->audio.channels * sizeof(int16_t))) return 0;
+    }
+    return 1;
+}
+
+static int read_file(const char *path, uint8_t *bytes, size_t capacity, size_t *size)
+{
+    FILE *file = fopen(path, "rb");
+    if (!file) return 0;
+    *size = fread(bytes, 1, capacity, file);
+    if (ferror(file) || !feof(file)) { fclose(file); return 0; }
+    return fclose(file) == 0 && *size > 32;
+}
+
+/* Returns 0 when the pair stays equal for the whole schedule. A mismatch prints
+ * identity_mismatch with the chunk index. inject_after names a chunk after which
+ * one RAM byte of the profile 4 instance is flipped (negative control), or is
+ * zero for none. */
+static int run_identity(const char *path, unsigned inject_after)
+{
+    static const uint32_t schedule[] = {1, 7, 100, 4096};
+    static const uint32_t presses[] = {0, JW_PAD_A, JW_PAD_LEFT, 0, JW_PAD_RIGHT | JW_PAD_B, JW_PAD_A | JW_PAD_RIGHT, 0, JW_PAD_UP};
+    uint8_t *image = malloc((size_t)JW_MAX_CONTENT_BYTES + 1), *patched = malloc((size_t)JW_MAX_CONTENT_BYTES + 1);
+    size_t size;
+    pair p = {0};
+    uint64_t total = 0;
+    unsigned chunk = 0;
+    jw_config c2 = {JW_API_VERSION, 2}, c4 = {JW_API_VERSION, 4};
+    CHECK(image && patched);
+    CHECK(read_file(path, image, (size_t)JW_MAX_CONTENT_BYTES + 1, &size));
+    memcpy(patched, image, size);
+    put32(patched + 8, 4);
+    CHECK(jw_machine_create(&c2, &p.two) == JW_OK && jw_machine_create(&c4, &p.four) == JW_OK);
+    p.scratch = malloc(sizeof(*p.scratch));
+    CHECK(p.scratch);
+    CHECK(jw_machine_load(p.two, image, size) == JW_OK);
+    CHECK(jw_machine_load(p.four, patched, size) == JW_OK);
+    while (total < 1000000u) {
+        jw_input input;
+        jw_advance_result r2, r4;
+        uint32_t steps = schedule[chunk % 4];
+        input.pads[0] = presses[(chunk / 4) % 8];
+        input.pads[1] = presses[(chunk / 4 + 3) % 8];
+        (void)jw_machine_advance(p.two, steps, &input, &r2);
+        (void)jw_machine_advance(p.four, steps, &input, &r4);
+        memcpy(p.scratch, p.four, sizeof(*p.scratch));
+        p.scratch->profile_id = 2;
+        if (!same_output(&r2, &r4) || !same_machine(p.two, p.scratch)) {
+            fprintf(stderr, "identity_mismatch chunk=%u steps=%llu\n", chunk, (unsigned long long)total);
+            return 1;
+        }
+        total += r2.actual_steps;
+        ++chunk;
+        if (r2.actual_steps == 0) break;
+        if (inject_after && chunk == inject_after) p.four->ram[0x1ff000] ^= 1u;
+    }
+    CHECK(chunk > 8 && total > 0);
+    printf("identity_ok chunks=%u steps=%llu\n", chunk, (unsigned long long)total);
+    jw_machine_destroy(p.two);
+    jw_machine_destroy(p.four);
+    free(p.scratch);
+    free(image);
+    free(patched);
+    return 0;
+}
+
+/* The hand-derived exception rows and the delivery failures, on profile 4. */
+static int exception_rows(jw_machine *m, jw_machine *other)
+{
+    size_t i;
+    for (i = 0; i < sizeof(xrows)/sizeof(xrows[0]); ++i)
+        if (run_xrow(m, other, &xrows[i], 4)) { fprintf(stderr, "row \"%s\"\n", xrows[i].name); return 1; }
+    for (i = 0; i < sizeof(xfails)/sizeof(xfails[0]); ++i)
+        if (run_xfail(m, other, &xfails[i], 4)) { fprintf(stderr, "failure \"%s\"\n", xfails[i].name); return 1; }
+    return run_refusals(m, other);
+}
+
+
+/* User and supervisor mode end to end: a program drops to user mode, traps twice
+ * and returns through RTE, and the same program run in chunks of 1 and of 17
+ * steps ends in the same machine. The program, at $1000:
+ *   movea.w #$7000,a1 ; move a1,usp ; andi #$dfff,sr          (to user mode)
+ *   moveq #7,d0 ; trap #1 ; addq.w #1,d0 ; trap #2           (user code)
+ * with the TRAP #1 handler at $1040 (addq.w #3,d0 ; rte) and the TRAP #2
+ * handler at $1050 (stop #$2700), both installed in the vector table by the
+ * test. D0 ends as 7 + 3 + 1 = 11. Each TRAP pushes its frame on the supervisor
+ * stack that started at $200000, so the second frame is at $1FFFFA: SR $0700
+ * (user mode, mask 7, no flags) and PC $1012. */
+#define PROGRAM_BYTES 0x58u
+static void program_envelope(uint8_t *bytes)
+{
+    static const uint16_t user[] = {0x327c, 0x7000, 0x4e61, 0x027c, 0xdfff, 0x7007, 0x4e41, 0x5240, 0x4e42};
+    size_t i;
+    memset(bytes, 0, 32 + PROGRAM_BYTES);
+    memcpy(bytes, "JGD1", 4);
+    put16(bytes + 4, 1); put16(bytes + 6, 32);
+    put32(bytes + 8, 4); put32(bytes + 12, 0x1000);
+    put32(bytes + 16, 0x1000); put32(bytes + 20, 0x200000);
+    put32(bytes + 24, PROGRAM_BYTES);
+    for (i = 0; i < sizeof(user) / sizeof(user[0]); ++i) put16(bytes + 32 + 2 * i, user[i]);
+    put16(bytes + 32 + 0x40, 0x5640); put16(bytes + 32 + 0x42, 0x4e73);
+    put16(bytes + 32 + 0x50, 0x4e72); put16(bytes + 32 + 0x52, 0x2700);
+}
+
+static int run_program(jw_machine *m, uint32_t chunk)
+{
+    uint8_t image[32 + PROGRAM_BYTES];
+    jw_input input = {{0, 0}};
+    jw_advance_result result;
+    uint32_t rounds = 0;
+    program_envelope(image);
+    CHECK(jw_machine_load(m, image, sizeof(image)) == JW_OK);
+    put32(m->ram + 0x84, 0x1040);
+    put32(m->ram + 0x88, 0x1050);
+    do {
+        CHECK(jw_machine_advance(m, chunk, &input, &result) == JW_OK);
+    } while (result.stop_reason != JW_STOP_WAITING && ++rounds < 200);
+    CHECK(rounds < 200);
+    return 0;
+}
+
+static int tracer(void)
+{
+    static const uint8_t frame[6] = {0x07, 0x00, 0x00, 0x00, 0x10, 0x12};
+    jw_machine *a = NULL, *b = NULL;
+    jw_config config = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_EXCEPTIONS};
+    CHECK(jw_machine_create(&config, &a) == JW_OK && jw_machine_create(&config, &b) == JW_OK);
+    CHECK(!run_program(a, 1) && !run_program(b, 17));
+    CHECK(same_machine(a, b));
+    CHECK(a->state.fault == JW_FAULT_NONE && a->state.stopped == 1);
+    CHECK(a->state.d[0] == 11 && a->state.sr == 0x2700 && a->state.pc == 0x1054);
+    CHECK(a->state.sp == 0x1ffffa && a->state.inactive_sp == 0x7000);
+    CHECK(a->state.a[1] == 0x7000 && !memcmp(a->ram + 0x1ffffa, frame, 6));
+    CHECK(a->state.retired_instructions == 10 && a->state.total_steps == 10);
+    jw_machine_destroy(a);
+    jw_machine_destroy(b);
+    printf("user mode program: 10 instructions, D0 11, stacks %x and %x, same in chunks of 1 and 17\n",
+           (unsigned)0x1ffffa, (unsigned)0x7000);
+    return 0;
+}
+
+/* The privileged-word predicate against the independent table over every word. */
+static int predicate_agreement(void)
+{
+    uint32_t w, from_predicate = 0, from_table = 0;
+    for (w = 0; w < 65536u; ++w) {
+        const int p = jw_word_privileged((uint16_t)w) != 0;
+        const int t = jw_classify_opcode((uint16_t)w) == JW_CLASS_PRIVILEGED;
+        from_predicate += (uint32_t)p; from_table += (uint32_t)t;
+        if (p != t) {
+            fprintf(stderr, "privilege_mismatch word=%04x predicate=%d table=%d\n", (unsigned)w, p, t);
+            return 1;
+        }
+    }
+    CHECK(from_predicate == 75 && from_table == 75);
+    printf("privileged words: %u by the predicate, %u by the table, agreement on all 65536 words\n",
+           (unsigned)from_predicate, (unsigned)from_table);
+    return 0;
+}
+
+/* Every privileged word of the table, in user mode, raises vector 8 with the
+ * address of the instruction stacked and changes nothing else (the operand
+ * words are zero, so an instruction that wrongly ran would show). */
+static int privilege_matrix(jw_machine *m, jw_machine *other)
+{
+    uint32_t w, count = 0;
+    for (w = 0; w < 65536u; ++w) {
+        xrow row = {0};
+        if (jw_classify_opcode((uint16_t)w) != JW_CLASS_PRIVILEGED) continue;
+        row.name = "privileged word in user mode";
+        row.words[0] = (uint16_t)w; row.sr = 0x0004; row.a7 = 0x7000; row.slot = 0x20; row.handler = 0x2000;
+        row.frame = 0x8ffa;
+        row.bytes[1] = 0x04; row.bytes[4] = 0x10;
+        row.sr_after = 0x2004; row.pc_after = 0x2000; row.a7_after = 0x8ffa;
+        row.inactive = 0x9000; row.inactive_after = 0x7000;
+        if (run_xrow(m, other, &row, 4)) { fprintf(stderr, "word %04x\n", (unsigned)w); return 1; }
+        ++count;
+    }
+    CHECK(count == 75);
+    printf("%u privileged words raise vector 8 in user mode\n", (unsigned)count);
+    return 0;
+}
+
+/* MOVE from SR is not privileged: every one of its words, in user mode, retires
+ * without an exception, leaves the status register and both stacks alone (A7
+ * only moves for the (A7)+ and -(A7) forms) and stores the status word. */
+static int move_from_sr_matrix(jw_machine *m)
+{
+    uint32_t w, count = 0;
+    for (w = 0; w < 65536u; ++w) {
+        const uint16_t words[1] = {(uint16_t)w};
+        const uint32_t mode = (w >> 3) & 7u, reg = w & 7u;
+        const uint32_t extension = mode == 5 || mode == 6 ? 1u : mode == 7 ? 1u + reg : 0u;
+        jw_advance_result result;
+        if (strcmp(jw_classify_mnemonic((uint16_t)w), "MOVE from SR")) continue;
+        set_up(m, 4, words, 1, 0x0004);
+        m->state.sp = 0x7000; m->state.inactive_sp = 0x9000;
+        store(m, 0x20, 4, 0x2000);
+        CHECK(jw_machine_advance(m, 1, &pressed, &result) == JW_OK && result.retired_instructions == 1);
+        CHECK(m->state.fault == JW_FAULT_NONE && m->state.pc == 0x1002 + 2 * extension);
+        CHECK(m->state.sr == 0x0004 && m->state.inactive_sp == 0x9000 && !m->state.stopped);
+        CHECK(m->state.sp == (mode == 3 && reg == 7 ? 0x7002u : mode == 4 && reg == 7 ? 0x6ffeu : 0x7000u));
+        if (mode == 0) CHECK((m->state.d[reg] & 0xffff) == 4);
+        ++count;
+    }
+    CHECK(count == 50);
+    printf("%u MOVE from SR words execute in user mode\n", (unsigned)count);
+    return 0;
+}
+
+/* Interrupts. A timer interrupt is vector 64 (slot $100): on this profile it
+ * enters supervisor mode through the same entry as an exception, so one taken in
+ * user mode pushes its frame on the supervisor stack, and a failed entry is the
+ * delivery fault with nothing else changed. The mask is then raised to 2. Each
+ * value is written out from the manual's rules (frame: status register word at
+ * the lower address, then the program counter; the interrupted PC is $1000). */
+typedef struct {
+    const char *name;
+    uint32_t sr, a7, inactive, handler;
+    int stopped;
+    uint32_t frame;
+    uint8_t bytes[6];
+    uint32_t sr_after, a7_after, inactive_after;
+} irow;
+typedef struct {
+    const char *name;
+    uint32_t sr, a7, inactive, handler;
+    jw_fault fault;
+    uint32_t address;
+} ifail;
+
+static const irow irows[] = {
+    /* User mode (SR $0000, user pointer $7000, supervisor pointer $9000): the frame
+     * goes below $9000 at $8FFA holding SR $0000 and PC $1000; S is set and the
+     * mask raised to 2, so SR is $2200; the pointers trade places. */
+    {"interrupt in user mode", 0x0000, 0x7000, 0x9000, 0x3000, 0,
+     0x8ffa, {0x00, 0x00, 0x00, 0x00, 0x10, 0x00}, 0x2200, 0x8ffa, 0x7000},
+    /* Supervisor mode (SR $2000, pointer $8000): the frame is at $7FFA with SR
+     * $2000; the user pointer $7000 is left alone. */
+    {"interrupt in supervisor mode", 0x2000, 0x8000, 0x7000, 0x3000, 0,
+     0x7ffa, {0x20, 0x00, 0x00, 0x00, 0x10, 0x00}, 0x2200, 0x7ffa, 0x7000},
+    /* A stopped user-mode machine wakes with the same result. */
+    {"interrupt wakes a stopped user mode", 0x0000, 0x7000, 0x9000, 0x3000, 1,
+     0x8ffa, {0x00, 0x00, 0x00, 0x00, 0x10, 0x00}, 0x2200, 0x8ffa, 0x7000},
+    /* Condition codes ride along: SR $2015 stacks as 20 15 and stays $2215. */
+    {"interrupt keeps the condition codes", 0x2015, 0x8000, 0x7000, 0x3000, 0,
+     0x7ffa, {0x20, 0x15, 0x00, 0x00, 0x10, 0x00}, 0x2215, 0x7ffa, 0x7000},
+    /* Mask 1 still admits the interrupt; the stacked SR keeps it and the new mask
+     * is 2: $0100 in user mode becomes $2200. */
+    {"interrupt at mask 1 in user mode", 0x0100, 0x7000, 0x9000, 0x3000, 0,
+     0x8ffa, {0x01, 0x00, 0x00, 0x00, 0x10, 0x00}, 0x2200, 0x8ffa, 0x7000},
+};
+static const ifail ifails[] = {
+    {"user mode, odd supervisor pointer", 0x0000, 0x7000, 0x9001, 0x3000, JW_FAULT_EXCEPTION_DELIVERY, 0x9001},
+    {"user mode, odd handler", 0x0000, 0x7000, 0x9000, 0x3001, JW_FAULT_EXCEPTION_DELIVERY, 0x3001},
+    {"supervisor mode, pointer below 6", 0x2000, 4, 0x7000, 0x3000, JW_FAULT_EXCEPTION_DELIVERY, 4},
+    {"supervisor mode, odd pointer", 0x2000, 0x8001, 0x7000, 0x3000, JW_FAULT_EXCEPTION_DELIVERY, 0x8001},
+};
+
+static void interrupt_setup(jw_machine *m, uint32_t profile, uint32_t sr, uint32_t a7, uint32_t inactive,
+                            uint32_t handler, int stopped)
+{
+    static const uint16_t nop[1] = {0x4e71};
+    set_up(m, profile, nop, 1, sr);
+    m->state.sp = a7; m->state.inactive_sp = inactive;
+    store(m, 0x100, 4, handler);
+    m->state.tom.enabled = m->state.tom.pending = 1;
+    m->state.tom.priority_restored = 1;
+    m->state.stopped = (uint32_t)stopped;
+}
+
+static int run_irow(jw_machine *m, jw_machine *expected, const irow *r, uint32_t profile)
+{
+    jw_advance_result result;
+    interrupt_setup(m, profile, r->sr, r->a7, r->inactive, r->handler, r->stopped);
+    memcpy(expected, m, sizeof(*expected));
+    memcpy(expected->ram + r->frame, r->bytes, 6);
+    expected->state.sr = r->sr_after; expected->state.pc = r->handler;
+    expected->state.sp = r->a7_after; expected->state.inactive_sp = r->inactive_after;
+    expected->state.stopped = 0; expected->state.tom.priority_restored = 0;
+    memcpy(expected->state.pads, pressed.pads, sizeof(expected->state.pads));
+    ++expected->state.interrupt_entries; ++expected->state.total_steps; ++expected->state.virtual_ticks;
+    CHECK(jw_machine_advance(m, 1, &pressed, &result) == JW_OK);
+    CHECK(result.interrupt_entries == 1 && result.retired_instructions == 0);
+    CHECK(same_machine(m, expected));
+    return 0;
+}
+
+static int interrupt_rows(jw_machine *m, jw_machine *other)
+{
+    size_t i;
+    uint32_t profile;
+    for (i = 0; i < sizeof(irows)/sizeof(irows[0]); ++i)
+        if (run_irow(m, other, &irows[i], 4)) { fprintf(stderr, "interrupt row \"%s\"\n", irows[i].name); return 1; }
+    for (i = 0; i < sizeof(ifails)/sizeof(ifails[0]); ++i) {
+        const ifail *f = &ifails[i];
+        interrupt_setup(m, 4, f->sr, f->a7, f->inactive, f->handler, 0);
+        if (failed_atomic(m, other, f->fault) || m->state.fault_address != f->address ||
+            m->state.fault_opcode_valid != 0 || m->state.interrupt_entries != 0) {
+            fprintf(stderr, "interrupt failure \"%s\"\n", f->name);
+            return 1;
+        }
+    }
+    /* Profiles 1 to 3 keep the existing entry: a supervisor interrupt is the same
+     * frame, and a stack pointer below 6 is the address fault. */
+    for (profile = 1; profile <= 3; ++profile) {
+        if (run_irow(m, other, &irows[1], profile)) { fprintf(stderr, "interrupt profile %lu\n", (unsigned long)profile); return 1; }
+        interrupt_setup(m, profile, 0x2000, 4, 0x7000, 0x3000, 0);
+        if (failed_atomic(m, other, JW_FAULT_ADDRESS) || m->state.fault_address != 4) {
+            fprintf(stderr, "interrupt failure profile %lu\n", (unsigned long)profile);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* A row of the profile 4 form tables carries FORM_VECTOR exactly when the first
+ * word of some hand row of this file matches it. */
+static int vector_flags(void)
+{
+    unsigned i, r, rows = 0;
+    for (r = 0; r < 2; ++r) {
+        const breadth_form *table = r ? p4_class_rows : p4_added_rows;
+        const unsigned count = r ? P4_CLASS_ROWS : P4_ADDED_ROWS;
+        for (i = 0; i < count; ++i) {
+            size_t k;
+            int executed = 0;
+            for (k = 0; k < sizeof(xrows)/sizeof(xrows[0]); ++k)
+                if ((xrows[k].words[0] & table[i].mask) == table[i].value) executed = 1;
+            if (executed != ((table[i].flags & FORM_VECTOR) != 0)) {
+                fprintf(stderr, "vector_flag: row \"%s\" is %s by a hand row\n", table[i].name,
+                        executed ? "executed" : "not executed");
+                return 1;
+            }
+            ++rows;
+        }
+    }
+    printf("%u profile 4 form rows: vector flags agree with the hand rows\n", rows);
+    return 0;
+}
+
+/* Negative controls. Each runs a deliberately wrong expectation through the same
+ * runner and must see it rejected; the process then exits 1 with the marker. */
+static int control(const char *mode, jw_machine *m, jw_machine *other)
+{
+    xrow wrong = xrows[0];
+    if (!strcmp(mode, "--expect-wrong")) {
+        wrong.bytes[5] ^= 1u;                 /* the stacked PC low byte */
+    } else if (!strcmp(mode, "--wrong-vector")) {
+        wrong = xrows[0];
+        wrong.words[0] = 0x4e44;              /* TRAP #4 ... */
+        wrong.slot = 0x94;                    /* ... claimed to use the slot of TRAP #5 */
+    } else if (!strcmp(mode, "--wrong-chk-flags")) {
+        size_t i;
+        for (i = 0; strcmp(xrows[i].name, "chk below zero"); ++i) CHECK(i < sizeof(xrows)/sizeof(xrows[0]));
+        wrong = xrows[i];
+        wrong.bytes[1] |= 4u;                 /* a Z flag the instruction must not set */
+    } else if (!strcmp(mode, "--wrong-stack")) {
+        /* The frame of a trap from user mode is on the supervisor stack. */
+        const xrow *user = find_xrow("trap #1 from user mode");
+        CHECK(user);
+        wrong = *user;
+        wrong.frame = 0x6ffa; wrong.a7_after = 0x6ffa;
+    } else if (!strcmp(mode, "--wrong-privilege")) {
+        /* MOVE from SR is not privileged: claiming a violation must fail. */
+        wrong = *find_xrow("move d0 to sr in user mode");
+        wrong.name = "move from sr in user mode"; wrong.words[0] = 0x40c0;
+    } else if (!strcmp(mode, "--wrong-interrupt-stack")) {
+        /* An interrupt taken in user mode pushes on the supervisor stack. */
+        irow bad = irows[0];
+        bad.frame = 0x6ffa; bad.a7_after = 0x6ffa;
+        if (run_irow(m, other, &bad, 4)) {
+            fprintf(stderr, "wrong_expectation\n");
+            return 1;
+        }
+        return 0;
+    } else if (!strcmp(mode, "--wrong-pc")) {
+        /* A line-A exception stacks the address of the word, not the next one. */
+        wrong = *find_xrow("line-a");
+        wrong.bytes[5] = 0x02;
+    } else if (!strcmp(mode, "--misclassify-privileged")) {
+        jw_classify_flip(0x4e73);
+        return predicate_agreement();
+    } else if (!strcmp(mode, "--wrong-refusal")) {
+        wrong.name = "trap #3 delivered on profile 2";
+        if (run_xrow(m, other, &wrong, 2)) {     /* profile 2 has no exceptions */
+            fprintf(stderr, "wrong_expectation\n");
+            return 1;
+        }
+        return 0;
+    } else if (!strcmp(mode, "--partial-commit")) {
+        /* A delivery that wrote its frame but left A7 unmoved must not compare
+         * equal to the complete result, and a failed delivery that wrote its
+         * frame must not compare equal to the untouched machine. */
+        const xfail *f = &xfails[4];
+        CHECK(!run_xrow(m, other, &xrows[0], 4));
+        m->state.sp = xrows[0].a7;
+        if (same_machine(m, other)) return 0;
+        xrow_setup(m, 4, f->words, f->sr, f->a7, f->slot, f->handler, f->regs, f->ram);
+        CHECK(!failed_atomic(m, other, f->fault));
+        m->ram[0x7ffa] = 0x27;
+        if (same_machine(m, other)) return 0;
+        fprintf(stderr, "not_atomic\n");
+        return 1;
+    } else return 2;
+    if (run_xrow(m, other, &wrong, 4)) {
+        fprintf(stderr, "wrong_expectation\n");
+        return 1;
+    }
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    jw_machine *m = NULL, *other = malloc(sizeof(*other));
+    jw_config config = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_EXCEPTIONS};
+    int status;
+    CHECK(other && jw_machine_create(&config, &m) == JW_OK);
+    if (argc == 1) status = surface() || lifecycle() || exception_rows(m, other) || tracer() || predicate_agreement() ||
+                 privilege_matrix(m, other) || move_from_sr_matrix(m) || interrupt_rows(m, other) || vector_flags();
+    else if (argc == 4 && !strcmp(argv[1], "--identity"))
+        status = run_identity(argv[2], 0) || run_identity(argv[3], 0);
+    else if (argc == 4 && !strcmp(argv[1], "--expect-wrong-identity"))
+        status = run_identity(argv[2], 1);
+    else if (argc == 2 && (status = control(argv[1], m, other)) != 2) {
+        /* a control: 1 when the wrong expectation was rejected */
+    } else {
+        fprintf(stderr, "usage: jw-test-exceptions [--expect-wrong | --wrong-vector | --partial-commit | --wrong-chk-flags | --wrong-refusal | --wrong-stack | --wrong-privilege | --wrong-pc | --wrong-interrupt-stack | --misclassify-privileged | --identity CATCH COLORCARD | --expect-wrong-identity CATCH COLORCARD]\n");
+        status = 2;
+    }
+    jw_machine_destroy(m);
+    free(other);
+    return status;
+}

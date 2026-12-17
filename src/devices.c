@@ -1,4 +1,5 @@
 #include "machine_internal.h"
+#include "tom_cry.h"
 #include <string.h>
 
 /* Logical standard-pad map. Data is active low. No physical debounce, host
@@ -20,6 +21,34 @@ static uint32_t selected_keys(uint32_t pads,uint32_t row,int buttons)
 }
 void jw_devices_reset(jw_machine *machine)
 { memset(&machine->devices,0,sizeof(machine->devices)); }
+
+/* The opt-in handoff stores the TOM startup timing words. A longword on the
+ * 68000 bus is two big-endian word writes. Check both before committing either. */
+#define JW_TOM_TIMING_BASE UINT32_C(0xf0002e)
+#define JW_TOM_TIMING_LAST (JW_TOM_TIMING_BASE + 2u * (JW_TOM_TIMING_REGISTERS - 1u))
+#define JW_TOM_VI_ADDR UINT32_C(0xf0004e)
+
+static int vi_value_valid(const jw_devices *devices,uint32_t value)
+{
+    const uint16_t period=devices->tom_timing[JW_TOM_VP];
+    return value<=(period ? period : 0x7ffu) && (value&1u);
+}
+
+static int timing_word_valid(const jw_devices *devices,uint32_t address,uint32_t value)
+{
+    return address!=JW_TOM_VI_ADDR || vi_value_valid(devices,value&0x7ffu);
+}
+
+static void timing_word_write(jw_devices *devices,uint32_t address,uint32_t value)
+{
+    if(address==JW_TOM_VI_ADDR) devices->vi_compare=(uint16_t)(value&0x7ffu);
+    else {
+        const uint32_t index=(address-JW_TOM_TIMING_BASE)/2;
+        devices->tom_timing[index]=(uint16_t)(value&(index==JW_TOM_HP || index==JW_TOM_HVS ? 0x3ffu : 0x7ffu));
+        if(index==JW_TOM_HP) devices->tom_h=(uint16_t)(devices->tom_h%(devices->tom_timing[index]+1u));
+    }
+}
+
 int jw_devices_read(const jw_machine *machine,const jw_state *candidate,uint32_t address,uint32_t width,uint32_t *value)
 {
     uint32_t control=machine->devices.joystick,port,row,result=0xffff;
@@ -42,6 +71,34 @@ int jw_devices_read(const jw_machine *machine,const jw_state *candidate,uint32_t
 }
 int jw_devices_writable(const jw_machine *machine,uint32_t address,uint32_t width,uint32_t value)
 {
+    const int tom_profile=machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM;
+    if(tom_profile) {
+        if(width==2 && address==0xf00028)
+            return (value==0 || value==7 || value==0x87 || (machine->handoff && value==JW_TOM_CRY_MODE)) &&
+                (!machine->state.video_mode || value==0 || value==machine->state.video_mode);
+        if(width==2 && address==0xf0004e)
+            return machine->handoff ? vi_value_valid(&machine->devices,value) :
+                !machine->state.video_mode && value>=1 && value<=239 && (value&1);
+        /* Border colour: TRM rev. 8 sets no video-disabled condition. Only
+         * the handoff CRY beam has been given the enabled write. */
+        const int border_open=!machine->state.video_mode ||
+            (machine->handoff && machine->state.video_mode==JW_TOM_CRY_MODE);
+        if(width==2 && address==0xf0002a) return border_open;
+        if(width==2 && address==0xf0002c) return border_open && !(value&0xff00);
+        if(width==2 && address==0xf00058) return 1;
+        if(machine->handoff) {
+            if(address>=JW_TOM_TIMING_BASE && address<=JW_TOM_TIMING_LAST && !(address&1)) {
+                if(width==2) return timing_word_valid(&machine->devices,address,value);
+                if(width==4)
+                    return timing_word_valid(&machine->devices,address,value>>16) &&
+                        timing_word_valid(&machine->devices,address+2,value&0xffffu);
+            }
+            if(width==2 && address==0xf00054) return value<=0x3ffu;
+            if(width==4 && address==0xf0002a) return border_open && !(value&0xff00);
+            if(width==4 && address==0xf00058) return !(value&0xffffu);
+            if(width==4 && (address==0xf0210c || address==0xf1a10c)) return 1;
+        }
+    }
     if(width==4 && (address==0xf1a148 || address==0xf1a14c)) {
         uint32_t channel=address==0xf1a148 ? 0u : 1u;
         return value<=65535 && (!machine->state.audio_mode || !machine->devices.unconsumed[channel]);
@@ -50,6 +107,8 @@ int jw_devices_writable(const jw_machine *machine,uint32_t address,uint32_t widt
     if(width==4 && address==0xf1a154)return value==0 || value==5;
     if(width==4 && address==0xf00020) {
         uint32_t pointer=(value<<16)|(value>>16);
+        if(machine->handoff && machine->state.video_mode==JW_TOM_CRY_MODE)
+            return !(pointer&7) && pointer<=JW_ARENA_BYTES-8;
         return !machine->state.video_mode && !(pointer&15) && pointer<=JW_ARENA_BYTES-24;
     }
     /* Accepted and discarded by the development profiles: the compiled
@@ -65,10 +124,34 @@ int jw_devices_writable(const jw_machine *machine,uint32_t address,uint32_t widt
 }
 void jw_devices_write(jw_machine *machine,jw_state *candidate,uint32_t address,uint32_t width,uint32_t value)
 {
-    (void)width;
     if(address==0xf14000) machine->devices.joystick=value;
     else if(address==0xf00020) candidate->video_olp=(value<<16)|(value>>16);
-    else if(address==0xf00028) {candidate->video_mode=value;candidate->video_phase=0;}
+    else if(address==0xf00028) {
+        if(machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM) {
+            if(!machine->state.video_mode && value) {
+                machine->devices.tom_h=machine->devices.tom_v=0;
+                machine->devices.vi_pending=0;
+            } else if(machine->state.video_mode && value==0) machine->devices.vi_pending=0;
+        }
+        candidate->video_mode=value;candidate->video_phase=0;
+    }
+    else if(address==0xf0002a && machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM) {
+        machine->devices.tom_bord1=(uint16_t)(width==4 ? value>>16 : value);
+        if(width==4) machine->devices.tom_bord2=(uint16_t)value;
+    }
+    else if(address==0xf0002c && machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM)
+        machine->devices.tom_bord2=(uint16_t)value;
+    else if(address==0xf00058 && machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM)
+        machine->devices.tom_bg=(uint16_t)(width==4 ? value>>16 : value);
+    else if(address==0xf0004e && machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM)
+        machine->devices.vi_compare=(uint16_t)value;
+    else if(address>=JW_TOM_TIMING_BASE && address<=JW_TOM_TIMING_LAST) {
+        timing_word_write(&machine->devices,address,width==4 ? value>>16 : value);
+        if(width==4) timing_word_write(&machine->devices,address+2,value&0xffffu);
+    }
+    else if(address==0xf00054) machine->devices.tom_heq=(uint16_t)value;
+    else if(address==0xf0210c) machine->devices.gpu_data_org=value;
+    else if(address==0xf1a10c) machine->devices.dsp_data_org=value;
     else if(address>=0xf00400 && address<=0xf007fe)
         machine->devices.palette[((address-0xf00400)&0x1ff)/2]=(uint16_t)value;
     else if(address==0xf1a148 || address==0xf1a14c) {
@@ -99,14 +182,41 @@ static uint32_t rgb(uint16_t color)
     uint32_t r=(color>>11)&31,b=(color>>6)&31,g=color&63;
     return (((r<<3)|(r>>2))<<16)|(((g<<2)|(g>>4))<<8)|((b<<3)|(b>>2));
 }
+static uint32_t rgb16_zero_fill(uint16_t color)
+{
+    return ((uint32_t)(color&0xf800)<<8)|((uint32_t)(color&0x003f)<<10)|((uint32_t)(color&0x07c0)>>3);
+}
 static int render_field(jw_machine *machine,jw_advance_result *out)
 {
     jw_state *s=&machine->state;
     const jw_profile_desc *profile=jw_profile_lookup(machine->profile_id);
     uint32_t address=s->video_olp,data,height,x,y,i,staged[32]={0};
     uint64_t header,attrs,stop,new_header;
+    int header_read=0;
+    if(machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM) {
+        uint32_t border=((uint32_t)(machine->devices.tom_bord1&0xff)<<16)|
+            ((uint32_t)(machine->devices.tom_bord1>>8)<<8)|(machine->devices.tom_bord2&0xff);
+        if((address&15) || !extent(address,24))goto fail;
+        header=phrase(machine->ram+address);header_read=1;
+        if(header==4) {
+            for(y=0;y<profile->height;++y)for(x=0;x<profile->width;++x) {
+                uint32_t color;
+                if(x<16 || x>=144 || y<5 || y>=115) color=0;
+                else if(x>=32 && x<128 && y>=8 && y<112) color=rgb16_zero_fill(machine->devices.tom_fill);
+                else color=border;
+                machine->devices.pixels[y*profile->width+x]=color;
+            }
+            ++s->video_fields;s->video_phase=0;
+            out->video.pixels=machine->devices.pixels;out->video.width=profile->width;out->video.height=profile->height;
+            out->video.stride_pixels=profile->width;out->video.valid=1;out->video.format=JW_PIXELS_XRGB8888;
+            out->video.field_index=s->video_fields-1;
+            if(s->video_mode&0x80) machine->devices.tom_fill=machine->devices.tom_bg;
+            return 1;
+        }
+    }
     if((address&15) || !extent(address,24))goto fail;
-    header=phrase(machine->ram+address);attrs=phrase(machine->ram+address+8);stop=phrase(machine->ram+address+16);
+    if(!header_read)header=phrase(machine->ram+address);
+    attrs=phrase(machine->ram+address+8);stop=phrase(machine->ram+address+16);
     height=(uint32_t)((header>>14)&1023);data=(uint32_t)(header>>43)<<3;x=(uint32_t)(attrs&4095);
     if(profile->development) {
         const uint32_t field_pixels=profile->width*profile->height;
@@ -137,7 +247,7 @@ static int render_field(jw_machine *machine,jw_advance_result *out)
                 uint32_t color=((uint32_t)p[0]<<8)|p[1];
                 /* RGB16 uses R5/B5/G6 from MSB to LSB and zero-fills
                  * the lower bits of each output component. */
-                machine->devices.pixels[i]=((color&0xf800)<<8)|((color&0x003f)<<10)|((color&0x07c0)>>3);
+                machine->devices.pixels[i]=rgb16_zero_fill((uint16_t)color);
             }
         }
         new_header=(header&~((UINT64_C(0x1fffff)<<43)|(UINT64_C(0x3ff)<<14)))|((uint64_t)((data+source_bytes)>>3)<<43);
@@ -211,9 +321,63 @@ static int audio_tick(jw_machine *machine,jw_advance_result *out)
     } else s->audio_phase=phase;
     return 1;
 }
+static int cry_beam_tick(jw_machine *machine,jw_advance_result *out)
+{
+    jw_devices *d=&machine->devices;
+    jw_state *s=&machine->state;
+    const unsigned period=(d->tom_timing[JW_TOM_HP]&0x03ffu)+1u;
+    const unsigned limit=d->tom_timing[JW_TOM_VP];
+    /* Diagnostic clock ratio. Preserve programmed edge order with nine
+     * video counter steps per guest tick. CPU execution is still synthetic. */
+    const unsigned clocks=period>=9u ? 9u : 1u;
+    d->tom_h=(uint16_t)(d->tom_h+clocks);
+    if(d->tom_h<period) return 1;
+    d->tom_h=(uint16_t)(d->tom_h-period);
+    const unsigned vc=d->tom_v;
+    const unsigned top=d->tom_timing[JW_TOM_VDB];
+    const unsigned blank=d->tom_timing[JW_TOM_VBB];
+    const unsigned display_end=d->tom_timing[JW_TOM_VDE];
+    const unsigned bottom=blank>top && blank<display_end ? blank : display_end;
+    if(vc>=top && vc<bottom && ((vc-top)&1u)==0) {
+        const unsigned row=(vc-top)/2u;
+        const int left=125;
+        const int origin=((int)(d->tom_timing[JW_TOM_HDB1]&1023u)-left)/4;
+        if(row<JW_CRY_HEIGHT && !jw_cry_scanline(machine,vc,row,origin))
+            return 0;
+    }
+    if(vc<limit) d->tom_v++;
+    else {
+        const unsigned end=bottom<=limit ? bottom : limit+1u;
+        const unsigned lines=end>top ? (end-top+1u)/2u : 0;
+        if(lines<JW_CRY_HEIGHT)
+            memset(d->pixels+lines*JW_CRY_WIDTH,0,
+                   (JW_CRY_HEIGHT-lines)*JW_CRY_WIDTH*sizeof(d->pixels[0]));
+        d->tom_v=0; ++d->tom_fields;
+        out->video.pixels=d->pixels;
+        out->video.width=JW_CRY_WIDTH;out->video.height=JW_CRY_HEIGHT;
+        out->video.stride_pixels=JW_CRY_WIDTH;out->video.valid=1;
+        out->video.format=JW_PIXELS_XRGB8888;
+        out->video.field_index=s->video_fields++;
+    }
+    if(d->vi_compare && d->tom_v==d->vi_compare) d->vi_pending=1;
+    return 1;
+}
+
 int jw_devices_tick(jw_machine *machine,jw_advance_result *out)
 {
-    if(machine->state.video_mode) {
+    if(machine->handoff && machine->state.video_mode==JW_TOM_CRY_MODE) {
+        if(!cry_beam_tick(machine,out))return 0;
+    } else if(machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM && machine->state.video_mode) {
+        jw_devices *d=&machine->devices;
+        uint64_t previous_fields=d->tom_fields;
+        if(++d->tom_h==80) {
+            d->tom_h=0;
+            if(++d->tom_v==240) { d->tom_v=0; ++d->tom_fields; }
+            if(d->vi_compare && d->tom_v==d->vi_compare) d->vi_pending=1;
+        }
+        if(d->tom_fields!=previous_fields && !render_field(machine,out))return 0;
+    }
+    if(machine->profile_id!=JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM && machine->state.video_mode) {
         if(machine->state.video_phase==63) {
             if(!render_field(machine,out))return 0;
         } else ++machine->state.video_phase;

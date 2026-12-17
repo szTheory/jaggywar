@@ -1,14 +1,17 @@
 # Experimental native contract
 
-Jaggywar provides three experimental software profiles through API version 2: a
-diagnostic fixture and two authored direct-load guest profiles, at 160×120 and
-320×240. All execute only the declared narrow 68000 subset. None boots firmware. Selected OP video and
-JERRY serial raw audio are available. The diagnostic profile's NTSC-oriented
+Jaggywar provides five experimental software profiles through API version 2: a
+diagnostic fixture, two authored direct-load guest profiles at 160×120 and
+320×240, a development profile at 160×120 that adds guest-visible exceptions,
+and a time-base profile that adds exceptions and fixed synthetic raw video. All execute
+only the declared partial 68000. None boots firmware. Selected OP video and
+JERRY serial raw audio are available where queried. The diagnostic profile's NTSC-oriented
 name is a development target, not board, clock, raster or retail compatibility
-evidence. No stable ABI is selected. The project is licensed under Apache-2.0.
+evidence. No stable ABI is selected. The project is licensed under Apache-2.0. The [support page](supported.md)
+states what is and is not supported.
 
 Use the installed `jaggywar/jaggywar.h` with the static `jaggywar` library.
-`jw_config` must specify `JW_API_VERSION` (2) and profile 1, 2 or 3.
+`jw_config` must specify `JW_API_VERSION` (2) and profile 1, 2, 3, 4 or 5.
 API version 1 and unknown versions return `JW_UNSUPPORTED` and clear the machine
 output to NULL. Config is borrowed for creation and never retained. All objects and byte spans must be live, sized
 and readable/writable as appropriate; output storage must not alias input spans,
@@ -39,7 +42,7 @@ Profile 2 is `jaggywar-development-direct-load`. It uses the same currently
 implemented arena, payload, envelope and work bounds, logical input, selected
 video/audio capability and unavailable media/snapshot policy. Profile 2 returns
 `JW_STOP_OUTPUT` after the first complete field or stereo pair, after the entire
-committed PIT → video → serial tick. Profile 3 follows the same rule. Each result contains at most one field and
+committed PIT → video → serial tick. Profiles 3 and 4 follow the same rule. Each result contains at most one field and
 one pair; simultaneous events order video before audio. A same-tick fault takes
 precedence over output: a video fault prevents serial work that tick, while a
 serial fault retains any completed field. Even at the exact budget boundary,
@@ -54,13 +57,13 @@ RGB16 bitmap followed by a silent STOP4. Profile 3 reports 320×240. Every
 instance of every profile holds the same 76800-pixel backing storage; read
 `allocation_bytes` from the query and assume no particular number. These are maximum
 currently implemented output, not a retail raster or a promise that every guest
-produces a field. Profiles 2 and 3 admit only a matching JGD1 envelope; neither
-identifies nor special-cases a particular guest. Its original assembly, actual
+produces a field. Profiles 2, 3 and 4 admit only a matching JGD1 envelope; none
+identifies or special-cases a particular guest. Its original assembly, actual
 toolchain rebuild, semantic checkpoint and separate provenance are documented
 in the [development guest guide](development-guest.md).
 
 The public state exposes `a[0..6]` for A0–A6, initialized and reset to zero.
-Supported profile-2 and profile-3 address-register instructions update these slots. The
+Supported profile-2, profile-3 and profile-4 address-register instructions update these slots. The
 existing `sp` field is the sole representation of A7, with no duplicate slot.
 
 ## 320×240 profile
@@ -96,6 +99,292 @@ The capture stops at the first field, 230953 steps into the
 [authored guest](development-guest.md#320240-rgb16-guest). Its `pixels` array
 holds 76800 decimal values in row order, with `video_width` 320, `video_height`
 240 and `video_stride` 320.
+
+## Profile 4: guest-visible exceptions
+
+Select it by setting `jw_config.profile_id` to
+`JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_EXCEPTIONS` (4) before `jw_machine_create`.
+`jw_profile_query` returns the name `jaggywar-development-direct-load-exceptions`.
+Its arena, payload and work bounds, logical input, 160×120 video and audio are
+those of profile 2, and `JW_API_VERSION` stays 2. The profile is fixed for the
+life of an instance. The native API, `jaggywar-headless`, the guest wrapper and
+the compiled-guest recipe offer it; the SDL host, the libretro core, the
+gameplay example and the installed consumer keep creating profile 1 or 2. The
+[envelope](direct-load.md) must name profile 4: an instance of any other
+profile refuses it with `unsupported_profile`, and a profile 4 instance refuses
+envelopes for the other profiles the same way.
+
+A guest that executes none of the forms below behaves on profile 4 exactly as it
+does on profile 2. The test suite checks this by running two guests on both
+profiles and comparing the public state at each chunk boundary. Profiles 1 to 3
+are unchanged: every condition in this section stays the unchanged fault there,
+with the same fault kind, fault record and unchanged state as before.
+
+### What it adds
+
+Profile 4 accepts 24,716 of the 65,536 opcode words, 561 more than profiles 2 and
+3: TRAP #0 to #15 (16 words), CHK.W over the 11 data addressing modes (424),
+MOVE from SR over the 8 data-alterable modes (50), MOVE to SR over the 11 data
+modes besides the immediate form profile 2 already runs (52), MOVE USP in both
+directions (16) and ANDI, ORI and EORI to SR (3). It also gives meaning to words
+that profiles 1 to 3 refuse as unsupported. The [support page](supported.md#the-68000-cpu)
+lists the figures and the instructions that remain unimplemented.
+
+Each source below is delivered through the vector table. An instruction that
+raises an exception counts as one retired instruction. TOM interrupt delivery
+counts as an interrupt entry. A delivery is complete when the machine has pushed the frame and
+loaded the handler address into the program counter; the handler's first
+instruction runs on the next step.
+
+| Source | Vector | Stacked program counter |
+|---|---|---|
+| Illegal instruction word (11,529 words, plain ILLEGAL `0x4afc` among them) | 4 | address of the word |
+| Divide by zero (DIVU.W Dn,Dn or a supported DIVS.W form) | 5 | address after the instruction and its extension words |
+| CHK.W, taken when the data register word is below zero or above the bound | 6 | address after the instruction and its extension words |
+| TRAPV with V set | 7 | address after the instruction |
+| Privilege violation (a privileged word in user mode) | 8 | address of the word |
+| Line-A word (`0xA000` to `0xAFFF`) | 10 | address of the word |
+| Line-F word (`0xF000` to `0xFFFF`) | 11 | address of the word |
+| TRAP #0 to #15 | 32 to 47 | address after the instruction |
+| TOM level-2 source (PIT/object; profile-5 VI) | 64 | address of the next instruction |
+
+The vector numbers and the stacked-address rules follow the manual. TRAPV with V
+clear only advances the program counter.
+
+The frame is six bytes. The status register as it stood when the exception began
+(with the condition codes the instruction left) is at the lower address and the
+program counter is the long word at +2. Entry sets S, clears T, and decrements the
+supervisor stack pointer by six; the handler address is the long word at the vector
+number times four, fetched by the machine after the frame is pushed, so a frame
+that overlaps its own vector slot is read back as pushed. A vector slot that
+holds zero is not a failure: delivery goes to address 0.
+
+### Stack model and modes
+
+`jw_state.sp` is the active A7 and `jw_state.inactive_sp` is the other pointer: the
+user pointer while the S bit is set, the supervisor pointer while it is clear. The
+two swap whenever S changes, whether through an exception entry, RTE, MOVE to SR or
+ANDI, ORI or EORI to SR. On profiles 1 to 3 `sp` is always the supervisor pointer
+and `inactive_sp` is zero. Create, load and reset zero `inactive_sp`, so a guest
+sets the user pointer with MOVE USP before it enters user mode. MOVE USP, a supervisor
+instruction, reads and writes the user pointer, and an exception entry from user
+mode pushes its frame on the supervisor stack.
+
+A guest enters user mode when an instruction clears S and leaves it through an
+exception. SR writes mask out reserved bits and refuse a result with T set.
+RTE refuses a stacked status word with T or reserved bits set. Those refusals
+raise `JW_FAULT_STATUS`.
+
+### Privilege
+
+In user mode the 75 privileged words (ORI, ANDI and EORI to SR, MOVE to SR, MOVE
+USP, RESET, STOP and RTE) raise vector 8 before any operand is evaluated, with the
+program counter of the word stacked. MOVE from SR is not privileged on the MC68000
+and executes in either mode. The privileged set is written independently in
+`src/legality.c` and in the test classification table, and the two agree on all
+65,536 words.
+
+In supervisor mode ORI, ANDI and EORI to SR, MOVE to SR (data addressing modes),
+MOVE from SR (data-alterable addressing modes), MOVE USP, STOP and RTE execute.
+RTE pops the status word and
+then the program counter, restores the status word (swapping the stack pointers
+when S changes) and continues at the popped address; a popped status word with bits
+outside the implemented set faults with `JW_FAULT_STATUS`, and a frame outside RAM
+or a popped odd or out-of-RAM program counter faults with `JW_FAULT_ADDRESS`, in
+each case with no state change. RESET is not
+implemented: it faults as `JW_FAULT_UNSUPPORTED_OPCODE` in supervisor mode and is a
+privilege violation in user mode. STOP and the SR forms validate their successor
+fetch, as the other forms added since profile 2 do.
+
+### Failed delivery
+
+If the frame cannot be written (the stack pointer is odd, below 6 or the six bytes
+are not in RAM) or the handler cannot be fetched (an odd address or one outside
+RAM), the step fails with `JW_FAULT_EXCEPTION_DELIVERY` (value 6). Only the fault
+record changes: the fault program counter is the address of the instruction (for
+the timer interrupt, the program counter at the time), the fault address is the
+offending stack pointer or handler address, and registers, status, both stack
+pointers, RAM and counters are as they were before the step. This is the
+failed-operation rule of the other faults. A CHK operand that cannot be read keeps
+the unchanged address fault; the delivery fault covers only the frame and the
+handler.
+
+### Decided where the manual is silent
+
+The following are modelling choices, written down so they can be revisited; they are
+not manual evidence.
+
+- CHK.W sets N from the sign of the data register word, clears Z, V and C, and keeps
+  X, whether or not it traps. The manual defines N for the two trapping cases and
+  leaves the rest undefined; the clearing of Z, V and C follows the pinned corpus
+  (the 100 CHK.W cases of the exceptions slice agree on all four). The hand row whose data register
+  word is zero with a negative bound is a modelling choice: the corpus holds no case
+  with that word zero and the manual calls Z undefined there.
+- Divide by zero clears C and preserves X as specified by the manual. The profile
+  preserves the destination and the undefined N, Z and V flags. The pinned corpus
+  contains no divide-by-zero case.
+- A supervisor-mode STOP with S clear in its immediate operand enters stopped
+  user mode, as in the MAME-generated STOP corpus. This edge has no direct
+  hardware verification here.
+- An exception-taking step is one retired instruction.
+
+### Out of scope
+
+Address-error and bus-error frames, trace exceptions, interrupt priority changes,
+a privileged RESET, the MC68010 and later frame formats and forms, and cycle or bus
+timing are not implemented. An odd or out-of-RAM operand access keeps the unchanged
+address fault in profile 4 as in the others, and the trace bit is refused.
+
+### Evidence
+
+- Hand-derived rows from the manual for every added form, each vector and the
+  frame bytes, with deliberately wrong expectations that must fail.
+- A classification of all 65,536 words in both modes, checked against the independent
+  table: 11,529 illegal words raise vector 4, 4,096 line-A words vector 10 and 4,096
+  line-F words vector 11, and 75 privileged words raise vector 8 in user mode. The
+  sweep starts each word from one fixed state in which V is clear, so TRAPV with V
+  set is covered by the hand rows and the corpus slice instead.
+- The exceptions corpus slice described under [CPU evidence record](#cpu-evidence-record):
+  1,600 compared cases, replayed with both stack pointers and the frame bytes
+  compared; the six earlier slices replay a second time on profile 4 and give profile
+  2's results for all 20,458 cases. The corpus is one emulator's behavior and the slice
+  holds almost no executed RTE case, so the RTE evidence is mostly the privilege
+  violation.
+- The [exceptions guest](development-guest.md#exceptions-guest), an original assembly
+  program that takes twelve exceptions across nine vectors in both modes and whose
+  expected log, registers and final frame are literals worked from its assembler
+  listing.
+
+None of this is physical-CPU, bus-timing or Jaguar-board evidence.
+
+## Profile 5 TOM time base
+
+Select profile 5 with `JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM` or the headless
+`--profile 5` route. It is named
+`jaggywar-development-direct-load-tom`, keeps API version 2, and requires a
+matching profile-5 JGD1 envelope. It includes profile 4's partial 68000,
+exceptions and supervisor behavior. It reports `video_available=1` and
+publishes a borrowed 160×120 row-major XRGB8888 field at the existing timing
+rollover. Logical input and the existing JERRY serial audio path remain
+available. SDL and libretro continue to select profile 2.
+
+The synthetic clock uses the manual's counter units but has no hardware clock
+rate, physical raster or timing qualification. HP is fixed at 79, meaning 80
+output clocks per half-line; VP is fixed at 239, meaning 240 half-lines per
+field. One enabled logical step samples the current coordinate and then advances
+the beam. The 19,200th clock completes a timing field and returns the beam to
+(0,0); two full timing fields take 38,400 enabled steps. The count tracks only
+committed work and cannot exceed total committed steps.
+
+| Register | Guest access | Profile-5 contract |
+|---|---|---|
+| VMODE `0xF00028` | 16-bit write only | `0` disables; `7` enables the fixed RGB16 mode; `0x87` enables the same mode with BGEN. Repeating the current enabled value preserves the beam. Changing between `7` and `0x87` requires disabling first. Other values and widths fault before commit. |
+| HP `0xF0002E`, VP `0xF0003E` | No guest read or write | Fixed encodings 79 and 239. Attempts to access them fault. |
+| VI `0xF0004E` | 16-bit write only while disabled | Accept odd values 1 through 239. Zero, even, out-of-range, wrong-width and enabled-timebase writes fault before commit. Zero is the private unset sentinel. |
+| INT1 `0xF000E0` | 16-bit read/write | Profile 5 accepts mask `0x0D0D`. Reads report pending VI (bit 0), object (bit 2) and PIT (bit 3), independent of their enable bits. Writes replace VI/object/PIT enables in bits 0/2/3 and acknowledge only VI/object/PIT with bits 8/10/11. Other widths and reserved bits fault before commit. Profiles 1–4 retain mask `0x0C0C`. |
+| INT2 `0xF000E2` | 16-bit write only | A word write sets the existing `priority_restored` bookkeeping flag; vector-64 entry clears it. Reads and other widths fault. This does not model physical interrupt arbitration or resume stalls. |
+| Display-window registers | No guest read or write | Fixed profile parameters; writes fault. HBB/HBE=144/16, HDB1/HDB2/HDE=32/32/128 output clocks; VBB/VBE=230/10 and VDB/VDE=16/224 half-lines. |
+| BORD1 `0xF0002A` | 16-bit write while disabled; also while the diagnostic handoff CRY beam runs | Low byte is the border red byte; high byte is green. With a handoff installed, a 32-bit write at `0xF0002A` sets BORD1 and BORD2 together. A change while the beam runs takes effect from the next rendered line. |
+| BORD2 `0xF0002C` | Same enable rule as BORD1 | Low byte is blue; the high byte must be zero. |
+| BG `0xF00058` | 16-bit write only | Accepted while enabled or disabled. Reads remain unsupported. BGEN samples BG after a successful STOP field and uses it for the following field. |
+
+These video registers are write-only; attempts to read them fault. Invalid
+widths, reserved values and state-dependent writes fault before the instruction
+or its TOM clock commits. The border output is the 24-bit XRGB value made from
+the BORD1 red and green bytes and the BORD2 blue byte. RGB16 background values
+use the direct RGB16 zero-fill conversion, with unused low component bits zero.
+
+A rising VMODE enable starts from (h=0,v=0) and its own instruction consumes
+the first clock. Repeated enabled writes keep the current beam. Disable consumes
+no clock, freezes the beam, clears pending VI and retains the configured
+compare, VI delivery enable and completed timing-field count. Re-enable restarts
+the beam at the origin and retains the field count. Load and reset clear all
+timing, pending and VI delivery state and compare configuration. Configure VI
+only while disabled, then enable. Mid-field timing changes and visible effects
+within a field are deferred.
+
+The device order is PIT, profile-5 TOM clock and field processing, then serial
+audio, after the guest
+instruction, interrupt entry or progressing STOP idle step commits. VI pending
+is committed during the TOM clock stage, after PIT, and CPU eligibility is
+sampled at the beginning of the next logical step. An enabled pending source is
+delivered at level 2 when the current IPL is below 2; entry uses vector 64 and
+the existing six-byte frame and banked supervisor stack. INT1 bit 0 controls VI
+delivery, while a read of bit 0 reports pending regardless of delivery. A write
+of bit 8 acknowledges VI without clearing a pending PIT or object source. The
+profile-5 guest and boundary checks cover VI=17 at enabled clock 1360, VI=37 at
+clock 2960, entry on the following logical step, and field rollover at clock
+19200. These event indices use the fixed 80-clock half-line and 240-half-line
+field; they do not establish a physical interrupt or raster timing claim. INT2
+is only the write-only `priority_restored` flag described above. Register names
+and units follow the [Atari Jaguar Technical Reference Manual, revision 8,
+pages 16–17](https://www.hillsoftware.com/files/atari/jaguar/jag_v8.pdf#page=16).
+
+Disabled
+video, waiting STOP without another active device, zero-work yield, a call
+boundary, and a pre-device CPU/access fault consume no TOM clock. A refused
+instruction changes only the sticky fault record; later requested work sees
+that fault. A field-stage rendering failure occurs after the logical step and
+TOM clock commit, produces no valid field or partial pixel/descriptor write,
+and becomes a sticky device fault before serial audio runs.
+
+VI compares on entry to its configured half-line. For VI=17 this occurs on
+enabled step 1,360; for VI=37 it occurs on step 2,960. CPU eligibility is
+sampled at the beginning of the following step. The private pending latch stays
+set until INT1 bit 8 acknowledges it, video is disabled, or the machine is
+loaded or reset. It can latch again at the same compare in a later field. This
+is a development-profile state assertion, not a hardware interrupt-timing claim.
+
+The field uses 160×120 row-major samples, stride 160, and a native XRGB8888
+transport. The sample origin is the first
+consumed (h=0,v=0); map coordinates with `x=80*(v mod 2)+h` and
+`y=floor(v/2)`. A zero-based field index is assigned to the field that just
+completed, after its final coordinate has been consumed; one output result can
+carry at most one complete field. A successful field increments public
+`video_fields`; serial audio then processes that same step before the machine
+returns the output yield.
+
+When neither axis is blanked, active samples require x in [32,128) and y in
+[8,112); other samples are border. A sample is blank if either axis is in the
+blank interval: x in [144,160) or [0,16), or y in [115,120) or [0,5). Thus
+(64,0) is blank, (64,6) is border, and (64,8) is active. These display-window
+settings are fixed synthetic profile policy. Register names and their hardware
+units follow the [Atari Jaguar Technical Reference Manual, revision 8,
+pages 12–17](https://www.hillsoftware.com/files/atari/jaguar/jag_v8.pdf#page=12);
+the logical-step conversion and this geometry do not establish physical timing.
+
+An aligned OLP pointing directly at the exact STOP phrase `4` selects the fixed
+window renderer. Active fill starts at zero on load/reset. If BGEN is enabled, a successful STOP field
+samples BG after rendering; that value affects the next field, never the field
+that sampled it. With BGEN clear, the previous fill is preserved. Mixed objects,
+clipping, line-buffer behavior and other Object Processor shapes are not
+implemented.
+
+The separate opaque bitmap path accepts only the profile-5 direct-RGB16
+attribute phrase `0x0000000280A0C000`, a 160×120 header and linked STOP phrase
+`4`. It preflights the complete aligned object list and 38,400-byte source
+extent before writing pixels or the descriptor. It copies the full plane,
+including the corners, then advances the header data pointer by 38,400 bytes and
+clears height. Source words pack R5 in bits 15–11, B5 in 10–6 and G6 in 5–0;
+the high bits fill the corresponding XRGB component fields and the remaining
+low bits stay zero. It does not compose with the STOP background or border.
+
+The clock and private timing-field count have committed when field rendering
+fails, but public `video_fields` does not advance. The fault is sticky, no valid
+field is returned, serial audio does not tick on that boundary, and pixel and
+descriptor storage remain unchanged. Load and reset clear border, background
+and active-fill state.
+
+The original test-built STOP and bitmap JGD1 witnesses live in
+[`tests/test_tom.c`](../tests/test_tom.c). After building `jw-test-tom` and
+`jaggywar-headless`, emit them with
+`build/verify-debug/jw-test-tom --emit-fixtures build/verify-debug/tom-fixtures`
+and capture one field with
+`build/verify-debug/jaggywar-headless capture --profile 5 --content build/verify-debug/tom-fixtures/tom-stop.jgd --steps 1000000 --pad0 0 --pad1 0`.
+The STOP and bitmap fields are returned after 19,203 and 19,201 guest steps.
+`jw-test-tom --boundaries` checks two STOP fields, delayed BG, the full bitmap
+plane, failure ordering and timing arithmetic. These synthetic software
+captures do not establish physical raster or hardware accuracy.
 
 ## Operation postconditions
 
@@ -146,30 +435,187 @@ addressing modes or instructions are implied. RTE and the selected TOM timer IRQ
 In profiles 2 and 3, STOP and MOVE to SR ignore the unused SR bits and store
 them as zero, as the 68000 does; a value that sets T or clears S faults with
 `JW_FAULT_STATUS`. The diagnostic profile still faults on unused SR bits in
-STOP. RTE refuses a restored value with T, a clear S or an unused bit in every
-profile. Architectural semantics follow the linked
+STOP. RTE refuses a restored value with T or an unused bit in every profile, and
+with a clear S in profiles 1 to 3. Profile 4 has a user mode, so a clear S is
+valid there and T still faults. Architectural semantics follow the linked
 [Motorola reference](https://www.nxp.com/docs/en/reference-manual/M68000PRM.pdf).
 
 Profiles 2 and 3 implement a partial 68000. In addition to the forms above they
-accept only these, and every other encoding faults with
-`JW_FAULT_UNSUPPORTED_OPCODE`. `#` is an immediate, `abs` an absolute address,
-`d16` a signed displacement and `(d8,An,Xn)` the indexed mode.
+accept exactly the forms below, and every other encoding faults with
+`JW_FAULT_UNSUPPORTED_OPCODE`. Profile 4 accepts the same forms and, in the last
+eight lines of the list (from `trap`), the forms only it takes; there the
+encodings that are illegal, line-A or line-F raise exceptions instead of faulting
+(see [Profile 4](#profile-4-guest-visible-exceptions)). The list is generated by
+`jw-test-opcode-classes --statement forms` from the tables the decoder is checked
+against and compared with this text by a required test. Each line is one
+instruction and size (a trailing b, w or l); a branch ending in s takes a byte
+displacement and one ending in w a word displacement. `#imm` is an immediate,
+`abs` an absolute address, `d16` a signed displacement and `d8(An,Xn)` the
+indexed mode. The operand forms after the colon are source,destination pairs.
 
-| Group | Accepted forms |
-|---|---|
-| MOVE.B | Dn, `(An)`, `(An)+` or # to Dn; Dn to `(An)` or `(An)+`; `d16(An)` to `(An)+` |
-| MOVE.W | Dn, `(An)`, `(An)+`, `d16(An)` or # to Dn; Dn to `(An)`, `(An)+` or abs.L |
-| MOVE.L | Dn, An, `(An)`, `(An)+`, `d16(An)` or # to Dn; Dn or An to `(An)+`, `-(An)` or `d16(An)`; Dn to `(An)` or abs.L; # to abs.L |
-| MOVEA | MOVEA.L Dn or An to An; MOVEA.W # to An |
-| Address and stack | LEA abs.L, `d16(An)`, `(d8,An,Xn)`; PEA abs.W, abs.L |
-| Multiple registers | MOVEM.L registers to `-(An)`; `(An)+` to registers |
-| Add and subtract | ADD.W Dn to Dn; ADD.L Dn, An, `(An)` or `d16(An)` to Dn; ADDA.L and SUBA.L Dn or An to An; SUB.L Dn or An to Dn; ADDI.W/L # to Dn; ADDQ.W/L # to Dn; SUBQ.W/L # to Dn; ADDQ.L and SUBQ.L # to An; ADDQ.L # to abs.L; NEG.B/L Dn |
-| Compare and test | CMP.L An or `d16(An)` to Dn; CMPA.L An to An; CMPI.W/L # to Dn; TST.B/W Dn; BTST # in Dn |
-| Logic | AND.L Dn or `d16(An)` to Dn; ANDI.W/L # to Dn; NOT.B Dn; CLR.W Dn; CLR.L `-(An)`; SWAP Dn |
-| Shifts | ASR.L, LSR.L and LSL.L by # on Dn |
-| Multiply and divide | MULU.W Dn or `d16(An)` to Dn; DIVU.W Dn to Dn |
-| Control flow | BRA byte/word; BNE, BHI, BLS, BCC, BCS, BEQ, BGE, BLT, BGT and BLE byte/word; BPL byte; DBF (DBRA); JSR `(An)` and abs.L; RTS |
-| Status | MOVE # to SR; STOP, RTE and NOP as above |
+<!-- jw:cpu-forms:begin -->
+- `addal`: An,An; Dn,An
+- `addil`: #imm,Dn
+- `addiw`: #imm,Dn
+- `addl`: (An),Dn; An,Dn; Dn,Dn; d16(An),Dn
+- `addql`: #imm,An; #imm,abs.l; #q,(An); #imm,Dn
+- `addw`: Dn,Dn; d16(An),Dn
+- `andil`: #imm,Dn; #imm,(An); #imm,(An)+; #imm,-(An); #imm,d16(An); #imm,d8(An,Xn); #imm,abs.W; #imm,abs.L
+- `andl`: Dn,Dn; d16(An),Dn; (An),Dn; (An)+,Dn; -(An),Dn; d8(An,Xn),Dn; abs.W,Dn; abs.L,Dn; d16(PC),Dn; d8(PC,Xn),Dn; #imm,Dn; Dn,(An); Dn,(An)+; Dn,-(An); Dn,d16(An); Dn,d8(An,Xn); Dn,abs.W; Dn,abs.L
+- `asrl`: #imm,Dn; Dn,Dn
+- `bccs`
+- `bcss`
+- `bgts`
+- `blss`
+- `bnes`
+- `bpls`
+- `bras`
+- `braw`
+- `btst`: #imm,Dn; Dn,Dn; Dn,(An); Dn,(An)+; Dn,-(An); Dn,d16(An); Dn,d8(An,Xn); Dn,abs.W; Dn,abs.L; Dn,d16(PC); Dn,d8(PC,Xn); Dn,#imm; #imm,(An); #imm,(An)+; #imm,-(An); #imm,d16(An); #imm,d8(An,Xn); #imm,abs.W; #imm,abs.L; #imm,d16(PC); #imm,d8(PC,Xn)
+- `clrl`: -(An); d16(An); Dn; (An); (An)+; d8(An,Xn); abs.w; abs.l
+- `clrw`: Dn; d16(An); -(An); (An); (An)+; d8(An,Xn); abs.w; abs.l
+- `cmpal`: An,An
+- `cmpil`: #imm,Dn; #imm,(An)
+- `cmpiw`: #imm,Dn; #imm,d16(An)
+- `cmpl`: An,Dn; d16(An),Dn; #imm,Dn
+- `dbf`: Dn,label
+- `divuw`: Dn,Dn
+- `jsr`: (An); abs.l
+- `lea`: abs.l,An; d16(An),An; d8(An,Xn),An; d16(PC),An; (An),An; abs.w,An; d8(PC,Xn),An
+- `lsll`: #imm,Dn; Dn,Dn
+- `lsrl`: #imm,Dn; Dn,Dn
+- `moveal`: An,An; Dn,An; d16(An),An; d16(PC),An; d8(An,Xn),An; (An),An; (An)+,An
+- `moveaw`: #imm,An
+- `moveb`: d16(An),(An)+; Dn,d16(An); d8(PC,Xn),Dn; -(An),Dn; d16(An),Dn; Dn,abs.w; Dn,abs.l; (An)+,(An)+; Dn,Dn; (An),Dn; (An)+,Dn; #imm,Dn; Dn,(An); Dn,(An)+
+- `movel`: #imm,Dn; #imm,abs.l; (An)+,Dn; (An),Dn; An,(An)+; An,-(An); An,Dn; An,d16(An); Dn,(An); Dn,-(An); Dn,Dn; Dn,abs.l; Dn,d16(An); d16(An),Dn; d16(An),d16(An); (An)+,abs.w; #imm,d16(An); d16(An),-(An); Dn,abs.w; An,abs.w; An,abs.l; #imm,(An)+; An,(An); d16(PC),Dn; Dn,(An)+; abs.l,Dn
+- `moveml`: (An)+,list; list,-(An)
+- `moveq`: #imm,Dn
+- `movew`: #imm,SR; Dn,(An)+; Dn,Dn; Dn,abs.l; d16(An),Dn; Dn,d16(An); (An)+,(An)+; -(An),(An)+; #imm,d16(An); Dn,abs.w; An,abs.w; An,abs.l; (An),Dn; (An)+,Dn; #imm,Dn; Dn,(An); #imm,abs.l; abs.l,Dn; Dn,CCR; (An),CCR; (An)+,CCR; -(An),CCR; d16(An),CCR; d8(An,Xn),CCR; abs.W,CCR; abs.L,CCR; d16(PC),CCR; d8(PC,Xn),CCR; #imm,CCR
+- `muluw`: Dn,Dn; d16(An),Dn
+- `negb`: Dn
+- `negl`: Dn
+- `nop`
+- `notb`: Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
+- `pea`: abs.w; abs.l; d16(An); d16(PC); (An)
+- `rts`
+- `stop`: #imm
+- `subal`: An,An; Dn,An
+- `subl`: An,Dn; Dn,Dn
+- `subql`: #imm,An; #imm,Dn
+- `swap`: Dn
+- `tstb`: Dn; (An); (An)+; d16(An); -(An); d8(An,Xn); abs.w; abs.l
+- `tstw`: Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.w; abs.l
+- `cmpb`: (An)+,Dn; #imm,Dn
+- `subw`: (An)+,Dn
+- `cmpw`: #imm,Dn
+- `movemw`: regs,-(An)
+- `clrb`: d16(An); Dn; (An); (An)+; -(An); d8(An,Xn); abs.w; abs.l
+- `addqb`: #q,Dn
+- `addqw`: #q,d16(An); #q,An; #imm,Dn
+- `subqw`: #q,d16(An); #imm,Dn
+- `subqb`: #q,Dn
+- `bmis`
+- `cmpmb`: (An)+,(An)+
+- `tstl`: Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.w; abs.l
+- `subb`: Dn,Dn
+- `addb`: Dn,Dn
+- `andiw`: #imm,Dn; #imm,(An); #imm,(An)+; #imm,-(An); #imm,d16(An); #imm,d8(An,Xn); #imm,abs.W; #imm,abs.L
+- `bhis`
+- `beqs`
+- `bges`
+- `blts`
+- `bles`
+- `bhiw`
+- `blsw`
+- `bccw`
+- `bcsw`
+- `beqw`
+- `bgew`
+- `bltw`
+- `bgtw`
+- `blew`
+- `bnew`
+- `bra`
+- `bne`
+- `rte`
+- `extw`: Dn
+- `extl`: Dn
+- `addxb`: Dn,Dn; -(An),-(An)
+- `addxw`: Dn,Dn; -(An),-(An)
+- `addxl`: Dn,Dn; -(An),-(An)
+- `subxb`: Dn,Dn; -(An),-(An)
+- `subxw`: Dn,Dn; -(An),-(An)
+- `subxl`: Dn,Dn; -(An),-(An)
+- `abcd`: Dn,Dn; -(An),-(An)
+- `sbcd`: Dn,Dn; -(An),-(An)
+- `exg`: Dn,Dn; An,An; Dn,An
+- `movepw`: d16(An),Dn; Dn,d16(An)
+- `movepl`: d16(An),Dn; Dn,d16(An)
+- `link`: An,#d16
+- `unlk`: An
+- `bsrs`
+- `bsrw`
+- `rtr`
+- `andib`: #imm,CCR; #imm,Dn; #imm,(An); #imm,(An)+; #imm,-(An); #imm,d16(An); #imm,d8(An,Xn); #imm,abs.W; #imm,abs.L
+- `orib`: #imm,CCR; #imm,Dn; #imm,(An); #imm,(An)+; #imm,-(An); #imm,d16(An); #imm,d8(An,Xn); #imm,abs.W; #imm,abs.L
+- `eorib`: #imm,CCR; #imm,Dn; #imm,(An); #imm,(An)+; #imm,-(An); #imm,d16(An); #imm,d8(An,Xn); #imm,abs.W; #imm,abs.L
+- `orb`: Dn,Dn; (An),Dn; (An)+,Dn; -(An),Dn; d16(An),Dn; d8(An,Xn),Dn; abs.W,Dn; abs.L,Dn; d16(PC),Dn; d8(PC,Xn),Dn; #imm,Dn; Dn,(An); Dn,(An)+; Dn,-(An); Dn,d16(An); Dn,d8(An,Xn); Dn,abs.W; Dn,abs.L
+- `orw`: Dn,Dn; (An),Dn; (An)+,Dn; -(An),Dn; d16(An),Dn; d8(An,Xn),Dn; abs.W,Dn; abs.L,Dn; d16(PC),Dn; d8(PC,Xn),Dn; #imm,Dn; Dn,(An); Dn,(An)+; Dn,-(An); Dn,d16(An); Dn,d8(An,Xn); Dn,abs.W; Dn,abs.L
+- `oriw`: #imm,Dn; #imm,(An); #imm,(An)+; #imm,-(An); #imm,d16(An); #imm,d8(An,Xn); #imm,abs.W; #imm,abs.L
+- `orl`: Dn,Dn; (An),Dn; (An)+,Dn; -(An),Dn; d16(An),Dn; d8(An,Xn),Dn; abs.W,Dn; abs.L,Dn; d16(PC),Dn; d8(PC,Xn),Dn; #imm,Dn; Dn,(An); Dn,(An)+; Dn,-(An); Dn,d16(An); Dn,d8(An,Xn); Dn,abs.W; Dn,abs.L
+- `oril`: #imm,Dn; #imm,(An); #imm,(An)+; #imm,-(An); #imm,d16(An); #imm,d8(An,Xn); #imm,abs.W; #imm,abs.L
+- `eorb`: Dn,Dn; Dn,(An); Dn,(An)+; Dn,-(An); Dn,d16(An); Dn,d8(An,Xn); Dn,abs.W; Dn,abs.L
+- `eorw`: Dn,Dn; Dn,(An); Dn,(An)+; Dn,-(An); Dn,d16(An); Dn,d8(An,Xn); Dn,abs.W; Dn,abs.L
+- `eoriw`: #imm,Dn; #imm,(An); #imm,(An)+; #imm,-(An); #imm,d16(An); #imm,d8(An,Xn); #imm,abs.W; #imm,abs.L
+- `eorl`: Dn,Dn; Dn,(An); Dn,(An)+; Dn,-(An); Dn,d16(An); Dn,d8(An,Xn); Dn,abs.W; Dn,abs.L
+- `eoril`: #imm,Dn; #imm,(An); #imm,(An)+; #imm,-(An); #imm,d16(An); #imm,d8(An,Xn); #imm,abs.W; #imm,abs.L
+- `andb`: Dn,Dn; (An),Dn; (An)+,Dn; -(An),Dn; d16(An),Dn; d8(An,Xn),Dn; abs.W,Dn; abs.L,Dn; d16(PC),Dn; d8(PC,Xn),Dn; #imm,Dn; Dn,(An); Dn,(An)+; Dn,-(An); Dn,d16(An); Dn,d8(An,Xn); Dn,abs.W; Dn,abs.L
+- `andw`: Dn,Dn; (An),Dn; (An)+,Dn; -(An),Dn; d16(An),Dn; d8(An,Xn),Dn; abs.W,Dn; abs.L,Dn; d16(PC),Dn; d8(PC,Xn),Dn; #imm,Dn; Dn,(An); Dn,(An)+; Dn,-(An); Dn,d16(An); Dn,d8(An,Xn); Dn,abs.W; Dn,abs.L
+- `notw`: Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
+- `notl`: Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
+- `divsw`: Dn,Dn; (An),Dn; (An)+,Dn; -(An),Dn; d16(An),Dn; d8(An,Xn),Dn; abs.W,Dn; abs.L,Dn; d16(PC),Dn; d8(PC,Xn),Dn; #imm,Dn
+- `negxb`: Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
+- `negxw`: Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
+- `negxl`: Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
+- `nbcd`: Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
+- `scc`: Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
+- `bchg`: Dn,Dn; Dn,(An); Dn,(An)+; Dn,-(An); Dn,d16(An); Dn,d8(An,Xn); Dn,abs.W; Dn,abs.L; #imm,Dn; #imm,(An); #imm,(An)+; #imm,-(An); #imm,d16(An); #imm,d8(An,Xn); #imm,abs.W; #imm,abs.L
+- `bclr`: Dn,Dn; Dn,(An); Dn,(An)+; Dn,-(An); Dn,d16(An); Dn,d8(An,Xn); Dn,abs.W; Dn,abs.L; #imm,Dn; #imm,(An); #imm,(An)+; #imm,-(An); #imm,d16(An); #imm,d8(An,Xn); #imm,abs.W; #imm,abs.L
+- `bset`: Dn,Dn; Dn,(An); Dn,(An)+; Dn,-(An); Dn,d16(An); Dn,d8(An,Xn); Dn,abs.W; Dn,abs.L; #imm,Dn; #imm,(An); #imm,(An)+; #imm,-(An); #imm,d16(An); #imm,d8(An,Xn); #imm,abs.W; #imm,abs.L
+- `jmp`: (An); d16(An); d8(An,Xn); abs.W; abs.L; d16(PC); d8(PC,Xn)
+- `mulsw`: Dn,Dn; (An),Dn; (An)+,Dn; -(An),Dn; d16(An),Dn; d8(An,Xn),Dn; abs.W,Dn; abs.L,Dn; d16(PC),Dn; d8(PC,Xn),Dn; #imm,Dn
+- `aslb`: #imm,Dn; Dn,Dn
+- `aslw`: #imm,Dn; Dn,Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
+- `asll`: #imm,Dn; Dn,Dn
+- `asrb`: #imm,Dn; Dn,Dn
+- `asrw`: #imm,Dn; Dn,Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
+- `lslb`: #imm,Dn; Dn,Dn
+- `lslw`: #imm,Dn; Dn,Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
+- `lsrb`: #imm,Dn; Dn,Dn
+- `lsrw`: #imm,Dn; Dn,Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
+- `rolb`: #imm,Dn; Dn,Dn
+- `rolw`: #imm,Dn; Dn,Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
+- `roll`: #imm,Dn; Dn,Dn
+- `rorb`: #imm,Dn; Dn,Dn
+- `rorw`: #imm,Dn; Dn,Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
+- `rorl`: #imm,Dn; Dn,Dn
+- `roxlb`: #imm,Dn; Dn,Dn
+- `roxlw`: #imm,Dn; Dn,Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
+- `roxll`: #imm,Dn; Dn,Dn
+- `roxrb`: #imm,Dn; Dn,Dn
+- `roxrw`: #imm,Dn; Dn,Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
+- `roxrl`: #imm,Dn; Dn,Dn
+- `tas`: Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
+- `trapv`
+- `trap`: #n
+- `chkw`: Dn,Dn; (An),Dn; (An)+,Dn; -(An),Dn; d16(An),Dn; d8(An,Xn),Dn; abs.w,Dn; abs.l,Dn; d16(PC),Dn; d8(PC,Xn),Dn; #imm,Dn
+- `movesr`: SR,Dn; SR,(An); SR,(An)+; SR,-(An); SR,d16(An); SR,d8(An,Xn); SR,abs.w; SR,abs.l
+- `movetosr`: Dn,SR; (An),SR; (An)+,SR; -(An),SR; d16(An),SR; d8(An,Xn),SR; abs.w,SR; abs.l,SR; d16(PC),SR; d8(PC,Xn),SR
+- `moveusp`: An,USP; USP,An
+- `andi`: #imm,SR
+- `ori`: #imm,SR
+- `eori`: #imm,SR
+<!-- jw:cpu-forms:end -->
 
 A7 is an ordinary operand wherever An appears in the LEA, MOVEA, MOVEM, JSR,
 CLR.L, add, subtract and compare forms above, in `d16(An)` to `(An)+` (MOVE.B),
@@ -195,22 +641,26 @@ size. MOVE, AND, ANDI, NOT, CLR, SWAP, TST, MULU and DIVU preserve X, set N/Z
 from the operand or result (the quotient for DIVU) and clear V/C. ADD, ADDI,
 ADDQ, SUB, SUBQ and NEG set X from carry or borrow; CMP, CMPA and CMPI preserve
 X. Shifts put the last bit shifted out in C and X and clear V. BTST changes only
-Z. LEA computes a wrapping 32-bit address without dereferencing it or changing
-flags; an inaccessible result faults only on later access. MOVEA, ADDA, SUBA and
+Z. LEA accepts the control addressing modes and computes a wrapping 32-bit
+address without dereferencing it or changing flags; an absolute short address is
+sign-extended, a PC-relative base is the address of the extension word, and an
+inaccessible result faults only on later access. MOVEA, ADDA, SUBA and
 ADDQ/SUBQ to An preserve CCR. DBRA preserves all flags and upper Dn, decrements
 its low word and branches unless that word becomes FFFF; its signed displacement
 is relative to opcode+2.
 
-DIVU.W with a zero divisor faults with `JW_FAULT_DIVIDE_BY_ZERO`. No state
-changes, the fault address is the instruction address and no 68000 exception is
-taken. A quotient above FFFF leaves the destination unchanged, sets N and V,
+On profiles 1 to 3, DIVU.W with a zero divisor faults with
+`JW_FAULT_DIVIDE_BY_ZERO`. No state changes, the fault address is the instruction
+address and no 68000 exception is taken; [profile 4](#profile-4-guest-visible-exceptions)
+takes the divide-by-zero exception instead. A quotient above FFFF leaves the destination unchanged, sets N and V,
 clears Z and C and keeps X. Motorola leaves N and Z undefined there; they
 follow the corpus described below.
 
 The forms added for profiles 2 and 3 validate complete extensions, operand
 accesses and the successor PC before committing the candidate state and a bounded list of up to
-16 writes, applied together. Multiple-register transfers, PEA, JSR, RTS, CLR.L
-and ADDQ.L to abs.L reach RAM only. Failed instructions also preserve input, EA
+16 writes, applied together. Multiple-register transfers, PEA, JSR, RTS, CLR (all
+sizes) and ADDQ.L to abs.L reach RAM only. TST reads its memory operand through
+the device bus, so it may read a readable device register, and writes nothing. Failed instructions also preserve input, EA
 increments, device state and work counters; only documented fault metadata
 changes.
 
@@ -226,6 +676,158 @@ PEA 182. Cases are left out when their addressing mode is not listed, when STOP
 or MOVE to SR starts in user mode (privilege), when they raise an address error,
 when the written status sets T or clears S, or when they divide by zero.
 
+Slices are additive and immutable: a later slice never changes an earlier one.
+The first addition is `tests/data/m68000-breadth-1.bin` (SHA-256
+`64d4024b373e9c9cadeb1cb6b3d4009d88e908722cf6ef0fe86343cf449a83f7`) from the
+same upstream commit. It holds two families, EXT.w and EXT.l, with 200 compared
+cases each. The slice is written by the same script with `--set tracer`; the
+harness binds each slice to its own pinned table by order.
+
+The second addition is `tests/data/m68000-breadth-2.bin` (SHA-256
+`be98d72a41ccc2da89a7f4c114d0773b59c103999831512311b7252bc3f74e22`) from the
+same upstream commit, written with `--set stack`. It holds 18 families with 200
+compared cases each, 3,600 in all: ADDX and SUBX in byte, word and long size
+(register and predecrement pairs), ABCD, SBCD, EXG, MOVEP in word and long
+size, LINK, UNLK (file name UNLINK), BSR, RTR and ANDI, ORI and EORI to CCR.
+The only case left out is a raised address error: ADDX.w 817, ADDX.l 829,
+SUBX.w 854, SUBX.l 827, UNLINK 1,115, BSR 1,271 and RTR 1,215 cases; every
+other reason (addressing mode not listed, privilege, written status, divide by
+zero) removes none in these families. The cases are MAME-generated and
+MIT-licensed (`tests/SingleStepTests-MIT.txt`) like the other slices.
+
+The third addition is `tests/data/m68000-breadth-3.bin` (SHA-256
+`cfd51263e8c9a0c6f3c25e1b4bdeb4dc7e8f9a80b5496f7ca142bc14e57a5e2e`) from the
+same upstream commit, written with `--set ea`. It holds 13 families with 200
+compared cases each, 2,600 in all: OR, EOR and AND in byte, word and long size
+and NOT in each size, each with its immediate-to-effective-address form (ORI,
+EORI, ANDI), and DIVS. Every pair is one effective-address mode of one form
+(11 data modes, 7 memory-alterable modes or 8 data-alterable modes as the manual
+allows) and its compared count is pinned. AND.l+ and NOT.b+ read the AND.l and
+NOT.b source files again and leave out the pairs the first slice already lists
+(AND.L to Dn from Dn and d16(An), ANDI.L to Dn, NOT.B Dn), so no case is counted
+twice. Cases left out are raised address errors only: OR.w 1,062, OR.l 1,077,
+EOR.w 985, EOR.l 966, AND.w 1,069, AND.l+ 918, NOT.w 991, NOT.l 1,029 and DIVS 982,
+plus 401 AND.l and 388 NOT.b cases of pairs that belong to the first slice
+(addressing mode not listed); privilege, written status and divide by zero
+remove none. The cases are MAME-generated and MIT-licensed
+(`tests/SingleStepTests-MIT.txt`) like the other slices.
+
+The fourth addition is `tests/data/m68000-breadth-4.bin` (SHA-256
+`e05a932bc605e07dddc2bd48fa6ab0168a43def2dc1505d585fdd434b96fc82c`) from the
+same upstream commit, written with `--set unary`. It holds 12 families with 200
+compared cases each, 2,400 in all: NEGX in byte, word and long size, NBCD, Scc
+(the condition field is free, so each pair covers all sixteen conditions), BCHG,
+BCLR and BSET in the dynamic and static forms, the rest of BTST (BTST+: the
+dynamic form over every data mode and the static form over every data mode
+except the immediate), JMP over the seven control modes, MULS.W over the 11 data
+modes and MOVE to CCR over the 11 data modes. Every pair is one
+effective-address mode of one form and its compared count is pinned. BTST+ reads
+the BTST source file again and leaves out the pair the first slice already
+lists (BTST #imm,Dn). Cases left out are raised address errors only: NEGX.w 963,
+NEGX.l 957, JMP 1,228, MULS 952 and MOVE to CCR 996, plus 40 BTST cases of the
+pair that belongs to the first slice (addressing mode not listed); privilege,
+written status and divide by zero remove none. TAS and TRAPV are not in these
+slices because the upstream marks both as not verified. The cases are
+MAME-generated and MIT-licensed (`tests/SingleStepTests-MIT.txt`) like the other
+slices.
+
+The fifth addition is `tests/data/m68000-breadth-5.bin` (SHA-256
+`2c46ac6a3d2e877962747845c3e2f8f095724620bdc4ac94978a7b3f5bf3cf56`) from the
+same upstream commit, written with `--set shifts`. It holds 24 families with 200
+compared cases each, 4,800 in all: ASL, ASR, LSL, LSR, ROL, ROR, ROXL and ROXR in
+byte, word and long size, each with an immediate count and a count in a data
+register, and in word size the seven memory-alterable forms that shift by one
+bit. The long forms of ASR, LSL and LSR read the first slice's source files again
+(ASR.l+, LSL.l+ and LSR.l+) and list only the register-count pair, because the
+immediate-count pair belongs to the first slice; the 3,734 cases of those source
+files that belong to that pair are left out as addressing mode not listed. Every
+pair is one form and its compared count is pinned. Cases left out are raised
+address errors of the memory forms only: ASL.w 279, ASR.w 283, LSL.w 262, LSR.w
+288, ROL.w 291, ROR.w 297, ROXL.w 272 and ROXR.w 276; privilege, written status
+and divide by zero remove none. With the exceptions slice described
+below the slices together are 2,623,198 bytes (about 2.5 MiB). The cases are MAME-generated and MIT-licensed
+(`tests/SingleStepTests-MIT.txt`) like the other slices.
+
+The sixth addition is `tests/data/m68000-exceptions-1.bin` (SHA-256
+`166a838cb731782a59e378f8469f2dc2a565439b45b80eaf8b2fa3733d4f2349`) from the
+same upstream commit, written with `--set exceptions`. Unlike the earlier slices
+it keeps the cases that end in an exception frame, among them the privilege
+violation, and it replays on the exceptions profile (profile 4) with the status
+register and both stack pointers of the case as recorded, so user-mode cases stay
+in user mode. It holds 16 families with 100 compared cases each, 1,600 in all:
+TRAP, TRAPV, line-A, line-F, CHK.W over the 11 data modes, ANDI, ORI and EORI to
+SR, MOVE to SR over the 11 data modes, MOVE from SR over the 8 data-alterable
+modes, MOVE to and from USP, RESET, STOP in two families (the frame cases and the
+executed cases, which end at different program counters) and RTE. Of the 1,600
+compared cases 1,106 end in an exception frame and 494 execute; 961 start in
+user mode. Each frame case compares the registers, both stack pointers, the
+status register, the next program counter (the handler address read from the
+vector) and every written RAM word, the six frame bytes included. Cases left out,
+by reason: 3,733 of the other kind than the family keeps (the supervisor RESET
+cases, which profile 4 does not implement, among them, and the STOP cases that
+belong to the other family), 3,013 raised address errors and 18,023 whose
+initial, final or restored status register has the trace bit or bits outside
+0x271f (the machine refuses those); privilege and divide by zero remove none
+because privilege frames are the evidence there and the upstream has no zero
+divide frames. Only one RTE case that executes survives the status filter,
+because the upstream draws random restored status registers; the RTE evidence of
+this slice is therefore almost entirely the privilege violation. The slice is
+sampling evidence from one emulator and is not independent silicon evidence.
+It covers privilege and frame mechanics for the exception kinds named above;
+it holds no trace, address-error or bus-error frame (the address-error cases are
+left out and the trace bit is refused by the machine), no zero-divide frame (the
+upstream has none) and no plain illegal-word frame beyond the line families.
+Its TRAPV cases in particular are sampling only, because the upstream says its
+TRAPV cases are not verified; the manual-derived vectors stay the primary
+evidence for TRAPV.
+
+The shifts and rotates follow the manual's operation diagrams. A register count
+is the value of the count register modulo 64, an immediate count field of 0 means
+8, and a memory form shifts a word in RAM by one bit. A count of 0 leaves the
+operand and the extend flag, clears C and V (ROXL and ROXR set C to X), and the
+rotates through X use a period of the operand size plus one bit. ASL sets V when
+the sign changes at any time during the shift. Counts above the operand size
+follow the manual and are also sampled by the corpus, which is MAME-generated, so
+the hand-derived boundary vectors (counts 0, 1, the size, size plus one, 31, 32,
+33, 63 and 64 of every operation and size) come from a one-bit-at-a-time model of
+the manual and not from the decoder.
+
+The manual lists the N and V flags of ABCD and SBCD as Undefined, and it does not
+define the result for invalid decimal digits. The decoder follows the corpus for
+those: N is bit 7 of the result, V is set by bit 7 of the result against bit 7 of
+the uncorrected binary value, and the decimal correction rules are written in
+`src/cpu_operand.h`. The hand-derived vectors state the values of those flags,
+but they are not accuracy evidence for them; the manual defines only the result,
+C, X and Z for valid digits.
+
+After a DIVS overflow, where the quotient does not fit in 16 signed bits, the
+destination is unchanged and V is set; N and Z are undefined in the manual there,
+so they follow the corpus (N set, Z clear) and the hand vectors state them but do
+not present them as manual evidence. On profiles 1 to 3 a zero divisor raises the project's
+`JW_FAULT_DIVIDE_BY_ZERO` at the instruction address with no state change, not a
+68000 exception; profile 4 takes the exception. Read-modify-write destinations of OR, AND,
+EOR, NOT and their immediate forms are RAM only: a device address faults with
+`JW_FAULT_ADDRESS` and nothing is read or written.
+
+The unary, bit and jump forms follow the same rule. NEGX, NBCD, Scc, TAS and the
+modifying bit operations (BCHG, BCLR, BSET) read and write a memory operand in one
+instruction, so a memory operand must be RAM: a device or out-of-RAM address
+faults with `JW_FAULT_ADDRESS` at that address and nothing, including an (An)+ or
+-(An) register update, is committed. NEGX and NBCD leave Z unchanged unless the
+result is nonzero and copy C into X; NBCD defines its result, C, X and Z from the
+manual and its N and V follow the corpus. Scc writes `0xff` or `0x00` and changes
+no flag. A bit operation takes its bit number modulo 32 on a data register and
+modulo 8 on memory, and changes only Z. JMP pushes nothing; an odd or out-of-RAM
+target faults with no state change. MOVE to CCR writes only the low five bits.
+
+TAS is not in the first five slices and TRAPV only in the exceptions slice, as sampling evidence, because the upstream marks both as
+not verified; their evidence is the hand vectors written from the manual. TAS
+performs its read-modify-write as an ordinary RAM read then write; the bus
+behavior of a locked cycle on this machine's devices is not claimed.
+On profiles 2 and 3, TRAPV with V set faults as an unsupported opcode,
+`JW_FAULT_UNSUPPORTED_OPCODE` at the instruction with nothing changed, and profile 4
+takes the exception instead; with V clear it only advances the program counter.
+
 The check pins the compared count of each listed instruction pair, checks every
 opcode against its recorded pair and rejects a repeated case. Some pairs have
 little or no corpus evidence: `BRA.W` has no case in the slice, so only its
@@ -234,13 +836,27 @@ hand-derived vector covers it, and `MOVE.L #imm,abs.L` has one case.
 The harness takes A7 from SSP or USP by the initial S bit, forces S and clears T
 and unused bits in the initial SR. Upstream PC values are four bytes past the
 instruction address, except that the final PC of STOP is already the next
-instruction address. Instruction bytes and RAM are used as recorded. It runs through a flat 24-bit memory that exists only in a test build
+instruction address. These rules apply to the slices that replay on profile 2.
+The exceptions slice replays on profile 4 and keeps the initial status register,
+so S and the stack pointer in use come from the case. The slices that replay on
+profile 2 are replayed a second time on profile 4 with the same forced supervisor
+mode and the same pinned counts: their cases hold no exception, so profile 4 must
+give the result profile 2 gives, and it does for all 20,458 compared cases (the
+second pass compares both stack pointers as well). Instruction bytes and RAM are used as recorded. It runs through a flat 24-bit memory that exists only in a test build
 and is not in the shipped library. To regenerate the slice, download the listed
 files into a new directory outside the repository and run
 
 ```sh
 python3 -I tools/make_m68000_slice.py CORPUS_DIRECTORY tests/data/m68000-slice.bin
+python3 -I tools/make_m68000_slice.py --set tracer CORPUS_DIRECTORY tests/data/m68000-breadth-1.bin
+python3 -I tools/make_m68000_slice.py --set stack CORPUS_DIRECTORY tests/data/m68000-breadth-2.bin
+python3 -I tools/make_m68000_slice.py --set ea CORPUS_DIRECTORY tests/data/m68000-breadth-3.bin
+python3 -I tools/make_m68000_slice.py --set unary CORPUS_DIRECTORY tests/data/m68000-breadth-4.bin
+python3 -I tools/make_m68000_slice.py --set shifts CORPUS_DIRECTORY tests/data/m68000-breadth-5.bin
+python3 -I tools/make_m68000_slice.py --set exceptions CORPUS_DIRECTORY tests/data/m68000-exceptions-1.bin
 ```
+
+The script lists the files a set needs with `--list-sources SET`.
 
 The script checks a pinned digest for every source file. The upstream MIT notice
 is in `tests/SingleStepTests-MIT.txt`. These are MAME-generated comparisons of
@@ -251,7 +867,7 @@ instruction and addressing-mode pair and the refusal cases.
 Instruction and word/long accesses are explicit big-endian RAM accesses, even aligned and completely
 inside 0..0x1fffff. Addresses above the 24-bit space are rejected, not masked.
 Selected TOM timer/interrupt, controller, OP video and serial-audio word-registers
-are additionally mapped. Profiles 2 and 3 also accept a 16-bit write of any value
+are additionally mapped. Profiles 2, 3 and 4 also accept a 16-bit write of any value
 to 0xF00058 (BG) and a 32-bit write of zero to 0xF02114 (G_CTRL) and 0xF1A114
 (D_CTRL). The values are discarded. Other widths and values, reads and the
 diagnostic profile fault, and no background color, GPU or DSP behavior is
@@ -279,6 +895,90 @@ layout](av-diagnostic.md#development-profile3-320240-rgb16-bitmap). The source-d
 [development guest contract](development-guest.md#useful-timed-source-guest).
 Borrowed buffers last until the instance's next committed step (including partial
 fault), reset, accepted replacement or destruction. Copy before further work.
+
+### CPU evidence record
+
+The CPU is partial. This record states what the committed corpus slices are, what
+was filtered out of them and what they do not establish. Every slice is a file of
+`tests/data` extracted by `tools/make_m68000_slice.py` from the pinned upstream
+commit `64b253116a3de04aaac4346c43680960dc9b67e5`; each source file is fetched
+from `https://raw.githubusercontent.com/SingleStepTests/m68000/64b253116a3de04aaac4346c43680960dc9b67e5/v1/NAME.json.bin`
+and its SHA-256 is checked by the script before use. Counts are the totals of the
+generator's own report; "filtered" counts are source cases removed before
+selection, by reason.
+
+| Slice file | Bytes | SHA-256 | Families | Compared cases | Filtered: mode_not_listed, privilege, address_error, unsupported_status, divide_by_zero |
+| --- | --- | --- | --- | --- | --- |
+| `m68000-slice.bin` | 771,972 | `ceed8abf62bb5d4cc68058e2145e1250d7f0f4f2efc6687a3154eb7032596d01` | 39 | 6,658 | 67,516, 1,294, 3,275, 937, 0 |
+| `m68000-breadth-1.bin` | 44,828 | `64d4024b373e9c9cadeb1cb6b3d4009d88e908722cf6ef0fe86343cf449a83f7` | 2 | 400 | 0, 0, 0, 0, 0 |
+| `m68000-breadth-2.bin` | 437,441 | `be98d72a41ccc2da89a7f4c114d0773b59c103999831512311b7252bc3f74e22` | 18 | 3,600 | 0, 0, 6,928, 0, 0 |
+| `m68000-breadth-3.bin` | 323,406 | `cfd51263e8c9a0c6f3c25e1b4bdeb4dc7e8f9a80b5496f7ca142bc14e57a5e2e` | 13 | 2,600 | 789, 0, 9,079, 0, 0 |
+| `m68000-breadth-4.bin` | 284,946 | `e05a932bc605e07dddc2bd48fa6ab0168a43def2dc1505d585fdd434b96fc82c` | 12 | 2,400 | 40, 0, 5,096, 0, 0 |
+| `m68000-breadth-5.bin` | 548,852 | `2c46ac6a3d2e877962747845c3e2f8f095724620bdc4ac94978a7b3f5bf3cf56` | 24 | 4,800 | 3,734, 0, 2,248, 0, 0 |
+| `m68000-exceptions-1.bin` | 211,753 | `166a838cb731782a59e378f8469f2dc2a565439b45b80eaf8b2fa3733d4f2349` | 16 | 1,600 | 3,733, 0, 3,013, 18,023, 0 |
+
+The seven slices are 2,623,198 bytes in all. The exceptions slice replays on
+profile 4 only. The rights note is the same for every slice: the SingleStepTests
+MIT notice shipped as `tests/SingleStepTests-MIT.txt` covers the vendored data.
+
+- The corpus is generated by MAME. It is one emulator's behavior, not a second
+  independent implementation, and no second-emulator differential was run.
+  Matching it is regression and sampling evidence, not proof of silicon
+  behavior.
+- TAS is not in the vendored corpus because the upstream marks it as not
+  verified. TRAPV is in the exceptions slice as sampling evidence only, for the
+  same reason; the evidence of both is the hand-derived vectors from the manual.
+- Where the manual leaves a flag undefined, the decoder follows the corpus: N and
+  V of ABCD and SBCD, and N and Z of a DIVS overflow. The hand vectors state those
+  values but do not present them as manual evidence.
+- On profiles 1 to 3 no exception is taken. TRAP, CHK, address-error frames, the
+  zero-divide vector and TRAPV with V set do not take a 68000 exception there;
+  those cases fault with project fault kinds (`JW_FAULT_UNSUPPORTED_OPCODE`,
+  `JW_FAULT_ADDRESS`, `JW_FAULT_DIVIDE_BY_ZERO`). Profile 4 takes TRAP, CHK, the
+  zero-divide vector, TRAPV with V set, illegal words, line-A and line-F words and
+  the privilege violation through the vector table, and still takes no
+  address-error or bus-error frame; see [its section](#profile-4-guest-visible-exceptions).
+- The classification oracle in `tests/opcode_classes.c` is derived by hand from
+  the NXP *M68000 Family Programmer's Reference Manual (Includes CPU32
+  Instructions)*, document M68000PRM, Motorola Inc., 1992, cited under Opcode
+  classification below. The manual is a primary source and is not vendored.
+
+### Opcode classification
+
+The supported set is checked against an independent classification of all 65,536
+opcode words of the plain MC68000. The table is `tests/opcode_classes.c`, a test
+file that no library target contains and that includes no project header. It was
+authored from the *M68000 Family Programmer's Reference Manual (Includes CPU32
+Instructions)*, document M68000PRM, Motorola Inc., 1992, as published by NXP at
+<https://www.nxp.com/docs/en/reference-manual/M68000PRM.pdf>; the PDF read has
+SHA-256 `06e4864b78da0e815054cead9326b7ec9914661f240fd39a455f2061ff47c4e8`. Its
+header cites the sections and pages behind each rule group. The PDF and its text
+are not part of this project. The rows are written in this project's own words
+from bit patterns and effective-address validity, which are facts; no text from
+the manual and no table or code from any emulator was copied or consulted.
+
+Every word is legal, privileged, illegal, line-A or line-F. The sixth label,
+unimplemented, is not authored: it is the set of legal or privileged words that
+profiles 2 and 3 do not accept. On profile 4 the same
+words, less the 561 it adds, are the unimplemented ones. Encodings the manual marks for later processors
+(MOVE from CCR, MOVEC, MOVES, RTD, BKPT, the long multiply and divide, the
+bit-field group, PACK and UNPK and others) are illegal here, and MOVE from SR is
+not privileged on the plain MC68000. `jw-test-opcode-classes` steps every word
+on profiles 1, 2 and 3. It requires that a refused word changes nothing but the
+fault record, that every accepted word is legal or privileged, that every
+accepted word is matched by an evidence row and every evidence row matches an
+accepted word, and that profile 1 accepts exactly its legacy rows. It also steps every word on
+profile 4, in supervisor and in user mode, and requires that each illegal word
+raises vector 4, each line-A word vector 10, each line-F word vector 11 and each
+privileged word in user mode vector 8; that every word profile 4 accepts beyond
+profile 2 is matched by exactly one evidence row of the profile 4 table; and that a
+refused word changes nothing but the fault record. Every opcode
+word of every committed corpus slice must also classify as legal or privileged,
+a cross-check from the pinned corpus against the table. No differential
+against a second emulator has been run; if one is ever run it stays outside this
+tree, offline and development-only. A test compares the generated statements in
+this page and in [the support page](supported.md#the-68000-cpu) with the program
+output, and requires every document that describes the CPU to call it partial.
 
 ## Persistent media versus snapshots
 

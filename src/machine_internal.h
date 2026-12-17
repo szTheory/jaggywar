@@ -1,9 +1,18 @@
 #ifndef JW_MACHINE_INTERNAL_H
 #define JW_MACHINE_INTERNAL_H
 #include "jaggywar/jaggywar.h"
+#include "cartridge_handoff.h"
 
-/* Pixel storage for the largest profile field (320x240). */
-#define JW_MAX_FIELD_PIXELS UINT32_C(76800)
+/* Pixel storage includes the 352x240 diagnostic CRY aperture. */
+#define JW_MAX_FIELD_PIXELS UINT32_C(84480)
+
+enum {
+    JW_TOM_HP, JW_TOM_HBB, JW_TOM_HBE, JW_TOM_HS, JW_TOM_HVS,
+    JW_TOM_HDB1, JW_TOM_HDB2, JW_TOM_HDE, JW_TOM_VP, JW_TOM_VBB,
+    JW_TOM_VBE, JW_TOM_VS, JW_TOM_VDB, JW_TOM_VDE, JW_TOM_VEB, JW_TOM_VEE,
+    JW_TOM_TIMING_REGISTERS
+};
+#define JW_TOM_CRY_MODE UINT32_C(0x06c1)
 
 typedef struct jw_profile_desc {
     uint32_t id;
@@ -12,6 +21,7 @@ typedef struct jw_profile_desc {
     int development;        /* Extended CPU forms and output yield. */
     uint64_t rgb16_attrs;   /* Object attribute phrase, zero if not offered. */
     uint64_t indexed_attrs; /* Object attribute phrase, zero if not offered. */
+    int exceptions;         /* Guest-visible exception delivery, user mode and the extra privileged and trap forms. */
 } jw_profile_desc;
 /* NULL for an unsupported profile ID. Static library storage. Never NULL for a
  * live instance's profile_id, which jw_machine_create validates. */
@@ -19,6 +29,13 @@ const jw_profile_desc *jw_profile_lookup(uint32_t id);
 
 typedef struct jw_devices {
     uint32_t joystick;
+    /* Profile 5's deterministic synthetic TOM beam. Not part of the public ABI. */
+    uint16_t tom_h, tom_v, vi_compare;
+    uint64_t tom_fields;
+    uint32_t vi_pending, vi_enabled;
+    uint16_t tom_bord1, tom_bord2, tom_bg, tom_fill;
+    uint16_t tom_timing[JW_TOM_TIMING_REGISTERS], tom_heq;
+    uint32_t gpu_data_org, dsp_data_org;
     uint16_t palette[256];
     uint32_t pixels[JW_MAX_FIELD_PIXELS];
     uint32_t tx[2], shifter[2], unconsumed[2], audio_restart;
@@ -28,6 +45,8 @@ typedef struct jw_devices {
 
 struct jw_machine {
     uint32_t profile_id;
+    uint8_t *handoff;
+    uint32_t handoff_header_bytes;
     jw_state state;
     jw_devices devices;
     uint8_t ram[JW_ARENA_BYTES];

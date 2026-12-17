@@ -4,7 +4,7 @@ The optional Linux x86-64 Jaggywar core runs the original Catch game through
 the same native machine as the [command-line guest](development-guest.md).
 Load the built `jaggywar_libretro.so` and generated development-profile
 `catch.jgd` in a libretro frontend. Gameplay qualification covers Catch.
-Retail cartridge and CD images, firmware, persistent memory, save states,
+Raw retail cartridge and CD images, firmware, persistent memory, save states,
 cheats, and running without content are unsupported.
 
 Press RetroPad **A** to start or restart. RetroPad **Left** and **Right** move the
@@ -31,7 +31,7 @@ CTest generates `build/libretro/catch.jgd` before running the ABI test.
 
 ## Transport and lifecycle
 
-The core creates profile 2 and does not offer the 320×240 profile.
+The normal JGD1 route uses profile 2 and offers 160×120 output.
 The core negotiates XRGB8888 and provides 160×120 video at 4:3. Each loaded
 run samples the first controller port and attempts 131,072 software ticks. It sends the
 latest complete field and a batch of 2,048 interleaved stereo frames at
@@ -46,6 +46,24 @@ unloaded. A guest fault or incompatible output suspends machine work and
 delivers black video and silence until reset or unload. A run bounds guest
 work, video renders and output storage. There are no background emulation
 threads.
+
+## Diagnostic cartridge handoff
+
+The default core accepts JGD1. Configure an x86-64 Linux build with
+`-DJW_BUILD_LIBRETRO=ON -DJW_LIBRETRO_CARTRIDGE_HANDOFF=ON` to enable the
+experimental `.jwh` handoff alongside it. This mode starts profile 5 from a
+bounded CPU and RAM snapshot with a read-only cartridge map. Reset restores
+the same handoff with fresh device state and any supplied TOM timing seed.
+The bounded CRY path presents a 352×240 field using fixed indexed objects.
+Raw cartridge boot and firmware remain outside this route.
+
+The frontend log records diagnostic startup, the first actual machine frame
+delivered to the frontend, and any guest fault. A machine frame on its own
+does not qualify a commercial title. The opt-in CTest fixture uses original
+content to exercise the route. Catch remains the frontend regression in both
+builds. The source-only [cartridge smoke launcher](../playtest/run-cartridge-smoke)
+records the loaded core digest, startup mode, and whether the output matches
+a supplied independently observed nonblack frame mask.
 
 The upstream MIT-licensed [libretro ABI header](https://github.com/libretro/libretro-common/blob/ae22debd425c33fe355ac2e51d9a140d7e8b3fa6/include/libretro.h)
 is vendored unchanged with its notice in `src/libretro/libretro.h`.

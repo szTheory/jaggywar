@@ -5,43 +5,174 @@
  * from the decoder. Profiles 2 and 3 must produce the stated change and no
  * other; the diagnostic profile either shares the form or faults atomically.
  * A coverage list then requires a row for each listed pair. */
-#include "jaggywar/jaggywar.h"
-#include "machine_compare.h"
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#define CHECK(x) do { if (!(x)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); return 1; } } while (0)
-
-/* Register names; zero ends a list. */
-enum { D0 = 1, D1, D2, D3, D4, D5, D6, D7, A0, A1, A2, A3, A4, A5, A6, A7 };
-/* What the diagnostic profile does with the same words. */
-enum { SAME, OPCODE, STATUS };
-
-typedef struct { uint8_t reg; uint32_t value; } reg_value;
-typedef struct { uint32_t address; uint8_t width; uint32_t value; } ram_value;
-typedef struct {
-    const char *name;
-    int diagnostic;
-    uint16_t words[5];
-    uint32_t sr, sr_after, pc_after;
-    reg_value regs[2];             /* changes to the base state before the step */
-    ram_value ram[16];
-    reg_value regs_after[16];      /* everything the step changes */
-    ram_value ram_after[16];
-} row;
-
-/* Base state of every row. The instruction is at $1000 and A7 is $8000. */
-static const uint32_t base_d[8] = {0x11223344, 0x55667788, 0x99aabbcc, 0x00000003,
-                                   0xddeeff00, 0x0000fffe, 0x80000000, 0x00008000};
-static const uint32_t base_a[7] = {0x1800, 0x1900, 0x1a00, 0x1b00, 0x1c00, 0x1d00, 0x1e00};
+#include "cpu_rows.h"
+#include "cpu_pairs.h"
+#include "cpu_breadth.h"
 
 /* MOVE sets N and Z from the operand, clears V and C and keeps X. Starting from
  * all five flags set shows each effect. */
 static const row rows[] = {
+    {.name = "cmpi.w #imm,-2(A7) reads displacement after the immediate",
+     .diagnostic = OPCODE, .words = {0x0c6f, 0x2468, 0xfffe}, .sr = 0x271f, .sr_after = 0x2714,
+     .pc_after = 0x1006, .ram = {{0x7ffe, 2, 0x2468}}},
+    {.name = "subq.w #1,2(A0) borrows and preserves address register",
+     .diagnostic = OPCODE, .words = {0x5368, 2}, .sr = 0x2700, .sr_after = 0x2719,
+     .pc_after = 0x1004, .ram_after = {{0x1802, 2, 0xffff}}},
+    {.name = "addq.w #2,-2(A7) writes a word and sets carry and extend",
+     .diagnostic = OPCODE, .words = {0x546f, 0xfffe}, .sr = 0x2700, .sr_after = 0x2715,
+     .pc_after = 0x1004, .ram = {{0x7ffe, 2, 0xfffe}}, .ram_after = {{0x7ffe, 2, 0}}},
+    {.name = "clr.b 1(A0) preserves neighboring bytes", .diagnostic = OPCODE,
+     .words = {0x4228, 1}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1004,
+     .ram = {{0x1800, 4, 0xabcdefff}}, .ram_after = {{0x1800, 4, 0xab00efff}}},
+    {.name = "movea.l d16(PC),A0 uses the extension-word PC and keeps flags",
+     .diagnostic = OPCODE, .words = {0x207a, 0x20}, .sr = 0x271d, .sr_after = 0x271d,
+     .pc_after = 0x1004, .ram = {{0x1022, 4, 0x89abcdef}},
+     .regs_after = {{A0, 0x89abcdef}}},
+    {.name = "tst.b -1(A7) consumes displacement without changing A7",
+     .diagnostic = OPCODE, .words = {0x4a2f, 0xffff}, .sr = 0x2717, .sr_after = 0x2718,
+     .pc_after = 0x1004, .ram = {{0x7fff, 1, 0x80}}},
+    {.name = "move.l #imm,-4(A7) resolves the displacement after both immediate words",
+     .diagnostic = OPCODE, .words = {0x2f7c, 0x8034, 0x5678, 0xfffc}, .sr = 0x2717,
+     .sr_after = 0x2718, .pc_after = 0x1008, .ram_after = {{0x7ffc, 4, 0x80345678}}},
+    {.name = "move.l (A7)+,abs.w stores the stack longword", .diagnostic = OPCODE,
+     .words = {0x21df, 0x3730}, .sr = 0x2717, .sr_after = 0x2718, .pc_after = 0x1004,
+     .ram = {{0x8000, 4, 0x90abcdef}}, .ram_after = {{0x3730, 4, 0x90abcdef}},
+     .regs_after = {{A7, 0x8004}}},
+    {.name = "pea -6(PC) pushes extension-word PC plus displacement",
+     .diagnostic = OPCODE, .words = {0x487a, 0xfffa}, .sr = 0x271b, .sr_after = 0x271b,
+     .pc_after = 0x1004, .regs_after = {{A7, 0x7ffc}}, .ram_after = {{0x7ffc, 4, 0x0ffc}}},
+    {.name = "move.w #imm,-2(A7) resolves the displacement after the immediate",
+     .diagnostic = OPCODE, .words = {0x3f7c, 0x807e, 0xfffe}, .sr = 0x2717,
+     .sr_after = 0x2718, .pc_after = 0x1006, .ram_after = {{0x7ffe, 2, 0x807e}}},
+    {.name = "clr.w 4(A0) preserves the following word", .diagnostic = OPCODE,
+     .words = {0x4268, 4}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1004,
+     .ram = {{0x1804, 4, 0xfeed1234}}, .ram_after = {{0x1804, 4, 0x00001234}}},
+    {.name = "clr.l -4(A7) clears memory while preserving the stack pointer",
+     .diagnostic = OPCODE, .words = {0x42af, 0xfffc}, .sr = 0x271f, .sr_after = 0x2714,
+     .pc_after = 0x1004, .ram = {{0x7ffc, 4, 0xcafeed00}}, .ram_after = {{0x7ffc, 4, 0}}},
+    {.name = "movem.w D0/A7,-(A7) stores the original A7 and low words",
+     .diagnostic = OPCODE, .words = {0x48a7, 0x8001}, .sr = 0x271f, .sr_after = 0x271f,
+     .pc_after = 0x1004, .regs_after = {{A7, 0x7ffc}},
+     .ram_after = {{0x7ffc, 4, 0x33448000}}},
+    {.name = "pea -8(A7) resolves the address before pushing", .diagnostic = OPCODE,
+     .words = {0x486f, 0xfff8}, .sr = 0x271b, .sr_after = 0x271b, .pc_after = 0x1004,
+     .regs_after = {{A7, 0x7ffc}}, .ram_after = {{0x7ffc, 4, 0x7ff8}}},
+    {.name = "cmp.w immediate EA compares only the low word",
+     .diagnostic = OPCODE, .words = {0xb27c, 0x4321}, .sr = 0x271f, .sr_after = 0x2714,
+     .pc_after = 0x1004, .regs = {{D1, 0x87654321}}},
+    {.name = "add.w d16(A7),D0 keeps upper bytes and records signed overflow",
+     .diagnostic = OPCODE, .words = {0xd06f, 0xfffe}, .sr = 0x2717, .sr_after = 0x270a,
+     .pc_after = 0x1004, .regs = {{D0, 0x11227fff}}, .ram = {{0x7ffe, 2, 1}},
+     .regs_after = {{D0, 0x11228000}}},
+    {.name = "move.b d8(PC,D2.l),D0 uses the extension-word PC",
+     .diagnostic = OPCODE, .words = {0x103b, 0x28ff}, .sr = 0x2717, .sr_after = 0x2718,
+     .pc_after = 0x1004, .regs = {{D2, 0x10}}, .ram = {{0x1011, 1, 0x9b}},
+     .regs_after = {{D0, 0x1122339b}}},
+    {.name = "movea.l d16(A0),A0 uses the original base and preserves SR",
+     .diagnostic = OPCODE, .words = {0x2068, 0xfffc}, .sr = 0x271d, .sr_after = 0x271d,
+     .pc_after = 0x1004, .ram = {{0x17fc, 4, 0x98765432}},
+     .regs_after = {{A0, 0x98765432}}},
+    {.name = "move.l d16(A0),d16(A1) consumes the source extension first",
+     .diagnostic = OPCODE, .words = {0x2368, 0x0004, 0xfffc}, .sr = 0x271f,
+     .sr_after = 0x2710, .pc_after = 0x1006, .ram = {{0x1804, 4, 0x12345678}},
+     .ram_after = {{0x18fc, 4, 0x12345678}}},
+    {.name = "move.w -(A1),(A0)+ decrements before reading and advances the destination",
+     .diagnostic = OPCODE, .words = {0x30e1}, .sr = 0x271f, .sr_after = 0x2710,
+     .pc_after = 0x1002, .ram = {{0x18fe, 2, 0x3741}}, .ram_after = {{0x1800, 2, 0x3741}},
+     .regs_after = {{A0, 0x1802}, {A1, 0x18fe}}},
+    {.name = "move.w (A7)+,(A7)+ uses the updated destination address", .diagnostic = OPCODE,
+     .words = {0x3edf}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
+     .ram = {{0x8000, 2, 0x8100}}, .ram_after = {{0x8002, 2, 0x8100}},
+     .regs_after = {{A7, 0x8004}}},
+    {.name = "addq.l #8,(A7) wraps the longword in RAM", .diagnostic = OPCODE,
+     .words = {0x5097}, .sr = 0x2700, .sr_after = 0x2715, .pc_after = 0x1002,
+     .ram = {{0x8000, 4, 0xfffffff8}}, .ram_after = {{0x8000, 4, 0}}},
+    {.name = "move.w (A7)+,D0 changes the low word and advances A7",
+     .diagnostic = OPCODE, .words = {0x301f}, .sr = 0x2717, .sr_after = 0x2718,
+     .pc_after = 0x1002, .ram = {{0x8000, 2, 0x8765}},
+     .regs_after = {{A7, 0x8002}, {D0, 0x11228765}}},
+    {.name = "cmp.b (A7)+,D1 reads a byte and advances the stack by two",
+     .diagnostic = OPCODE, .words = {0xb21f}, .sr = 0x271b, .sr_after = 0x2719,
+     .pc_after = 0x1002, .regs = {{D1, 0x88776680}},
+     .ram = {{0x8000, 1, 0xff}}, .regs_after = {{A7, 0x8002}}},
+    {.name = "sub.w (A7)+,D0 preserves the high word and updates the stack",
+     .diagnostic = OPCODE, .words = {0x905f}, .sr = 0x271f, .sr_after = 0x2702,
+     .pc_after = 0x1002, .regs = {{D0, 0x11228000}}, .ram = {{0x8000, 2, 1}},
+     .regs_after = {{D0, 0x11227fff}, {A7, 0x8002}}},
+    {.name = "move.b D0,-1(A7) writes only the low byte", .diagnostic = OPCODE,
+     .words = {0x1f40, 0xffff}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1004,
+     .ram_after = {{0x7fff, 1, 0x44}}},
+    {.name = "move.w D0,-2(A7) writes only the low word", .diagnostic = OPCODE,
+     .words = {0x3f40, 0xfffe}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1004,
+     .ram_after = {{0x7ffe, 2, 0x3344}}},
+    {.name = "subq.b #1,D0 wraps the low byte and sets X and C", .diagnostic = OPCODE,
+     .words = {0x5300}, .sr = 0x2700, .sr_after = 0x2719, .pc_after = 0x1002,
+     .regs = {{D0, 0x12345600}}, .regs_after = {{D0, 0x123456ff}}},
+    {.name = "addq.b #8,D0 changes only the low byte and sets Z, X and C", .diagnostic = OPCODE,
+     .words = {0x5000}, .sr = 0x2700, .sr_after = 0x2715, .pc_after = 0x1002,
+     .regs = {{D0, 0x123456f8}}, .regs_after = {{D0, 0x12345600}}},
+    /* Original expectations from the PRM effective addressing and instruction descriptions. */
+    {.name = "addq.w #1,A7 updates the full address and preserves all flags", .diagnostic = OPCODE,
+     .words = {0x524f}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1002,
+     .regs = {{A7, 0xffff}}, .regs_after = {{A7, 0x10000}}},
+    {.name = "move.b -(A7),D2 decrements by two before reading", .diagnostic = OPCODE,
+     .words = {0x1427}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1002,
+     .regs = {{D2, 0x12345678}}, .ram = {{0x7ffe, 2, 0x4280}},
+     .regs_after = {{A7, 0x7ffe}, {D2, 0x12345642}}},
+    {.name = "bmi.s with N set branches relative to the post-opcode PC", .diagnostic = OPCODE,
+     .words = {0x6bfa}, .sr = 0x2718, .sr_after = 0x2718, .pc_after = 0x0ffc},
+    {.name = "bmi.s with N clear leaves the next sequential PC", .diagnostic = OPCODE,
+     .words = {0x6bfa}, .sr = 0x2717, .sr_after = 0x2717, .pc_after = 0x1002},
+    {.name = "move.b -3(A7),D2 keeps the upper three bytes", .diagnostic = OPCODE,
+     .words = {0x142f, 0xfffd}, .sr = 0x2717, .sr_after = 0x2718, .pc_after = 0x1004,
+     .regs = {{D2, 0x12345678}}, .ram = {{0x7ffd, 1, 0x81}},
+     .regs_after = {{D2, 0x12345681}}},
+    {.name = "move.l 4(A7),-(A7) uses the original source base", .diagnostic = OPCODE,
+     .words = {0x2f2f, 0x0004}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1004,
+     .ram = {{0x8004, 4, 0x01234567}}, .regs_after = {{A7, 0x7ffc}},
+     .ram_after = {{0x7ffc, 4, 0x01234567}}},
+    {.name = "movea.l -2(A0,D3.w),A1 sign extends both index and displacement", .diagnostic = OPCODE,
+     .words = {0x2270, 0x30fe}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1004,
+     .regs = {{A0, 0x1800}, {D3, 0xcafefffc}}, .ram = {{0x17fa, 4, 0x89abcdef}},
+     .regs_after = {{A1, 0x89abcdef}}},
+    {.name = "cmp.b immediate effective address preserves D3 and X", .diagnostic = OPCODE,
+     .words = {0xb63c, 0x0001}, .sr = 0x271f, .sr_after = 0x2712, .pc_after = 0x1004,
+     .regs = {{D3, 0xaabbcc80}}},
+    {.name = "cmp.l immediate effective address reports borrow without setting X", .diagnostic = OPCODE,
+     .words = {0xb6bc, 0x0000, 0x0001}, .sr = 0x2704, .sr_after = 0x2709,
+     .pc_after = 0x1006, .regs = {{D3, 0}}},
+    {.name = "cmpm.b (A7)+,(A7)+ uses successive bytes two addresses apart", .diagnostic = OPCODE,
+     .words = {0xbf0f}, .sr = 0x271f, .sr_after = 0x2712, .pc_after = 0x1002,
+     .ram = {{0x8000, 1, 0x01}, {0x8001, 1, 0x01}, {0x8002, 1, 0x80}},
+     .regs_after = {{A7, 0x8004}}},
+    {.name = "cmpi.l #imm,(A7) compares all four bytes without writing RAM", .diagnostic = OPCODE,
+     .words = {0x0c97, 0x89ab, 0xcdef}, .sr = 0x271f, .sr_after = 0x2714,
+     .pc_after = 0x1006, .ram = {{0x8000, 4, 0x89abcdef}}},
+    {.name = "tst.b (A7) tests a single byte without moving the stack", .diagnostic = OPCODE,
+     .words = {0x4a17}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
+     .ram = {{0x8000, 2, 0x8000}}},
+    {.name = "tst.b (A7)+ tests before advancing by two", .diagnostic = OPCODE,
+     .words = {0x4a1f}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1002,
+     .ram = {{0x8000, 1, 0}, {0x8002, 1, 0x80}}, .regs_after = {{A7, 0x8002}}},
+    {.name = "clr.w -(A7) clears one word and keeps X", .diagnostic = OPCODE,
+     .words = {0x4267}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1002,
+     .ram = {{0x7ffe, 4, 0x89abcdef}}, .regs_after = {{A7, 0x7ffe}},
+     .ram_after = {{0x7ffe, 4, 0x0000cdef}}},
+    {.name = "sub.b D1,D0 changes just the low byte and sets overflow", .diagnostic = OPCODE,
+     .words = {0x9001}, .sr = 0x271f, .sr_after = 0x2702, .pc_after = 0x1002,
+     .regs = {{D0, 0x12345680}, {D1, 0xabcdef01}}, .regs_after = {{D0, 0x1234567f}}},
+    {.name = "add.b D1,D0 changes just the low byte and copies carry to X", .diagnostic = OPCODE,
+     .words = {0xd001}, .sr = 0x270a, .sr_after = 0x2715, .pc_after = 0x1002,
+     .regs = {{D0, 0x123456ff}, {D1, 0xabcdef01}}, .regs_after = {{D0, 0x12345600}}},
+
     /* MOVE.L, PRM section 4 "MOVE" */
     {.name = "move.l #imm,D2", .diagnostic = OPCODE,
      .words = {0x243c, 0x8000, 0x0001}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1006,
      .regs_after = {{D2, 0x80000001}}},
+    {.name = "move.l #imm,(A0)+ writes the long before advancing A0",
+     .diagnostic = OPCODE, .words = {0x20fc, 0x1234, 0x5678}, .sr = 0x271f,
+     .sr_after = 0x2710, .pc_after = 0x1006, .regs_after = {{A0, 0x1804}},
+     .ram_after = {{0x1800, 4, 0x12345678}}},
     {.name = "move.l (A7),D0", .diagnostic = OPCODE,
      .words = {0x2017}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
      .ram = {{0x8000, 4, 0xcafebabe}}, .regs_after = {{D0, 0xcafebabe}}},
@@ -51,6 +182,14 @@ static const row rows[] = {
     {.name = "move.l A7,D3", .diagnostic = OPCODE,
      .words = {0x260f}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1002,
      .regs_after = {{D3, 0x8000}}},
+    {.name = "move.l A2,(A7) stores the register value and sets N, keeping X",
+     .diagnostic = OPCODE, .words = {0x2e8a}, .sr = 0x2717, .sr_after = 0x2718,
+     .pc_after = 0x1002, .regs = {{A2, 0x89abcdef}},
+     .ram_after = {{0x8000, 4, 0x89abcdef}}},
+    {.name = "move.l A6,(A4) stores zero and sets Z, leaving X clear",
+     .diagnostic = OPCODE, .words = {0x288e}, .sr = 0x270b, .sr_after = 0x2704,
+     .pc_after = 0x1002, .regs = {{A6, 0}, {A4, 0x1960}},
+     .ram = {{0x1960, 4, 0xfeedbeef}}, .ram_after = {{0x1960, 4, 0}}},
     {.name = "move.l A0,(A1)+", .diagnostic = OPCODE,
      .words = {0x22c8}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1002,
      .regs_after = {{A1, 0x1904}}, .ram_after = {{0x1900, 4, 0x1800}}},
@@ -91,6 +230,28 @@ static const row rows[] = {
     {.name = "movea.l A7,A0", .diagnostic = OPCODE,
      .words = {0x204f}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1002,
      .regs_after = {{A0, 0x8000}}},
+    {.name = "movea.l (A7),A1 reads a long without changing A7 or the condition codes",
+     .diagnostic = OPCODE, .words = {0x2257}, .sr = 0x271f, .sr_after = 0x271f,
+     .pc_after = 0x1002, .ram = {{0x8000, 4, 0x89abcdef}},
+     .regs_after = {{A1, 0x89abcdef}}},
+    {.name = "movea.l (A7)+,A1 loads before advancing A7",
+     .diagnostic = OPCODE, .words = {0x225f}, .sr = 0x271f, .sr_after = 0x271f,
+     .pc_after = 0x1002, .ram = {{0x8000, 4, 0x89abcdef}},
+     .regs_after = {{A7, 0x8004}, {A1, 0x89abcdef}}},
+    {.name = "movea.l (A7)+,A7 writes the loaded value after source postincrement",
+     .diagnostic = OPCODE, .words = {0x2e5f}, .sr = 0x271f, .sr_after = 0x271f,
+     .pc_after = 0x1002, .ram = {{0x8000, 4, 0x12345678}},
+     .regs_after = {{A7, 0x12345678}}},
+    /* MOVE.L d16(PC),Dn uses the address of the extension word as its base. */
+    {.name = "move.l negative d16(PC),D2 uses the extension address and sign extends",
+     .diagnostic = OPCODE, .words = {0x243a, 0xfff6}, .sr = 0x271f,
+     .sr_after = 0x2718, .pc_after = 0x1004,
+     .ram = {{0x0ff8, 4, 0x80000001}}, .regs_after = {{D2, 0x80000001}}},
+    {.name = "move.l positive d16(PC),D2 uses the extension address",
+     .diagnostic = OPCODE, .words = {0x243a, 0x0010}, .sr = 0x271f,
+     .sr_after = 0x2718, .pc_after = 0x1004,
+     .ram = {{0x1012, 4, 0x81234567}, {0x1014, 4, 0x456789ab}},
+     .regs_after = {{D2, 0x81234567}}},
     {.name = "movea.w #imm,A4", .diagnostic = OPCODE,
      .words = {0x387c, 0xfea2}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1004,
      .regs_after = {{A4, 0xfffffea2}}},
@@ -121,6 +282,10 @@ static const row rows[] = {
     {.name = "move.b d16(A7),(A0)+", .diagnostic = OPCODE,
      .words = {0x10ef, 0x0017}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1004,
      .ram = {{0x8017, 1, 0x5a}}, .regs_after = {{A0, 0x1801}}, .ram_after = {{0x1800, 1, 0x5a}}},
+    {.name = "move.b (A7)+,(A7)+ writes at the incremented source and advances twice",
+     .diagnostic = OPCODE, .words = {0x1edf}, .sr = 0x271f, .sr_after = 0x2718,
+     .pc_after = 0x1002, .ram = {{0x8000, 1, 0x80}}, .regs_after = {{A7, 0x8004}},
+     .ram_after = {{0x8002, 1, 0x80}}},
     /* LEA, PRM section 4 "LEA": no access and no condition codes. */
     {.name = "lea abs.l,A0", .diagnostic = OPCODE,
      .words = {0x41f9, 0x0000, 0x62fc}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1006,
@@ -128,6 +293,9 @@ static const row rows[] = {
     {.name = "lea abs.l,A7", .diagnostic = OPCODE,
      .words = {0x4ff9, 0x0020, 0x0000}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1006,
      .regs_after = {{A7, 0x200000}}},
+    {.name = "lea -5(PC),A3 uses the extension word address and does not read the target",
+     .diagnostic = OPCODE, .words = {0x47fa, 0xfffb}, .sr = 0x271f,
+     .sr_after = 0x271f, .pc_after = 0x1004, .regs_after = {{A3, 0x0ffd}}},
     {.name = "lea d16(A7),A7", .diagnostic = OPCODE,
      .words = {0x4fef, 0x000c}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1004,
      .regs_after = {{A7, 0x800c}}},
@@ -146,6 +314,190 @@ static const row rows[] = {
     {.name = "lea 4(A7,D5.w),A2", .diagnostic = OPCODE,
      .words = {0x45f7, 0x5004}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1004,
      .regs_after = {{A2, 0x8002}}},
+    /* The other control modes, PRM sections 2.2 (effective addressing) and 4
+     * "LEA": absolute short is sign-extended, the program counter base is the
+     * address of the extension word, and the target is never read. */
+    {.name = "lea abs.w,A1", .diagnostic = OPCODE,
+     .words = {0x43f8, 0x2468}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1004,
+     .regs_after = {{A1, 0x2468}}},
+    {.name = "lea abs.w,A7 sign-extends a negative word", .diagnostic = OPCODE,
+     .words = {0x4ff8, 0x8002}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1004,
+     .regs_after = {{A7, 0xffff8002}}},
+    {.name = "lea (A7),A2 copies the register and does not read it", .diagnostic = OPCODE,
+     .words = {0x45d7}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1002,
+     .regs_after = {{A2, 0x8000}}},
+    {.name = "lea 4(PC,D5.w),A2", .diagnostic = OPCODE,
+     .words = {0x45fb, 0x5004}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1004,
+     .regs_after = {{A2, 0x1004}}},
+    {.name = "lea -3(PC,A7.w),A3", .diagnostic = OPCODE,
+     .words = {0x47fb, 0xf0fd}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1004,
+     .regs_after = {{A3, 0xffff8fff}}},
+    /* CLR over the data alterable modes, PRM section 4 "CLR". */
+    {.name = "clr.b D0", .diagnostic = OPCODE,
+     .words = {0x4200}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1002,
+     .regs_after = {{D0, 0x11223300}}},
+    {.name = "clr.b (A0)", .diagnostic = OPCODE,
+     .words = {0x4210}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1002,
+     .ram = {{0x1800, 4, 0xffffffff}},
+     .ram_after = {{0x1800, 4, 0x00ffffff}}},
+    {.name = "clr.b (A7)+ steps by two", .diagnostic = OPCODE,
+     .words = {0x421f}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1002,
+     .ram = {{0x8000, 4, 0xffffffff}},
+     .regs_after = {{A7, 0x8002}},
+     .ram_after = {{0x8000, 4, 0x00ffffff}}},
+    {.name = "clr.b -(A0)", .diagnostic = OPCODE,
+     .words = {0x4220}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1002,
+     .ram = {{0x17ff, 4, 0xffffffff}},
+     .regs_after = {{A0, 0x17ff}},
+     .ram_after = {{0x17ff, 4, 0x00ffffff}}},
+    {.name = "clr.b 4(A7,D5.w)", .diagnostic = OPCODE,
+     .words = {0x4237, 0x5004}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1004,
+     .ram = {{0x8002, 4, 0xffffffff}},
+     .ram_after = {{0x8002, 4, 0x00ffffff}}},
+    {.name = "clr.b abs.w", .diagnostic = OPCODE,
+     .words = {0x4238, 0x2468}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1004,
+     .ram = {{0x2468, 4, 0xffffffff}},
+     .ram_after = {{0x2468, 4, 0x00ffffff}}},
+    {.name = "clr.b abs.l", .diagnostic = OPCODE,
+     .words = {0x4239, 0x0000, 0x2469}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1006,
+     .ram = {{0x2469, 4, 0xffffffff}},
+     .ram_after = {{0x2469, 4, 0x00ffffff}}},
+    {.name = "clr.w (A0)", .diagnostic = OPCODE,
+     .words = {0x4250}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1002,
+     .ram = {{0x1800, 4, 0xffffffff}},
+     .ram_after = {{0x1800, 4, 0x0000ffff}}},
+    {.name = "clr.w (A0)+", .diagnostic = OPCODE,
+     .words = {0x4258}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1002,
+     .ram = {{0x1800, 4, 0xffffffff}},
+     .regs_after = {{A0, 0x1802}},
+     .ram_after = {{0x1800, 4, 0x0000ffff}}},
+    {.name = "clr.w 4(A7,D5.w)", .diagnostic = OPCODE,
+     .words = {0x4277, 0x5004}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1004,
+     .ram = {{0x8002, 4, 0xffffffff}},
+     .ram_after = {{0x8002, 4, 0x0000ffff}}},
+    {.name = "clr.w abs.w", .diagnostic = OPCODE,
+     .words = {0x4278, 0x2468}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1004,
+     .ram = {{0x2468, 4, 0xffffffff}},
+     .ram_after = {{0x2468, 4, 0x0000ffff}}},
+    {.name = "clr.w abs.l", .diagnostic = OPCODE,
+     .words = {0x4279, 0x0000, 0x2468}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1006,
+     .ram = {{0x2468, 4, 0xffffffff}},
+     .ram_after = {{0x2468, 4, 0x0000ffff}}},
+    {.name = "clr.l (A7)", .diagnostic = OPCODE,
+     .words = {0x4297}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1002,
+     .ram = {{0x8000, 4, 0xffffffff}},
+     .ram_after = {{0x8000, 4, 0}}},
+    {.name = "clr.l (A0)+", .diagnostic = OPCODE,
+     .words = {0x4298}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1002,
+     .ram = {{0x1800, 4, 0xffffffff}},
+     .regs_after = {{A0, 0x1804}},
+     .ram_after = {{0x1800, 4, 0}}},
+    {.name = "clr.l 4(A7,D5.w)", .diagnostic = OPCODE,
+     .words = {0x42b7, 0x5004}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1004,
+     .ram = {{0x8002, 4, 0xffffffff}},
+     .ram_after = {{0x8002, 4, 0}}},
+    {.name = "clr.l abs.w", .diagnostic = OPCODE,
+     .words = {0x42b8, 0x2468}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1004,
+     .ram = {{0x2468, 4, 0xffffffff}},
+     .ram_after = {{0x2468, 4, 0}}},
+    {.name = "clr.l abs.l", .diagnostic = OPCODE,
+     .words = {0x42b9, 0x0000, 0x2468}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1006,
+     .ram = {{0x2468, 4, 0xffffffff}},
+     .ram_after = {{0x2468, 4, 0}}},
+    {.name = "clr.l D0", .diagnostic = OPCODE,
+     .words = {0x4280}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1002,
+     .regs_after = {{D0, 0}}},
+    /* TST over the data alterable modes, PRM section 4 "TST". */
+    {.name = "tst.b -(A0)", .diagnostic = OPCODE,
+     .words = {0x4a20}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
+     .ram = {{0x17ff, 1, 0x80}},
+     .regs_after = {{A0, 0x17ff}}},
+    {.name = "tst.b 4(A7,D5.w)", .diagnostic = OPCODE,
+     .words = {0x4a37, 0x5004}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1004,
+     .ram = {{0x8002, 1, 0x80}}},
+    {.name = "tst.b abs.w", .diagnostic = OPCODE,
+     .words = {0x4a38, 0x2468}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1004,
+     .ram = {{0x2468, 1, 0x80}}},
+    {.name = "tst.b abs.l", .diagnostic = OPCODE,
+     .words = {0x4a39, 0x0000, 0x2469}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1006,
+     .ram = {{0x2469, 1, 0x01}}},
+    {.name = "tst.w (A0)", .diagnostic = OPCODE,
+     .words = {0x4a50}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
+     .ram = {{0x1800, 4, 0x80000000}}},
+    {.name = "tst.w (A0)+", .diagnostic = OPCODE,
+     .words = {0x4a58}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1002,
+     .ram = {{0x1800, 4, 0x0000ffff}},
+     .regs_after = {{A0, 0x1802}}},
+    {.name = "tst.w -(A0)", .diagnostic = OPCODE,
+     .words = {0x4a60}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
+     .ram = {{0x17fe, 2, 0x8000}},
+     .regs_after = {{A0, 0x17fe}}},
+    {.name = "tst.w -2(A7)", .diagnostic = OPCODE,
+     .words = {0x4a6f, 0xfffe}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1004,
+     .ram = {{0x7ffe, 2, 0x8000}}},
+    {.name = "tst.w 4(A7,D5.w)", .diagnostic = OPCODE,
+     .words = {0x4a77, 0x5004}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1004,
+     .ram = {{0x8002, 2, 0x8000}}},
+    {.name = "tst.w abs.w", .diagnostic = OPCODE,
+     .words = {0x4a78, 0x2468}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1004,
+     .ram = {{0x2468, 2, 0x0001}}},
+    {.name = "tst.w abs.l", .diagnostic = OPCODE,
+     .words = {0x4a79, 0x0000, 0x2468}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1006,
+     .ram = {{0x2468, 2, 0x8000}}},
+    {.name = "tst.l D0", .diagnostic = OPCODE,
+     .words = {0x4a80}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1002,
+     .regs = {{D0, 0x00010000}}},
+    {.name = "tst.l (A7)", .diagnostic = OPCODE,
+     .words = {0x4a97}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
+     .ram = {{0x8000, 4, 0x80000000}}},
+    {.name = "tst.l (A0)+", .diagnostic = OPCODE,
+     .words = {0x4a98}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1002,
+     .ram = {{0x1800, 4, 0}},
+     .regs_after = {{A0, 0x1804}}},
+    {.name = "tst.l -(A0)", .diagnostic = OPCODE,
+     .words = {0x4aa0}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1002,
+     .ram = {{0x17fc, 4, 0x00000001}},
+     .regs_after = {{A0, 0x17fc}}},
+    {.name = "tst.l -4(A7)", .diagnostic = OPCODE,
+     .words = {0x4aaf, 0xfffc}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1004,
+     .ram = {{0x7ffc, 4, 0x80000000}}},
+    {.name = "tst.l 4(A7,D5.w)", .diagnostic = OPCODE,
+     .words = {0x4ab7, 0x5004}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1004,
+     .ram = {{0x8002, 4, 0x80000000}}},
+    {.name = "tst.l abs.w", .diagnostic = OPCODE,
+     .words = {0x4ab8, 0x2468}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1004,
+     .ram = {{0x2468, 4, 0x00010000}}},
+    {.name = "tst.l abs.l", .diagnostic = OPCODE,
+     .words = {0x4ab9, 0x0000, 0x2468}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1006,
+     .ram = {{0x2468, 4, 0x80000000}}},
+    {.name = "tst.w abs.l reads the palette", .diagnostic = OPCODE,
+     .words = {0x4a79, 0x00f0, 0x0400}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1006},
+    /* MOVE from a register to an absolute destination, PRM section 4 "MOVE". */
+    {.name = "move.b D0,abs.w", .diagnostic = OPCODE,
+     .words = {0x11c0, 0x2468}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1004,
+     .ram_after = {{0x2468, 1, 0x44}}},
+    {.name = "move.b D7,abs.l", .diagnostic = OPCODE,
+     .words = {0x13c7, 0x0000, 0x2469}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1006,
+     .ram = {{0x2469, 1, 0xff}},
+     .ram_after = {{0x2469, 1, 0}}},
+    {.name = "move.w D0,abs.w", .diagnostic = OPCODE,
+     .words = {0x31c0, 0x2468}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1004,
+     .ram_after = {{0x2468, 2, 0x3344}}},
+    {.name = "move.w A0,abs.w", .diagnostic = OPCODE,
+     .words = {0x31c8, 0x2468}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1004,
+     .ram_after = {{0x2468, 2, 0x1800}}},
+    {.name = "move.w A7,abs.l", .diagnostic = OPCODE,
+     .words = {0x33cf, 0x0000, 0x2468}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1006,
+     .ram_after = {{0x2468, 2, 0x8000}}},
+    {.name = "move.l D0,abs.w", .diagnostic = OPCODE,
+     .words = {0x21c0, 0x2468}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1004,
+     .ram_after = {{0x2468, 4, 0x11223344}}},
+    {.name = "move.l A7,abs.w", .diagnostic = OPCODE,
+     .words = {0x21cf, 0x2468}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1004,
+     .ram_after = {{0x2468, 4, 0x8000}}},
+    {.name = "move.l A0,abs.l", .diagnostic = OPCODE,
+     .words = {0x23c8, 0x0000, 0x2468}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1006,
+     .ram_after = {{0x2468, 4, 0x1800}}},
     /* CLR and SWAP, PRM section 4: N and Z, V and C cleared, X kept. */
     {.name = "clr.w D0", .diagnostic = OPCODE,
      .words = {0x4240}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1002,
@@ -159,7 +511,11 @@ static const row rows[] = {
     {.name = "swap D7", .diagnostic = OPCODE,
      .words = {0x4847}, .sr = 0x270f, .sr_after = 0x2708, .pc_after = 0x1002,
      .regs_after = {{D7, 0x80000000}}},
-    /* MOVEQ and PEA, already supported listed pairs. */
+    /* PEA (An) calculates the effective address without dereferencing it. */
+    {.name = "pea (A7) pushes the original stack pointer and keeps flags",
+     .diagnostic = OPCODE, .words = {0x4857}, .sr = 0x271f, .sr_after = 0x271f,
+     .pc_after = 0x1002, .regs_after = {{A7, 0x7ffc}}, .ram_after = {{0x7ffc, 4, 0x8000}}},
+    /* MOVEQ and absolute PEA. */
     {.name = "moveq #-1,D3", .diagnostic = SAME,
      .words = {0x76ff}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
      .regs_after = {{D3, 0xffffffff}}},
@@ -444,140 +800,179 @@ static const row rows[] = {
     {.name = "divu.w quotient zero", .diagnostic = OPCODE,
      .words = {0x80c3}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1002,
      .regs = {{D0, 2}}, .regs_after = {{D0, 0x00020000}}},
+    /* The older MOVE forms, PRM section 4 "MOVE": N and Z follow the moved data,
+     * V and C are cleared and X is kept. A byte or word write to a data register
+     * leaves the rest of the register alone. */
+    {.name = "move.b D0,D2", .diagnostic = OPCODE,
+     .words = {0x1400}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1002,
+     .regs_after = {{D2, 0x99aabb44}}},
+    {.name = "move.b (A0),D1", .diagnostic = OPCODE,
+     .words = {0x1210}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
+     .ram = {{0x1800, 1, 0x80}},
+     .regs_after = {{D1, 0x55667780}}},
+    {.name = "move.b (A1)+,D3", .diagnostic = OPCODE,
+     .words = {0x1619}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1002,
+     .ram = {{0x1900, 1, 0x0}},
+     .regs_after = {{D3, 0x0}, {A1, 0x1901}}},
+    {.name = "move.b #$7f,D4", .diagnostic = OPCODE,
+     .words = {0x183c, 0x007f}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1004,
+     .regs_after = {{D4, 0xddeeff7f}}},
+    {.name = "move.b D1,(A2)", .diagnostic = OPCODE,
+     .words = {0x1481}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
+     .ram_after = {{0x1a00, 1, 0x88}}},
+    {.name = "move.b D5,(A3)+", .diagnostic = OPCODE,
+     .words = {0x16c5}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
+     .regs_after = {{A3, 0x1b01}},
+     .ram_after = {{0x1b00, 1, 0xfe}}},
+    {.name = "move.w (A4),D5", .diagnostic = OPCODE,
+     .words = {0x3a14}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1002,
+     .ram = {{0x1c00, 2, 0x1234}},
+     .regs_after = {{D5, 0x1234}}},
+    {.name = "move.w (A5)+,D6", .diagnostic = OPCODE,
+     .words = {0x3c1d}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
+     .ram = {{0x1d00, 2, 0x8001}},
+     .regs_after = {{D6, 0x80008001}, {A5, 0x1d02}}},
+    {.name = "move.w #0,D7", .diagnostic = OPCODE,
+     .words = {0x3e3c, 0x0000}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1004,
+     .regs_after = {{D7, 0x0}}},
+    {.name = "move.w D0,(A6)", .diagnostic = OPCODE,
+     .words = {0x3c80}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1002,
+     .ram_after = {{0x1e00, 2, 0x3344}}},
+    {.name = "move.l D2,(A0)+", .diagnostic = OPCODE,
+     .words = {0x20c2}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
+     .regs_after = {{A0, 0x1804}},
+     .ram_after = {{0x1800, 4, 0x99aabbcc}}},
+    /* SUBQ.W on a data register, PRM section 4 "SUBQ": only the low word changes
+     * and all five flags follow the subtraction. */
+    {.name = "subq.w #3,D0", .diagnostic = OPCODE,
+     .words = {0x5740}, .sr = 0x271f, .sr_after = 0x2700, .pc_after = 0x1002,
+     .regs_after = {{D0, 0x11223341}}},
+    {.name = "subq.w #1,D7 to zero", .diagnostic = OPCODE,
+     .words = {0x5347}, .sr = 0x2700, .sr_after = 0x2704, .pc_after = 0x1002,
+     .regs = {{D7, 0x12340001}},
+     .regs_after = {{D7, 0x12340000}}},
+    {.name = "subq.w #1,D3 wraps and borrows", .diagnostic = OPCODE,
+     .words = {0x5343}, .sr = 0x2700, .sr_after = 0x2719, .pc_after = 0x1002,
+     .regs = {{D3, 0x10000}},
+     .regs_after = {{D3, 0x1ffff}}},
+    /* Bcc, PRM section 4 "Bcc": the target is the address of the displacement word
+     * plus the sign-extended displacement. A word form (zero low byte) takes its
+     * displacement from the next word and falls through past it. */
+    {.name = "bhi.s taken", .diagnostic = OPCODE,
+     .words = {0x6206}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1008},
+    {.name = "bhi.s not taken", .diagnostic = OPCODE,
+     .words = {0x6206}, .sr = 0x2701, .sr_after = 0x2701, .pc_after = 0x1002},
+    {.name = "beq.s taken", .diagnostic = OPCODE,
+     .words = {0x6706}, .sr = 0x2704, .sr_after = 0x2704, .pc_after = 0x1008},
+    {.name = "beq.s not taken", .diagnostic = OPCODE,
+     .words = {0x6706}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1002},
+    {.name = "bge.s taken", .diagnostic = OPCODE,
+     .words = {0x6c06}, .sr = 0x270a, .sr_after = 0x270a, .pc_after = 0x1008},
+    {.name = "bge.s not taken", .diagnostic = OPCODE,
+     .words = {0x6c06}, .sr = 0x2708, .sr_after = 0x2708, .pc_after = 0x1002},
+    {.name = "blt.s taken", .diagnostic = OPCODE,
+     .words = {0x6d06}, .sr = 0x2708, .sr_after = 0x2708, .pc_after = 0x1008},
+    {.name = "blt.s not taken", .diagnostic = OPCODE,
+     .words = {0x6d06}, .sr = 0x270a, .sr_after = 0x270a, .pc_after = 0x1002},
+    {.name = "ble.s taken", .diagnostic = OPCODE,
+     .words = {0x6f06}, .sr = 0x2704, .sr_after = 0x2704, .pc_after = 0x1008},
+    {.name = "ble.s not taken", .diagnostic = OPCODE,
+     .words = {0x6f06}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1002},
+    {.name = "bhi.w taken", .diagnostic = OPCODE,
+     .words = {0x6200, 0x0010}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1012},
+    {.name = "bhi.w not taken", .diagnostic = OPCODE,
+     .words = {0x6200, 0x0010}, .sr = 0x2701, .sr_after = 0x2701, .pc_after = 0x1004},
+    {.name = "bls.w taken", .diagnostic = OPCODE,
+     .words = {0x6300, 0x0010}, .sr = 0x2701, .sr_after = 0x2701, .pc_after = 0x1012},
+    {.name = "bls.w not taken", .diagnostic = OPCODE,
+     .words = {0x6300, 0x0010}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1004},
+    {.name = "bcc.w taken", .diagnostic = OPCODE,
+     .words = {0x6400, 0x0010}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1012},
+    {.name = "bcc.w not taken", .diagnostic = OPCODE,
+     .words = {0x6400, 0x0010}, .sr = 0x2701, .sr_after = 0x2701, .pc_after = 0x1004},
+    {.name = "bcs.w taken", .diagnostic = OPCODE,
+     .words = {0x6500, 0x0010}, .sr = 0x2701, .sr_after = 0x2701, .pc_after = 0x1012},
+    {.name = "bcs.w not taken", .diagnostic = OPCODE,
+     .words = {0x6500, 0x0010}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1004},
+    {.name = "bne.w taken", .diagnostic = SAME,
+     .words = {0x6600, 0x0010}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1012},
+    {.name = "bne.w not taken", .diagnostic = SAME,
+     .words = {0x6600, 0x0010}, .sr = 0x2704, .sr_after = 0x2704, .pc_after = 0x1004},
+    {.name = "beq.w taken", .diagnostic = OPCODE,
+     .words = {0x6700, 0x0010}, .sr = 0x2704, .sr_after = 0x2704, .pc_after = 0x1012},
+    {.name = "beq.w not taken", .diagnostic = OPCODE,
+     .words = {0x6700, 0x0010}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1004},
+    {.name = "bge.w taken", .diagnostic = OPCODE,
+     .words = {0x6c00, 0x0010}, .sr = 0x270a, .sr_after = 0x270a, .pc_after = 0x1012},
+    {.name = "bge.w not taken", .diagnostic = OPCODE,
+     .words = {0x6c00, 0x0010}, .sr = 0x2708, .sr_after = 0x2708, .pc_after = 0x1004},
+    {.name = "blt.w taken", .diagnostic = OPCODE,
+     .words = {0x6d00, 0x0010}, .sr = 0x2708, .sr_after = 0x2708, .pc_after = 0x1012},
+    {.name = "blt.w not taken", .diagnostic = OPCODE,
+     .words = {0x6d00, 0x0010}, .sr = 0x270a, .sr_after = 0x270a, .pc_after = 0x1004},
+    {.name = "bgt.w taken", .diagnostic = OPCODE,
+     .words = {0x6e00, 0x0010}, .sr = 0x270a, .sr_after = 0x270a, .pc_after = 0x1012},
+    {.name = "bgt.w not taken", .diagnostic = OPCODE,
+     .words = {0x6e00, 0x0010}, .sr = 0x2704, .sr_after = 0x2704, .pc_after = 0x1004},
+    {.name = "ble.w taken", .diagnostic = OPCODE,
+     .words = {0x6f00, 0x0010}, .sr = 0x2704, .sr_after = 0x2704, .pc_after = 0x1012},
+    {.name = "ble.w not taken", .diagnostic = OPCODE,
+     .words = {0x6f00, 0x0010}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1004},
 };
-
-/* The listed instruction and addressing-mode pairs: 84 forms, with PEA split
- * into its word and long absolute forms. Each needs at least one row above whose
- * opcode word matches. */
-typedef struct { const char *name; uint16_t mask, value; } pair;
-static const pair pairs[] = {
-    {"addal An,An", 0xf1f8, 0xd1c8},
-    {"addal Dn,An", 0xf1f8, 0xd1c0},
-    {"addil #imm,Dn", 0xfff8, 0x0680},
-    {"addiw #imm,Dn", 0xfff8, 0x0640},
-    {"addl (An),Dn", 0xf1f8, 0xd090},
-    {"addl An,Dn", 0xf1f8, 0xd088},
-    {"addl Dn,Dn", 0xf1f8, 0xd080},
-    {"addl d16(An),Dn", 0xf1f8, 0xd0a8},
-    {"addql #imm,An", 0xf1f8, 0x5088},
-    {"addql #imm,abs.l", 0xf1ff, 0x50b9},
-    {"addw Dn,Dn", 0xf1f8, 0xd040},
-    {"andil #imm,Dn", 0xfff8, 0x0280},
-    {"andl Dn,Dn", 0xf1f8, 0xc080},
-    {"andl d16(An),Dn", 0xf1f8, 0xc0a8},
-    {"asrl #imm,Dn", 0xf1f8, 0xe080},
-    {"bccs", 0xff00, 0x6400},
-    {"bcss", 0xff00, 0x6500},
-    {"bgts", 0xff00, 0x6e00},
-    {"blss", 0xff00, 0x6300},
-    {"bnes", 0xff00, 0x6600},
-    {"bpls", 0xff00, 0x6a00},
-    {"bras", 0xff00, 0x6000},
-    {"braw", 0xffff, 0x6000},
-    {"btst #imm,Dn", 0xfff8, 0x0800},
-    {"clrl -(An)", 0xfff8, 0x42a0},
-    {"clrw Dn", 0xfff8, 0x4240},
-    {"cmpal An,An", 0xf1f8, 0xb1c8},
-    {"cmpil #imm,Dn", 0xfff8, 0x0c80},
-    {"cmpiw #imm,Dn", 0xfff8, 0x0c40},
-    {"cmpl An,Dn", 0xf1f8, 0xb088},
-    {"cmpl d16(An),Dn", 0xf1f8, 0xb0a8},
-    {"dbf Dn,label", 0xfff8, 0x51c8},
-    {"divuw Dn,Dn", 0xf1f8, 0x80c0},
-    {"jsr (An)", 0xfff8, 0x4e90},
-    {"jsr abs.l", 0xffff, 0x4eb9},
-    {"lea abs.l,An", 0xf1ff, 0x41f9},
-    {"lea d16(An),An", 0xf1f8, 0x41e8},
-    {"lea d8(An,Xn),An", 0xf1f8, 0x41f0},
-    {"lsll #imm,Dn", 0xf1f8, 0xe188},
-    {"lsrl #imm,Dn", 0xf1f8, 0xe088},
-    {"moveal An,An", 0xf1f8, 0x2048},
-    {"moveal Dn,An", 0xf1f8, 0x2040},
-    {"moveaw #imm,An", 0xf1ff, 0x307c},
-    {"moveb d16(An),(An)+", 0xf1f8, 0x10e8},
-    {"movel #imm,Dn", 0xf1ff, 0x203c},
-    {"movel #imm,abs.l", 0xffff, 0x23fc},
-    {"movel (An)+,Dn", 0xf1f8, 0x2018},
-    {"movel (An),Dn", 0xf1f8, 0x2010},
-    {"movel An,(An)+", 0xf1f8, 0x20c8},
-    {"movel An,-(An)", 0xf1f8, 0x2108},
-    {"movel An,Dn", 0xf1f8, 0x2008},
-    {"movel An,d16(An)", 0xf1f8, 0x2148},
-    {"movel Dn,(An)", 0xf1f8, 0x2080},
-    {"movel Dn,-(An)", 0xf1f8, 0x2100},
-    {"movel Dn,Dn", 0xf1f8, 0x2000},
-    {"movel Dn,abs.l", 0xfff8, 0x23c0},
-    {"movel Dn,d16(An)", 0xf1f8, 0x2140},
-    {"movel d16(An),Dn", 0xf1f8, 0x2028},
-    {"moveml (An)+,list", 0xfff8, 0x4cd8},
-    {"moveml list,-(An)", 0xfff8, 0x48e0},
-    {"moveq #imm,Dn", 0xf100, 0x7000},
-    {"movew #imm,SR", 0xffff, 0x46fc},
-    {"movew Dn,(An)+", 0xf1f8, 0x30c0},
-    {"movew Dn,Dn", 0xf1f8, 0x3000},
-    {"movew Dn,abs.l", 0xfff8, 0x33c0},
-    {"movew d16(An),Dn", 0xf1f8, 0x3028},
-    {"muluw Dn,Dn", 0xf1f8, 0xc0c0},
-    {"muluw d16(An),Dn", 0xf1f8, 0xc0e8},
-    {"negb Dn", 0xfff8, 0x4400},
-    {"negl Dn", 0xfff8, 0x4480},
-    {"nop", 0xffff, 0x4e71},
-    {"notb Dn", 0xfff8, 0x4600},
-    {"pea abs.w", 0xffff, 0x4878},
-    {"pea abs.l", 0xffff, 0x4879},
-    {"rts", 0xffff, 0x4e75},
-    {"stop #imm", 0xffff, 0x4e72},
-    {"subal An,An", 0xf1f8, 0x91c8},
-    {"subal Dn,An", 0xf1f8, 0x91c0},
-    {"subl An,Dn", 0xf1f8, 0x9088},
-    {"subl Dn,Dn", 0xf1f8, 0x9080},
-    {"subql #imm,An", 0xf1f8, 0x5188},
-    {"subql #imm,Dn", 0xf1f8, 0x5180},
-    {"swap Dn", 0xfff8, 0x4840},
-    {"tstb Dn", 0xfff8, 0x4a00},
-    {"tstw Dn", 0xfff8, 0x4a40},
-};
-#define PAIRS (sizeof(pairs)/sizeof(pairs[0]))
-/* A short branch is the word with a nonzero low byte; zero selects the word form. */
-static int pair_matches(const pair *p, uint16_t word)
-{
-    return (word & p->mask) == p->value && (p->mask != 0xff00 || (word & 0xff));
-}
 
 /* Near misses of the listed pairs. Each must fault in every profile. */
 static const uint16_t unlisted[] = {
-    0x101f, 0x10df, 0x1ec0,         /* byte moves of older forms keep A0-A6 */
-    0x2ec0, 0x301f, 0x3e80, 0x3ed7,
-    0x3008, 0x2038, 0x2090, 0x3048, 0x207c, 0x2050, 0x31c0, 0x21c0,
-    0x41f8, 0x43f8, 0x41fa, 0x4ffa, /* LEA abs.W and d16(PC) */
-    0x4250, 0x4280,                 /* CLR.W (An), CLR.L Dn */
-    0x4890, 0x48a0, 0x48d0, 0x4ce8, /* MOVEM.W and unlisted MOVEM.L modes */
-    0x4ea8, 0x4eb8, 0x4eba, 0x4ed0, /* JSR d16(An), abs.W and d16(PC), JMP */
-    0x6100, 0x6a00, 0x6b02,         /* BSR, BPL.W, BMI */
+    0x101f, 0x1ec0,                 /* byte moves of older forms keep A0-A6 */
+    0x2ec0, 0x3017, 0x3e80, 0x3ed7,
+    0x3008, 0x2038, 0x2090, 0x3048, 0x207c,
+    0x11c8, 0x13c8,                 /* MOVE.B has no address register source */
+    0x41c0, 0x43c8, 0x45d8, 0x47e0, 0x49fc, 0x4ffd, /* LEA from non-control modes */
+    0x4208, 0x4248, 0x4288, 0x423a, 0x427c, 0x42c0, /* CLR from modes outside data alterable */
+    0x4890, 0x48d0, 0x4ce8,         /* Unlisted MOVEM modes */
+    0x4ea8, 0x4eb8, 0x4eba,         /* JSR d16(An), abs.W and d16(PC) */
+    0x6a00, 0x6b00,                 /* BPL.W, BMI.W */
     0x46c0, 0x40c0,                 /* other status-register moves */
-    0xd180, 0x9180, 0x4080,         /* ADDX, SUBX, NEGX */
-    0xd000, 0xd048, 0xd0b9, 0xd190, 0xd0c0, 0xd1d0, 0x9040, 0x9090, 0x90a8,
-    0xb080, 0xb090, 0xb040, 0xb0c0, 0xb180, 0xb188,
-    0x0600, 0x0650, 0x5290, 0x50b8, 0x52b8, 0x5279, 0x4440, 0x4490,
-    0xc1c0, 0x81c0,                 /* MULS, DIVS */
-    0xc190, 0xc140, 0xc040, 0xc090, 0xc0bc, 0x8080, 0xc0d0, 0x80e8,
-    0xe180, 0xe040, 0xe1a0, 0xe0a8, 0xe198, /* ASL, word, register count, ROL */
-    0x0100, 0x0810, 0x0840, 0x0200, 0x0290, 0x4640, 0x4680, 0x4a10, 0x4a80,
+    0xd1a0, 0x91a0,                 /* ADD.L and SUB.L Dn,-(An) */
+    0xd150, 0xd1a8, 0xc180,         /* neighbours of ADDX, EXG and RTR */
+    0xd010, 0xd048, 0xd0b9, 0xd190, 0xd0c0, 0xd1d0, 0x9010, 0x9040, 0x9090, 0x90a8,
+    0xb080, 0xb090, 0xb040, 0xb0c0, 0xb188,
+    0x0600, 0x0650, 0x52a0, 0x50b8, 0x52b8, 0x5279, 0x4440, 0x4490,
+    0x81c8,                         /* DIVS A0 is not a data mode */
+    0xc0d0, 0x80e8, 0x80fc,         /* MULU (An), DIVU d16(An) and #imm */
+    0x8140, 0x8148, 0xc008,         /* PACK, UNPK, AND.B A0,D0 */
+    0x0088, 0x0a48, 0x4608, 0x0a7c, 0x007c, /* ORI.L, EORI.W and NOT.B on A0; EORI, ORI to SR */
+    0xb148,                         /* CMPM.W, the address-register neighbour of EOR */
+    /* Memory shift forms the manual does not allow: register and address direct, PC-relative, immediate, and
+     * bit 11 set (the bit-field opcodes of later processors). */
+    0xe0c0, 0xe1c8, 0xe3fa, 0xe4fb, 0xe6fc, 0xe8d0, 0xeac0,
+    0x4a48, 0x4a88, 0x4a3a, 0x4a7b, 0x4abc, /* TST from modes outside data alterable */
+    /* Modes the manual does not allow for the unary, bit, jump and multiply forms. */
+    0x4ec8, 0x4ed8, 0x4ee0, 0x4efc, 0xc1c8, 0x4808, 0x4048, 0x44c8, 0x083c, 0x0848, 0x087a,
+    0x01fc, 0x017a, 0x50fa, 0x50fc, 0x50c8,
     0x4e40, 0x4afc,                 /* TRAP, ILLEGAL */
 };
 
-/* Faults of the new forms. A part-way failure commits nothing and reports the
- * first failing address. */
-typedef struct {
-    const char *name;
-    uint16_t words[3];
-    reg_value regs[2];
-    ram_value ram[1];
-    uint32_t pc;                   /* zero means $1000 */
-    jw_fault fault;
-    uint32_t address;
-} failure;
 static const failure failures[] = {
+    {.name = "tst.w abs.w to an odd address", .words = {0x4a78, 0x1801},
+     .fault = JW_FAULT_ADDRESS, .address = 0x1801},
+    {.name = "tst.l from an unmapped device", .words = {0x4ab9, 0x00f0, 0x0000},
+     .fault = JW_FAULT_ADDRESS, .address = 0xf00000},
+    {.name = "clr.b abs.l into a device", .words = {0x4239, 0x00f0, 0x0400},
+     .fault = JW_FAULT_ADDRESS, .address = 0xf00400},
+    {.name = "clr.w abs.l into the palette", .words = {0x4279, 0x00f0, 0x0400},
+     .fault = JW_FAULT_ADDRESS, .address = 0xf00400},
+    {.name = "clr.l (A0)+ into a device leaves A0", .words = {0x4298}, .regs = {{A0, 0xf00400}},
+     .fault = JW_FAULT_ADDRESS, .address = 0xf00400},
+    {.name = "tst.l (A0)+ from an unmapped device leaves A0", .words = {0x4a98}, .regs = {{A0, 0xf00000}},
+     .fault = JW_FAULT_ADDRESS, .address = 0xf00000},
+    {.name = "clr.w abs.w to an odd address", .words = {0x4278, 0x1801},
+     .fault = JW_FAULT_ADDRESS, .address = 0x1801},
+    {.name = "move.l A0,abs.w to a sign-extended address outside the map", .words = {0x21c8, 0x8000},
+     .fault = JW_FAULT_ADDRESS, .address = 0xffff8000},
+    {.name = "move.w D0,abs.w to an odd address", .words = {0x31c0, 0x1801},
+     .fault = JW_FAULT_ADDRESS, .address = 0x1801},
+    {.name = "lea abs.w whose extension word is outside RAM", .words = {0x43f8}, .pc = 0x1ffffe,
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
     {.name = "movem push below address zero", .words = {0x48e7, 0xe000}, .regs = {{A7, 8}},
      .fault = JW_FAULT_ADDRESS, .address = 0xfffffffc},
     {.name = "movem pop past the end of RAM", .words = {0x4cd8, 0x0007}, .regs = {{A0, 0x1ffff8}},
@@ -602,6 +997,9 @@ static const failure failures[] = {
      .fault = JW_FAULT_ADDRESS, .address = 0xfffffffe},
     {.name = "move.l D0,-(A7) whose successor is outside RAM", .words = {0x2f00}, .pc = 0x1ffffe,
      .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "movea.l (A7),A1 from an unmapped device faults atomically", .words = {0x2257},
+     .regs = {{A7, 0xf00000}, {A1, 0x12345678}},
+     .fault = JW_FAULT_ADDRESS, .address = 0xf00000},
     {.name = "clr.l whose successor is outside RAM", .words = {0x42a7}, .pc = 0x1ffffe,
      .fault = JW_FAULT_ADDRESS, .address = 0x200000},
     {.name = "jsr to an odd target", .words = {0x4e90}, .regs = {{A0, 0x1001}},
@@ -645,86 +1043,6 @@ static const failure failures[] = {
     {.name = "move to SR with $0000", .words = {0x46fc, 0x0000}, .fault = JW_FAULT_STATUS, .address = 0x1002},
 };
 
-static uint32_t *register_field(jw_state *s, unsigned reg)
-{
-    if (reg <= D7) return &s->d[reg-D0];
-    if (reg <= A6) return &s->a[reg-A0];
-    return &s->sp;
-}
-static void store(jw_machine *m, uint32_t address, uint32_t width, uint32_t value)
-{
-    uint32_t i;
-    for (i = 0; i < width; ++i) m->ram[address+i] = (uint8_t)(value >> (8*(width-1-i)));
-}
-static void set_up(jw_machine *m, uint32_t profile, const uint16_t *words, unsigned count, uint32_t sr)
-{
-    unsigned i;
-    m->profile_id = profile;
-    (void)jw_machine_reset(m);
-    m->state.content = JW_LOADED;
-    memcpy(m->state.d, base_d, sizeof(base_d));
-    memcpy(m->state.a, base_a, sizeof(base_a));
-    m->state.sp = 0x8000;
-    m->state.pc = 0x1000;
-    m->state.sr = sr;
-    for (i = 0; i < count; ++i) store(m, 0x1000+2*i, 2, words[i]);
-}
-static const jw_input pressed = {{JW_PAD_A, JW_PAD_B}};
-/* One step that must fault with `fault` and change nothing but the fault fields. */
-static int failed_atomic(jw_machine *m, jw_machine *before, jw_fault fault)
-{
-    jw_advance_result r;
-    memcpy(before, m, sizeof(*before));
-    CHECK(jw_machine_advance(m, 1, &pressed, &r) == JW_GUEST_FAULT && !r.actual_steps);
-    CHECK(m->state.fault == fault && m->state.fault_pc == before->state.pc);
-    before->state.fault = m->state.fault;
-    before->state.fault_pc = m->state.fault_pc;
-    before->state.fault_address = m->state.fault_address;
-    before->state.fault_opcode = m->state.fault_opcode;
-    before->state.fault_opcode_valid = m->state.fault_opcode_valid;
-    CHECK(same_machine(m, before));
-    return 0;
-}
-static int run_row(jw_machine *m, jw_machine *expected, const row *r, uint32_t profile)
-{
-    jw_advance_result result;
-    unsigned i;
-    set_up(m, profile, r->words, 5, r->sr);
-    for (i = 0; i < 2 && r->regs[i].reg; ++i) *register_field(&m->state, r->regs[i].reg) = r->regs[i].value;
-    for (i = 0; i < 16 && r->ram[i].width; ++i) store(m, r->ram[i].address, r->ram[i].width, r->ram[i].value);
-    if (profile == JW_PROFILE_DIAGNOSTIC_NTSC && r->diagnostic != SAME)
-        return failed_atomic(m, expected, r->diagnostic == STATUS ? JW_FAULT_STATUS : JW_FAULT_UNSUPPORTED_OPCODE);
-    memcpy(expected, m, sizeof(*expected));
-    for (i = 0; i < 16 && r->regs_after[i].reg; ++i)
-        *register_field(&expected->state, r->regs_after[i].reg) = r->regs_after[i].value;
-    for (i = 0; i < 16 && r->ram_after[i].width; ++i)
-        store(expected, r->ram_after[i].address, r->ram_after[i].width, r->ram_after[i].value);
-    expected->state.sr = r->sr_after;
-    expected->state.pc = r->pc_after;
-    expected->state.stopped = r->words[0] == 0x4e72;
-    memcpy(expected->state.pads, pressed.pads, sizeof(expected->state.pads));
-    ++expected->state.total_steps;
-    ++expected->state.retired_instructions;
-    ++expected->state.virtual_ticks;
-    CHECK(jw_machine_advance(m, 1, &pressed, &result) == JW_OK && result.retired_instructions == 1);
-    CHECK(same_machine(m, expected));
-    return 0;
-}
-
-static int run_failure(jw_machine *m, jw_machine *before, const failure *f, uint32_t profile)
-{
-    unsigned i;
-    set_up(m, profile, f->words, 3, 0x271f);
-    for (i = 0; i < 2 && f->regs[i].reg; ++i) *register_field(&m->state, f->regs[i].reg) = f->regs[i].value;
-    if (f->ram[0].width) store(m, f->ram[0].address, f->ram[0].width, f->ram[0].value);
-    if (f->pc) {
-        m->state.pc = f->pc;
-        store(m, f->pc, 2, f->words[0]);
-    }
-    CHECK(!failed_atomic(m, before, f->fault));
-    CHECK(m->state.fault_address == f->address);
-    return 0;
-}
 /* MOVE to SR lowers the mask; a pending TOM interrupt then pushes the stored
  * value and RTE accepts it. */
 static int interrupt_after_move_to_status(jw_machine *m, uint32_t profile)
@@ -756,7 +1074,7 @@ static int rte_refuses_unused_bit(jw_machine *m, jw_machine *before, uint32_t pr
     return 0;
 }
 
-/* --expect-wrong and --drop-pair are negative controls; each must exit 1. */
+/* --expect-wrong, --drop-pair and --drop-extra are negative controls; each must exit 1. */
 int main(int argc, char **argv)
 {
     const jw_config config = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD};
@@ -766,7 +1084,9 @@ int main(int argc, char **argv)
     int covered[PAIRS] = {0};
     int expect_wrong = argc == 2 && !strcmp(argv[1], "--expect-wrong");
     int drop_pair = argc == 2 && !strcmp(argv[1], "--drop-pair");
-    CHECK(argc == 1 || expect_wrong || drop_pair);
+    int drop_extra = argc == 2 && !strcmp(argv[1], "--drop-extra");
+    int extra_covered[BASELINE_EXTRAS] = {0};
+    CHECK(argc == 1 || expect_wrong || drop_pair || drop_extra);
     CHECK(PAIRS == 85);
     CHECK(other && jw_machine_create(&config, &m) == JW_OK);
     /* Appended to jw_fault, so the earlier values keep their numbers. */
@@ -774,7 +1094,8 @@ int main(int argc, char **argv)
     for (i = 0; i < sizeof(rows)/sizeof(rows[0]); ++i) {
         row checked = rows[i];
         if (drop_pair && pair_matches(&pairs[0], checked.words[0])) continue;
-        if (expect_wrong && !i) ++checked.regs_after[0].value;
+        if (drop_extra && breadth_matches(&baseline_extras[0], checked.words[0])) continue;
+        if (expect_wrong && !i) checked.sr_after ^= 1u;
         for (profile = 1; profile <= 3; ++profile)
             if (run_row(m, other, &checked, profile)) {
                 if (expect_wrong && !i) fprintf(stderr, "wrong_expectation\n");
@@ -785,10 +1106,16 @@ int main(int argc, char **argv)
                 return 1;
             }
         for (j = 0; j < PAIRS; ++j) covered[j] |= pair_matches(&pairs[j], checked.words[0]);
+        for (j = 0; j < BASELINE_EXTRAS; ++j) extra_covered[j] |= breadth_matches(&baseline_extras[j], checked.words[0]);
     }
     for (j = 0; j < PAIRS; ++j)
         if (!covered[j]) {
             fprintf(stderr, "pair_uncovered %s\n", pairs[j].name);
+            return 1;
+        }
+    for (j = 0; j < BASELINE_EXTRAS; ++j)
+        if (!extra_covered[j]) {
+            fprintf(stderr, "extra_uncovered %s\n", baseline_extras[j].name);
             return 1;
         }
     for (i = 0; i < sizeof(unlisted)/sizeof(unlisted[0]); ++i)

@@ -1,0 +1,152 @@
+# What Jaggywar supports
+
+The native API is experimental (version 2, no stable ABI). This page is the
+single place that states the support boundary; the finer detail lives in the
+linked documents, and a statement here is no wider than those documents.
+
+## Boot and content
+
+**Supported:** development direct load. A JGD1 envelope ([format](direct-load.md))
+is admitted through the native API into profile 1 (diagnostic), profile 2
+(160×120), profile 3 (320×240), profile 4 (160×120 with guest-visible
+exceptions) or profile 5 (160×120 TOM time base with exceptions), with the
+entry address and the initial supervisor stack taken from the envelope. The
+authored assembly guests and the compiled C guest all run this way. Profiles 4
+and 5 are development profiles for guests that take 68000 exceptions and use
+user mode. The native API, `jaggywar-headless`, guest wrapper and
+compiled-guest recipe offer them; the SDL host and libretro core keep using
+profile 2.
+
+**Not supported:** retail boot (profiles 4 and 5 included), reset vectors, ROM or security firmware, any
+firmware or BIOS image, cartridge decoding, and loading historical .jag, COFF or
+ELF files. No firmware, retail game, save or vendor SDK material is bundled or
+needed. The compiled C guest does ship third-party MIT-0 sources; the
+[development guide](development-guest.md#compiled-c-guest) names them.
+
+## Video standard
+
+**Supported:** raw software output fields from the selected Object Processor
+bitmap subset: 16×2 on profile 1, 160×120 indexed or RGB16 on profiles 2 and 4
+and 320×240 RGB16 on profile 3. Profile 5 provides a fixed synthetic TOM time
+base, a bounded 160×120 STOP window and an opaque RGB16 capture path. The full
+[profile-5 contract](native-contract.md#profile-5-tom-time-base) documents its
+register policy and field-output boundary.
+
+**Not supported:** no hardware PAL or NTSC raster, clock, refresh rate or
+interlace behavior is modeled or claimed. Profile 5's software clock does not
+qualify physical timing. The NTSC in profile 1's name is a development target
+name, not evidence. Steps and ticks are software units.
+
+## Cartridge and EEPROM
+
+**Supported:** nothing. A cartridge-kind span given to `jw_machine_media_import`
+returns `JW_UNSUPPORTED`; media export and snapshot import or export also return
+unsupported, and nothing is written.
+
+**Not supported:** cartridge ROM mapping or boot, EEPROM, any persistent save
+and snapshots.
+
+## Controls
+
+**Supported:** logical input only. The caller supplies two pad masks. Each port
+has the 21 standard digital controls (direction pad, A, B, C, Option, Pause,
+digits 0 to 9, star and hash) through the active-low matrix described in the
+[A/V contract](av-diagnostic.md#standard-digital-matrix), latched on committed
+work. The only host input mappings are the SDL host's (Left, Right, A, P, R,
+Escape) and the libretro core's (RetroPad A, Left, Right). Both hosts pass them
+to whatever profile-2 guest they run, and only the Catch game is qualified with
+them.
+
+**Not supported:** analog or any other controller type, electrical or physical
+timing, and a remapping interface.
+
+## Accessories and expansions
+
+**Supported:** none.
+
+**Not supported:** Jaguar CD, link or network hardware, and any other
+peripheral or expansion. Retail cartridge Jaguar, Jaguar CD, CoJag arcade,
+prototypes and development hardware are separate targets, and none of the last
+four is a target of the current profiles.
+
+## Graphics and audio hardware
+
+**Supported:** the selected Object Processor video subset, the selected JERRY
+serial raw audio, and the TOM timer interrupt path. Profile 5 adds a bounded
+synthetic TOM time base, guest-readable VI pending state, independent INT1
+enable and acknowledgment, and level-2 delivery through vector 64. Its fixed
+STOP-window and opaque RGB16 field output remain bounded to the documented
+synthetic contract. On profiles 2, 3 and 4 a 16-bit write to the background
+register and 32-bit zero writes to the GPU and DSP control registers are
+accepted and discarded.
+
+**Not supported:** GPU, DSP and blitter behavior, interrupt arbitration or bus
+stalls, background color outside the profile-5 BGEN fill, and physical audio or
+video accuracy. Profile 5's one-value STOP fill does not model the general
+background generator. Its programmed VI values and field rollover are software
+clock checks, not physical raster qualification; see the [profile-5 contract](native-contract.md#profile-5-tom-time-base).
+
+## The 68000 CPU
+
+The CPU is partial.
+
+<!-- jw:cpu-summary:begin -->
+The partial CPU decoder accepts 26,335 of the 65,536 opcode words on profiles 2 and 3 (26,332 legal and 3 privileged), 2,733 on profile 1 and 26,896 on profile 4 (26,822 legal and 74 privileged), which is 561 more than profiles 2 and 3.
+The Programmer's Reference Manual defines 19,480 further legal or privileged words for the plain MC68000 that profiles 2 and 3 do not accept; they are unimplemented and fault there, and profile 4 implements 561 of them.
+The other 19,721 words are illegal (11,529), line-A (4,096) or line-F (4,096) and fault too on profiles 1 to 3.
+On profiles 1 to 3 every word that is not accepted faults with `JW_FAULT_UNSUPPORTED_OPCODE` and changes nothing but the fault record.
+
+On profile 4 the 11,529 illegal words raise vector 4, the 4,096 line-A words vector 10 and the 4,096 line-F words vector 11, and in user mode each of the 75 privileged words raises vector 8.
+The 18,919 legal or privileged words it does not accept in supervisor mode, RESET among them, still fault with `JW_FAULT_UNSUPPORTED_OPCODE` and change nothing but the fault record.
+The 561 words it adds are covered by 35 form rows of `tests/cpu_exceptions.h` besides 7 rows for the exception classes, and each added word matches exactly one form row.
+
+The accepted set is covered by 742 form rows: 85 pairs of `tests/cpu_pairs.h` and 657 further rows, of which 506 carry a pinned corpus case and 359 a hand-derived vector.
+Every accepted word matches a row, every row matches an accepted word, and the classification is the manual-derived table described under Opcode classification in the native contract.
+
+Not-implemented instructions, meaning manual instruction names with at least one legal or privileged word that is not accepted (an instruction listed here may still be partly implemented): ADD, ADDA, ADDI, ADDQ, ANDI to SR, Bcc, CHK, CMP, CMPA, CMPI, CMPM, DBcc, DIVU, EORI to SR, JSR, MOVE, MOVE USP, MOVE from SR, MOVE to SR, MOVEA, MOVEM, MULU, NEG, ORI to SR, PEA, RESET, SUB, SUBA, SUBI, SUBQ, TRAP.
+
+Not-implemented instructions on profile 4, by the same definition: ADD, ADDA, ADDI, ADDQ, Bcc, CMP, CMPA, CMPI, CMPM, DBcc, DIVU, JSR, MOVE, MOVEA, MOVEM, MULU, NEG, PEA, RESET, SUB, SUBA, SUBI, SUBQ.
+<!-- jw:cpu-summary:end -->
+
+**Supported:** exactly the instruction and addressing-mode forms listed in the
+[native contract](native-contract.md#work-input-and-output) (profiles 2 and 3
+accept the list there; profile 1 accepts a narrower diagnostic subset), plus
+STOP, RTE and the TOM timer interrupt entry.
+
+On profile 4 the supported set also includes guest-visible exceptions: TRAP
+#0 to #15, TRAPV, CHK.W and divide by zero, illegal, line-A and line-F words and the
+privilege violation, each delivered through the vector table with the manual's
+six-byte frame, in supervisor and user mode with banked stack pointers, plus the
+supervisor forms that go with them (MOVE to and from SR, MOVE USP, ORI, ANDI and
+EORI to SR) and RTE. The [profile 4 section](native-contract.md#profile-4-guest-visible-exceptions)
+gives the vectors, the frame, the failed-delivery fault and the choices made where
+the manual is silent.
+
+**Not supported:** on profiles 1 to 3 every encoding outside the list faults with
+`JW_FAULT_UNSUPPORTED_OPCODE`, changes nothing but the fault record, and is not
+taken as a 68000 exception; user mode, trace, TRAP and the other exception vectors
+are not supported there. On profile 4 the legal or privileged words it does not
+accept (RESET among them) fault the same way. Address-error and bus-error frames,
+trace, interrupt priority changes, the full instruction set and cycle or bus
+timing are not supported on any profile. A public
+test, `tests/test_compiled_image.c`, decodes the recorded compiled C image and
+requires each of its instructions to match a listed instruction and
+addressing-mode pair.
+
+## Hosts and platforms
+
+**Supported:** the C API and `jaggywar-headless` on POSIX; `jaggywar-host`
+(SDL3 3.4.10, macOS arm64 desktop) and the Linux x86-64 libretro core, both of
+which create profile 2 and run profile-2 guests. Only the Catch game has been
+qualified on them. That is a statement about evidence, not a restriction the
+code enforces, since neither host identifies a guest. See
+[native play](native-play.md) and [libretro](libretro.md).
+
+**Not supported:** Windows runtime file access (the host admission route is
+refused as unavailable), display timing, and any other host.
+
+## Reading this page
+
+Software semantics and repeatability are separate from physical accuracy. See
+[reproducible evidence](reproducible-evidence.md) for what each check does and
+does not establish.

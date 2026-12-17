@@ -3,6 +3,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <inttypes.h>
+#ifndef JW_SOURCE_COMMIT
+#define JW_SOURCE_COMMIT "unknown"
+#endif
 typedef struct smoke {uint64_t boundary,field,calls,calls_at_quit;bool injected,started,moved,black,quit,background_policy,owned_input_focus;int drawable_width,drawable_height;uint8_t frame[JW_HOST_FRAME_BYTES];} smoke;
 static void machine_call(void *data){smoke *s=data;s->calls++;}
 static void accepted_quit(void *data){smoke *s=data;s->quit=true;s->calls_at_quit=s->calls;}
@@ -85,7 +88,7 @@ int jw_host_verify_window(const char *path)
     }
     printf("{\"schema\":1,\"passed\":true,\"video_driver\":\"%s\",\"shown\":true,\"audio_driver\":\"%s\",\"started\":true,\"moved\":true,\"fields\":%"PRIu64",\"pairs\":%"PRIu64",\"presents\":%"PRIu64",\"readbacks\":%"PRIu64",\"audio_frames\":%"PRIu64",\"nonzero_frames\":%"PRIu64",\"ticks\":%"PRIu64",\"calls\":%"PRIu64",\"queue_high_bytes\":%u,\"device_rate\":%d,\"device_channels\":%d,\"device_format\":%u,\"device_frames\":%d,\"elapsed_ns\":%"PRIu64",\"cleanup_mask\":%"PRIu64",\"calls_after_quit\":%"PRIu64",",
         r.cocoa?"cocoa":"dummy",r.dummy_audio?"dummy":"external",r.fields,r.pairs,r.presents,r.readbacks,r.audio_frames,r.nonzero_frames,r.ticks,r.calls,r.queue_high_bytes,r.device_spec.freq,r.device_spec.channels,(unsigned)r.device_spec.format,r.device_frames,r.elapsed_ns,r.cleanup_mask,r.calls_after_quit);
-    printf("\"background_policy\":%s,\"owned_input_focus\":%s,",script.background_policy?"true":"false",script.owned_input_focus?"true":"false");
+    printf("\"background_policy\":%s,\"owned_input_focus\":%s,\"commit\":\"%s\",",script.background_policy?"true":"false",script.owned_input_focus?"true":"false",JW_SOURCE_COMMIT);
     printf("\"api_version\":2,\"profile_id\":2,\"sdl_compiled\":%d,\"sdl_runtime\":%d,\"uploads\":%"PRIu64",\"drawable_width\":%d,\"drawable_height\":%d,\"raw_rate\":1500,\"rate_numerator\":48000,\"rate_denominator\":32,\"period_ticks\":2048,\"span_frames\":32,\"silence\":\"absolute-gaps\",\"tail\":\"finite-interval\",",SDL_VERSION,SDL_GetVersion(),r.uploads,script.drawable_width,script.drawable_height);
     printf("\"metrics\":{\"max_budget\":%u,\"max_lead_ticks\":%"PRIu64",\"max_pending_lead_ticks\":%"PRIu64",\"max_pump_gap_ns\":%"PRIu64",\"pauses\":%"PRIu64",\"focus_pauses\":%"PRIu64",\"stalls\":%"PRIu64",\"waits\":%"PRIu64",\"no_output_calls\":%"PRIu64",\"frame_intervals_ns\":[",r.max_budget,r.max_lead_ticks,r.max_pending_lead_ticks,r.max_pump_gap_ns,r.pauses,r.focus_pauses,r.stalls,r.waits,r.no_output_calls);
     {uint32_t i;for(i=0;i<r.interval_count;i++)printf("%s%"PRIu64,i?",":"",r.frame_intervals_ns[i]);

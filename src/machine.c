@@ -1,21 +1,28 @@
 #include "cpu.h"
+#include "legality.h"
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
 _Static_assert(CHAR_BIT == 8, "Jaggywar requires 8-bit bytes");
 _Static_assert(sizeof(uint32_t) == 4 && sizeof(uint64_t) == 8, "integer widths");
+_Static_assert(JW_HANDOFF_TIMED_HEADER_BYTES == JW_HANDOFF_HEADER_BYTES +
+               2u * (JW_TOM_TIMING_REGISTERS + 2u), "timed handoff header layout");
 
 #ifdef JW_TESTING
 extern void *jw_test_allocate(size_t size);
 #endif
 
 static const jw_profile_desc profiles[] = {
-    {JW_PROFILE_DIAGNOSTIC_NTSC, "jaggywar-diagnostic-ntsc", 16, 2, 0, 0, 0},
+    {JW_PROFILE_DIAGNOSTIC_NTSC, "jaggywar-diagnostic-ntsc", 16, 2, 0, 0, 0, 0},
     {JW_PROFILE_DEVELOPMENT_DIRECT_LOAD, "jaggywar-development-direct-load", 160, 120, 1,
-     UINT64_C(0x0000000280a0c000), UINT64_C(0x000100014050b000)},
+     UINT64_C(0x0000000280a0c000), UINT64_C(0x000100014050b000), 0},
     {JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_320X240, "jaggywar-development-direct-load-320x240", 320, 240, 1,
-     UINT64_C(0x000000050140c000), 0}
+     UINT64_C(0x000000050140c000), 0, 0},
+    {JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_EXCEPTIONS, "jaggywar-development-direct-load-exceptions", 160, 120, 1,
+     UINT64_C(0x0000000280a0c000), UINT64_C(0x000100014050b000), 1},
+    {JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM, "jaggywar-development-direct-load-tom", 160, 120, 1,
+     UINT64_C(0x0000000280a0c000), 0, 1}
 };
 const jw_profile_desc *jw_profile_lookup(uint32_t id)
 {
@@ -65,7 +72,49 @@ jw_status jw_machine_create(const jw_config *config, jw_machine **out)
     if (*out) (*out)->profile_id = config->profile_id;
     return *out ? JW_OK : JW_OUT_OF_MEMORY;
 }
-void jw_machine_destroy(jw_machine *machine) { free(machine); }
+void jw_machine_destroy(jw_machine *machine)
+{
+    if (machine) free(machine->handoff);
+    free(machine);
+}
+
+jw_status jw_machine_load_cartridge_handoff(jw_machine *machine, const uint8_t *bytes, size_t size)
+{
+    if (!machine || !bytes) return JW_INVALID_ARGUMENT;
+    if (machine->profile_id != JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM) return JW_UNSUPPORTED_PROFILE;
+    if (size > JW_HANDOFF_TIMED_CONTENT_BYTES) return JW_LIMIT_EXCEEDED;
+    if (size < 4) return JW_MALFORMED_CONTENT;
+    const int timed = !memcmp(bytes, "JWH2", 4);
+    if (!timed && memcmp(bytes, "JWH1", 4)) return JW_UNSUPPORTED_FORMAT;
+    const uint32_t header = timed ? JW_HANDOFF_TIMED_HEADER_BYTES : JW_HANDOFF_HEADER_BYTES;
+    if (size != header + JW_ARENA_BYTES + JW_HANDOFF_ROM_BYTES) return JW_MALFORMED_CONTENT;
+
+    const uint32_t sp = be32(bytes + 64), inactive_sp = be32(bytes + 68);
+    const uint32_t pc = be32(bytes + 72), sr = be32(bytes + 76);
+    const uint8_t *ram = bytes + header;
+    if ((sp & 1u) || sp > JW_ARENA_BYTES || (inactive_sp & 1u) || inactive_sp > JW_ARENA_BYTES ||
+        (pc & 1u) || pc < JW_HANDOFF_ROM_BASE || pc - JW_HANDOFF_ROM_BASE > JW_HANDOFF_ROM_BYTES - 2u ||
+        (sr & ~UINT32_C(0x271f)) || be32(bytes + 80) || be32(ram) != sp || be32(ram + 4) != pc)
+        return JW_MALFORMED_CONTENT;
+    if (timed) {
+        const uint8_t *timing = bytes + JW_HANDOFF_HEADER_BYTES;
+        for (size_t n = 0; n < JW_TOM_TIMING_REGISTERS; ++n) {
+            const uint16_t mask = n == JW_TOM_HP || n == JW_TOM_HVS ? 0x3ffu : 0x7ffu;
+            if (be16(timing + 2*n) > mask) return JW_MALFORMED_CONTENT;
+        }
+        if (be16(timing + 2*JW_TOM_TIMING_REGISTERS) > 0x3ffu) return JW_MALFORMED_CONTENT;
+        const uint16_t vi = be16(timing + 2*(JW_TOM_TIMING_REGISTERS+1));
+        if (vi > 0x7ffu || (vi && !(vi&1u))) return JW_MALFORMED_CONTENT;
+    }
+
+    uint8_t *handoff = malloc(size);
+    if (!handoff) return JW_OUT_OF_MEMORY;
+    memcpy(handoff, bytes, size);
+    free(machine->handoff);
+    machine->handoff = handoff;
+    machine->handoff_header_bytes = header;
+    return jw_machine_reset(machine);
+}
 jw_status jw_machine_load(jw_machine *machine, const uint8_t *bytes, size_t size)
 {
     uint32_t load, entry, stack, count;
@@ -87,6 +136,9 @@ jw_status jw_machine_load(jw_machine *machine, const uint8_t *bytes, size_t size
     if ((stack & 1) || stack < 0x1004 || stack > JW_ARENA_BYTES) return JW_MALFORMED_CONTENT;
     /* No operation below this point can fail. Input must be disjoint from the
      * instance allocation, as documented by the public load contract. */
+    free(machine->handoff);
+    machine->handoff = NULL;
+    machine->handoff_header_bytes = 0;
     memset(machine->payload, 0, sizeof(machine->payload));
     memcpy(machine->payload, bytes + 32, count);
     memset(&machine->state, 0, sizeof(machine->state));
@@ -100,6 +152,27 @@ jw_status jw_machine_load(jw_machine *machine, const uint8_t *bytes, size_t size
 jw_status jw_machine_reset(jw_machine *machine)
 {
     if (!machine) return JW_INVALID_ARGUMENT;
+    if (machine->handoff) {
+        const uint8_t *bytes = machine->handoff;
+        memset(&machine->state, 0, sizeof(machine->state));
+        machine->state.content = JW_LOADED;
+        for (size_t n = 0; n < 8; ++n) machine->state.d[n] = be32(bytes + 4 + 4*n);
+        for (size_t n = 0; n < 7; ++n) machine->state.a[n] = be32(bytes + 36 + 4*n);
+        machine->state.sp = machine->state.initial_stack = be32(bytes + 64);
+        machine->state.inactive_sp = be32(bytes + 68);
+        machine->state.pc = machine->state.entry_address = be32(bytes + 72);
+        machine->state.sr = be32(bytes + 76);
+        memcpy(machine->ram, bytes + machine->handoff_header_bytes, sizeof(machine->ram));
+        jw_devices_reset(machine);
+        if (machine->handoff_header_bytes == JW_HANDOFF_TIMED_HEADER_BYTES) {
+            const uint8_t *timing = bytes + JW_HANDOFF_HEADER_BYTES;
+            for (size_t n = 0; n < JW_TOM_TIMING_REGISTERS; ++n)
+                machine->devices.tom_timing[n] = be16(timing + 2*n);
+            machine->devices.tom_heq = be16(timing + 2*JW_TOM_TIMING_REGISTERS);
+            machine->devices.vi_compare = be16(timing + 2*(JW_TOM_TIMING_REGISTERS+1));
+        }
+        return JW_OK;
+    }
     memset(machine->ram, 0, sizeof(machine->ram));
     jw_devices_reset(machine);
     machine->state.pc = machine->state.entry_address;
@@ -120,6 +193,7 @@ jw_status jw_machine_reset(jw_machine *machine)
     machine->state.fault = JW_FAULT_NONE;
     machine->state.fault_pc = machine->state.fault_address = 0;
     machine->state.fault_opcode = machine->state.fault_opcode_valid = 0;
+    machine->state.inactive_sp = 0;
     if (machine->state.content == JW_LOADED) {
         memcpy(machine->ram + machine->state.load_address, machine->payload, machine->state.payload_bytes);
     }
@@ -178,6 +252,11 @@ static void tom_write(jw_tom_state *tom, uint32_t address, uint32_t value, int *
         if (value & 0x800) tom->pending = 0;
     } else if (address == 0xf000e2) tom->priority_restored = 1;
 }
+static void vi_write(jw_devices *devices, uint32_t value)
+{
+    devices->vi_enabled = (value & 1u) != 0;
+    if (value & 0x0100u) devices->vi_pending = 0;
+}
 #endif
 static void tom_tick(jw_tom_state *tom, int restarted)
 {
@@ -191,19 +270,50 @@ static int cpu_step(jw_machine *machine, const jw_input *input, int *timer_resta
     jw_state next = machine->state;
     uint32_t pc = next.pc, op = 0, address = pc, width = 0, value = 0;
     jw_fault fault = JW_FAULT_ADDRESS;
-    int valid_opcode = 0, development = 0;
+    int valid_opcode = 0, development = 0, pending = 0;
+    jw_exception raised = {0, 0};
     jw_writes writes;
     unsigned i;
     const jw_profile_desc *profile = jw_profile_lookup(machine->profile_id);
     writes.count = 0;
     next.pads[0] = input->pads[0]; next.pads[1] = input->pads[1];
-    if ((next.sr & 0x2000) == 0 || (next.sr & ~UINT32_C(0x271f))) { fault = JW_FAULT_STATUS; goto fail; }
-    if (!mem_extent(pc, 2)) goto fail;
+    /* A profile with exceptions has a user mode: S may be clear. */
+    if ((!profile->exceptions && (next.sr & 0x2000) == 0) || (next.sr & ~UINT32_C(0x271f))) { fault = JW_FAULT_STATUS; goto fail; }
+    if (!mem_read_extent(machine, pc, 2)) goto fail;
     op = mem_read(machine, pc, 2); valid_opcode = 1;
     next.pc = pc+2;
-    if (profile->development) {
-        development=jw_development_step(machine,&next,op,&address,&writes,&fault);
-        if (development<0) goto fail;
+    if (profile->exceptions) {
+        if ((next.sr & 0x2000) == 0 && jw_word_privileged((uint16_t)op)) {
+            /* The privilege violation comes before any decode or operand read and
+             * stacks the address of the instruction itself. */
+            raised.vector = 8; raised.pc = pc;
+            pending = 1; development = 1;
+        } else if (jw_word_line_a((uint16_t)op) || jw_word_line_f((uint16_t)op) || jw_word_illegal((uint16_t)op)) {
+            /* Line-A, line-F and illegal words stack the address of the word. */
+            raised.vector = jw_word_line_a((uint16_t)op) ? 10 : jw_word_line_f((uint16_t)op) ? 11 : 4;
+            raised.pc = pc;
+            pending = 1; development = 1;
+        } else {
+            int done = jw_exception_step(machine, &next, op, &address, &writes, &fault, &raised);
+            if (done < 0) goto fail;
+            if (done == 2) pending = 1;
+            development = done > 0;
+        }
+    }
+    if (!development && profile->development) {
+        development = jw_development_step(machine, &next, op, &address, &writes, &fault);
+        if (development < 0) {
+            /* A zero divisor is an exception where the profile has them. */
+            if (!profile->exceptions || fault != JW_FAULT_DIVIDE_BY_ZERO) goto fail;
+            /* DIVS and DIVU clear C. Preserve the undefined N, Z and V bits. */
+            next.sr &= ~UINT32_C(1);
+            raised.vector = 5; raised.pc = next.pc;
+            pending = 1; development = 1;
+        }
+    }
+    if (pending && !jw_exception_enter(machine, &next, &writes, &raised, &address)) {
+        fault = JW_FAULT_EXCEPTION_DELIVERY;
+        goto fail;
     }
     if (development) {
         /* Candidate already validated; share the single commit path below. */
@@ -213,7 +323,7 @@ static int cpu_step(jw_machine *machine, const jw_input *input, int *timer_resta
         jw_move_flags(&next, value, UINT32_C(0x80000000));
     } else if ((op & 0xfff8) == 0x23c0) {
         address = pc+2;
-        if (!mem_extent(address, 4)) goto fail;
+        if (!mem_read_extent(machine, address, 4)) goto fail;
         address = mem_read(machine, address, 4); width = 4;
         value = next.d[op & 7];
         if (!jw_bus_writable(machine, address, width, value)) goto fail;
@@ -222,7 +332,7 @@ static int cpu_step(jw_machine *machine, const jw_input *input, int *timer_resta
     } else if (op == 0x33fc || op == 0x23fc) {
         uint32_t immediate_width = op == 0x33fc ? 2u : 4u;
         address = pc+2;
-        if (!mem_extent(address, immediate_width+4)) goto fail;
+        if (!mem_read_extent(machine, address, immediate_width+4)) goto fail;
         value = mem_read(machine, address, immediate_width);
         address = mem_read(machine, pc+2+immediate_width, 4); width = immediate_width;
         if (!jw_bus_writable(machine, address, width, value)) goto fail;
@@ -231,7 +341,7 @@ static int cpu_step(jw_machine *machine, const jw_input *input, int *timer_resta
     } else if ((op & 0xf1ff) == 0x3039 || (op & 0xf1ff) == 0x2039) {
         uint32_t n = (op >> 9) & 7, size = (op & 0x1000) ? 2u : 4u;
         address = pc+2;
-        if (!mem_extent(address, 4)) goto fail;
+        if (!mem_read_extent(machine, address, 4)) goto fail;
         address = mem_read(machine, address, 4);
         if (!jw_bus_read(machine, &next, address, size, &value)) goto fail;
         next.d[n] = size == 2 ? (next.d[n] & UINT32_C(0xffff0000)) | value : value;
@@ -256,14 +366,14 @@ static int cpu_step(jw_machine *machine, const jw_input *input, int *timer_resta
         uint32_t displacement = op & 0xff, target;
         if (!displacement) {
             address = pc+2;
-            if (!mem_extent(address, 2)) goto fail;
+            if (!mem_read_extent(machine, address, 2)) goto fail;
             displacement = mem_read(machine, address, 2);
             if (displacement & 0x8000) displacement |= UINT32_C(0xffff0000);
             next.pc = pc+4;
         } else if (displacement & 0x80) displacement |= UINT32_C(0xffffff00);
         if ((op & 0xff00) == 0x6000 || !(next.sr & 4)) {
             target = pc+2+displacement; address = target;
-            if (!mem_extent(target, 2)) goto fail;
+            if (!mem_read_extent(machine, target, 2)) goto fail;
             next.pc = target;
         }
     } else if (op == 0x4e73) {
@@ -273,11 +383,11 @@ static int cpu_step(jw_machine *machine, const jw_input *input, int *timer_resta
         restored_sr = mem_read(machine, address, 2); restored_pc = mem_read(machine, address+2, 4);
         if (!(restored_sr & 0x2000) || (restored_sr & ~UINT32_C(0x271f))) { fault = JW_FAULT_STATUS; goto fail; }
         address = restored_pc;
-        if (!mem_extent(address, 2)) goto fail;
+        if (!mem_read_extent(machine, address, 2)) goto fail;
         next.pc = restored_pc; next.sr = restored_sr; next.sp += 6;
     } else if (op == 0x4e72) {
         address = pc+2;
-        if (!mem_extent(address, 2)) goto fail;
+        if (!mem_read_extent(machine, address, 2)) goto fail;
         value = mem_read(machine, address, 2);
         /* Development profiles store unimplemented bits as zero, as the 68000
          * does; the diagnostic profile refuses them. */
@@ -294,8 +404,12 @@ static int cpu_step(jw_machine *machine, const jw_input *input, int *timer_resta
         mem_write(machine, w->address, w->width, w->value);
 #else
         if (mem_extent(w->address, w->width)) mem_write(machine, w->address, w->width, w->value);
-        else if (w->address==0xf00050 || w->address==0xf00052 || w->address==0xf000e0 || w->address==0xf000e2)
+        else if (w->address==0xf00050 || w->address==0xf00052 || w->address==0xf000e2)
             tom_write(&next.tom, w->address, w->value, timer_restarted);
+        else if (w->address==0xf000e0) {
+            tom_write(&next.tom, w->address, w->value, timer_restarted);
+            if (machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM) vi_write(&machine->devices, w->value);
+        }
         else jw_devices_write(machine, &next, w->address, w->width, w->value);
 #endif
     }
@@ -309,13 +423,39 @@ fail:
     machine->state.fault_opcode_valid = (uint32_t)valid_opcode;
     return 0;
 }
+/* On a profile with exceptions the interrupt is vector 64: it enters supervisor
+ * mode through the one entry function (so a user-mode interrupt pushes its frame
+ * on the supervisor stack and banks the stack pointers), then raises the mask. A
+ * failed entry changes nothing but the fault record. */
+static int interrupt_enter(jw_machine *machine)
+{
+    jw_state next = machine->state;
+    jw_writes writes;
+    jw_exception raised;
+    uint32_t address = next.sp, i;
+    raised.vector = 64; raised.pc = next.pc;
+    writes.count = 0;
+    if (!jw_exception_enter(machine, &next, &writes, &raised, &address)) {
+        machine->state.fault = JW_FAULT_EXCEPTION_DELIVERY;
+        machine->state.fault_pc = machine->state.pc;
+        machine->state.fault_address = address;
+        machine->state.fault_opcode = machine->state.fault_opcode_valid = 0;
+        return 0;
+    }
+    next.sr = (next.sr & ~UINT32_C(0x0700)) | 0x0200;
+    next.stopped = 0; next.tom.priority_restored = 0;
+    for (i = 0; i < writes.count; ++i) mem_write(machine, writes.entry[i].address, writes.entry[i].width, writes.entry[i].value);
+    machine->state = next;
+    return 1;
+}
 static int interrupt_step(jw_machine *machine)
 {
     jw_state *s = &machine->state;
+    if (jw_profile_lookup(machine->profile_id)->exceptions) return interrupt_enter(machine);
     uint32_t target = mem_read(machine, 0x100, 4), frame = s->sp-6, address = s->sp;
     if (s->sp < 6 || !mem_extent(frame, 6)) goto fail;
     address = target;
-    if (!mem_extent(target, 2)) goto fail;
+    if (!mem_read_extent(machine, target, 2)) goto fail;
     mem_write(machine, frame, 2, s->sr);
     mem_write(machine, frame+2, 4, s->pc);
     s->sp = frame; s->pc = target; s->sr = (s->sr & ~UINT32_C(0x8700)) | 0x2200;
@@ -353,6 +493,7 @@ jw_status jw_machine_advance(jw_machine *machine, uint32_t steps, const jw_input
             {
                 int timer_restarted = 0;
                 if (((machine->state.tom.enabled && machine->state.tom.pending) ||
+                     (machine->profile_id == JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM && machine->devices.vi_enabled && machine->devices.vi_pending) ||
                      (machine->state.tom.object_enabled && machine->state.tom.object_pending)) && ((machine->state.sr >> 8) & 7) < 2) {
                     if (!interrupt_step(machine)) { out->status = JW_GUEST_FAULT; out->stop_reason = JW_STOP_GUEST_FAULT; break; }
                     ++machine->state.interrupt_entries; ++out->interrupt_entries;

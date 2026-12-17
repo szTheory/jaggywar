@@ -1,0 +1,8 @@
+# Files whose SHA-256 is compared with a recorded constant must stay
+# byte-exact on every checkout, whatever core.autocrlf or core.eol says.
+fixtures/** text eol=lf
+tests/data/** binary
+cmake/BuildDevelopmentGuest.cmake text eol=lf
+tools/wrap_guest.c text eol=lf
+*.hex text eol=lf
+*.jgd binary

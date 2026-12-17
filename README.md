@@ -1,13 +1,14 @@
 # Jaggywar
 
 An Atari Jaguar emulator project with one deterministic native machine and an
-original authored catch game. A narrow supervisor-mode 68000 subset, selected
+original authored catch game. A partial supervisor-mode 68000, selected
 TOM timer/interrupt/Object Processor video and JERRY serial output run the
 guest-owned rules, pixels and finite cues through experimental API 2/profile 2.
 The independent public replay checks the entire declared software output; the
 selected macOS host adds bounded shown-window presentation. Full CPU/device
 coverage, physical timing/playback, retail boot and general game compatibility
-remain unqualified.
+remain unqualified. The [support page](docs/supported.md) states what is and is
+not supported.
 
 Core prerequisites: a C11 compiler and CMake 3.20 or newer; no SDL, firmware,
 retail game or downloaded toolchain. Selected native-host qualification also
@@ -67,6 +68,25 @@ build/verify-debug/jaggywar-headless capture --profile 3 --content build/verify-
 
 The [native contract](docs/native-contract.md#320240-profile) describes
 selection and output. The SDL host and libretro core do not offer this profile.
+
+## Profile 4: guest-visible exceptions
+
+Profile 4 is an explicit native opt-in for guests that take 68000 exceptions: TRAP,
+TRAPV, CHK, divide by zero, illegal, line-A and line-F words and the privilege
+violation reach guest handlers through the vector table, with user and
+supervisor mode. Query it, then run the authored exceptions guest the canonical
+command builds:
+
+```sh
+build/verify-debug/jaggywar-headless profile --profile 4
+build/verify-debug/jaggywar-headless run --profile 4 --content build/verify-debug/exceptions.jgd --steps 1000000 --pad0 0 --pad1 0 --observe 12288:216
+```
+
+The guest takes twelve exceptions and stops after 232 software steps; the
+observed bytes are its log. The [native contract](docs/native-contract.md#profile-4-guest-visible-exceptions)
+defines the frame, the vectors, the failed-delivery fault and what is out of
+scope (address and bus errors, trace). The SDL host and libretro core do not offer
+this profile, and profiles 1 to 3 keep faulting on these conditions.
 
 ## Compiled C guest
 

@@ -1,0 +1,105 @@
+#ifndef JW_TEST_CPU_PAIRS_H
+#define JW_TEST_CPU_PAIRS_H
+#include <stdint.h>
+
+/* The listed instruction and addressing-mode pairs: 84 forms, with PEA split
+ * into its word and long absolute forms. Each needs at least one row above whose
+ * opcode word matches.
+ * The table is the coverage record. words is the instruction length in 16-bit
+ * words including extension words, which lets tests/test_compiled_image.c walk
+ * an image. */
+typedef struct { const char *name; uint16_t mask, value; uint8_t words; } pair;
+static const pair pairs[] = {
+    {"addal An,An", 0xf1f8, 0xd1c8, 1},
+    {"addal Dn,An", 0xf1f8, 0xd1c0, 1},
+    {"addil #imm,Dn", 0xfff8, 0x0680, 3},
+    {"addiw #imm,Dn", 0xfff8, 0x0640, 2},
+    {"addl (An),Dn", 0xf1f8, 0xd090, 1},
+    {"addl An,Dn", 0xf1f8, 0xd088, 1},
+    {"addl Dn,Dn", 0xf1f8, 0xd080, 1},
+    {"addl d16(An),Dn", 0xf1f8, 0xd0a8, 2},
+    {"addql #imm,An", 0xf1f8, 0x5088, 1},
+    {"addql #imm,abs.l", 0xf1ff, 0x50b9, 3},
+    {"addw Dn,Dn", 0xf1f8, 0xd040, 1},
+    {"andil #imm,Dn", 0xfff8, 0x0280, 3},
+    {"andl Dn,Dn", 0xf1f8, 0xc080, 1},
+    {"andl d16(An),Dn", 0xf1f8, 0xc0a8, 2},
+    {"asrl #imm,Dn", 0xf1f8, 0xe080, 1},
+    {"bccs", 0xff00, 0x6400, 1},
+    {"bcss", 0xff00, 0x6500, 1},
+    {"bgts", 0xff00, 0x6e00, 1},
+    {"blss", 0xff00, 0x6300, 1},
+    {"bnes", 0xff00, 0x6600, 1},
+    {"bpls", 0xff00, 0x6a00, 1},
+    {"bras", 0xff00, 0x6000, 1},
+    {"braw", 0xffff, 0x6000, 2},
+    {"btst #imm,Dn", 0xfff8, 0x0800, 2},
+    {"clrl -(An)", 0xfff8, 0x42a0, 1},
+    {"clrw Dn", 0xfff8, 0x4240, 1},
+    {"cmpal An,An", 0xf1f8, 0xb1c8, 1},
+    {"cmpil #imm,Dn", 0xfff8, 0x0c80, 3},
+    {"cmpiw #imm,Dn", 0xfff8, 0x0c40, 2},
+    {"cmpl An,Dn", 0xf1f8, 0xb088, 1},
+    {"cmpl d16(An),Dn", 0xf1f8, 0xb0a8, 2},
+    {"dbf Dn,label", 0xfff8, 0x51c8, 2},
+    {"divuw Dn,Dn", 0xf1f8, 0x80c0, 1},
+    {"jsr (An)", 0xfff8, 0x4e90, 1},
+    {"jsr abs.l", 0xffff, 0x4eb9, 3},
+    {"lea abs.l,An", 0xf1ff, 0x41f9, 3},
+    {"lea d16(An),An", 0xf1f8, 0x41e8, 2},
+    {"lea d8(An,Xn),An", 0xf1f8, 0x41f0, 2},
+    {"lsll #imm,Dn", 0xf1f8, 0xe188, 1},
+    {"lsrl #imm,Dn", 0xf1f8, 0xe088, 1},
+    {"moveal An,An", 0xf1f8, 0x2048, 1},
+    {"moveal Dn,An", 0xf1f8, 0x2040, 1},
+    {"moveaw #imm,An", 0xf1ff, 0x307c, 2},
+    {"moveb d16(An),(An)+", 0xf1f8, 0x10e8, 2},
+    {"movel #imm,Dn", 0xf1ff, 0x203c, 3},
+    {"movel #imm,abs.l", 0xffff, 0x23fc, 5},
+    {"movel (An)+,Dn", 0xf1f8, 0x2018, 1},
+    {"movel (An),Dn", 0xf1f8, 0x2010, 1},
+    {"movel An,(An)+", 0xf1f8, 0x20c8, 1},
+    {"movel An,-(An)", 0xf1f8, 0x2108, 1},
+    {"movel An,Dn", 0xf1f8, 0x2008, 1},
+    {"movel An,d16(An)", 0xf1f8, 0x2148, 2},
+    {"movel Dn,(An)", 0xf1f8, 0x2080, 1},
+    {"movel Dn,-(An)", 0xf1f8, 0x2100, 1},
+    {"movel Dn,Dn", 0xf1f8, 0x2000, 1},
+    {"movel Dn,abs.l", 0xfff8, 0x23c0, 3},
+    {"movel Dn,d16(An)", 0xf1f8, 0x2140, 2},
+    {"movel d16(An),Dn", 0xf1f8, 0x2028, 2},
+    {"moveml (An)+,list", 0xfff8, 0x4cd8, 2},
+    {"moveml list,-(An)", 0xfff8, 0x48e0, 2},
+    {"moveq #imm,Dn", 0xf100, 0x7000, 1},
+    {"movew #imm,SR", 0xffff, 0x46fc, 2},
+    {"movew Dn,(An)+", 0xf1f8, 0x30c0, 1},
+    {"movew Dn,Dn", 0xf1f8, 0x3000, 1},
+    {"movew Dn,abs.l", 0xfff8, 0x33c0, 3},
+    {"movew d16(An),Dn", 0xf1f8, 0x3028, 2},
+    {"muluw Dn,Dn", 0xf1f8, 0xc0c0, 1},
+    {"muluw d16(An),Dn", 0xf1f8, 0xc0e8, 2},
+    {"negb Dn", 0xfff8, 0x4400, 1},
+    {"negl Dn", 0xfff8, 0x4480, 1},
+    {"nop", 0xffff, 0x4e71, 1},
+    {"notb Dn", 0xfff8, 0x4600, 1},
+    {"pea abs.w", 0xffff, 0x4878, 2},
+    {"pea abs.l", 0xffff, 0x4879, 3},
+    {"rts", 0xffff, 0x4e75, 1},
+    {"stop #imm", 0xffff, 0x4e72, 2},
+    {"subal An,An", 0xf1f8, 0x91c8, 1},
+    {"subal Dn,An", 0xf1f8, 0x91c0, 1},
+    {"subl An,Dn", 0xf1f8, 0x9088, 1},
+    {"subl Dn,Dn", 0xf1f8, 0x9080, 1},
+    {"subql #imm,An", 0xf1f8, 0x5188, 1},
+    {"subql #imm,Dn", 0xf1f8, 0x5180, 1},
+    {"swap Dn", 0xfff8, 0x4840, 1},
+    {"tstb Dn", 0xfff8, 0x4a00, 1},
+    {"tstw Dn", 0xfff8, 0x4a40, 1},
+};
+#define PAIRS (sizeof(pairs)/sizeof(pairs[0]))
+/* A short branch is the word with a nonzero low byte; zero selects the word form. */
+static int pair_matches(const pair *p, uint16_t word)
+{
+    return (word & p->mask) == p->value && (p->mask != 0xff00 || (word & 0xff));
+}
+#endif

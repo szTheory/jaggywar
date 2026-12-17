@@ -55,7 +55,7 @@ if(DEFINED JW_GUEST_SPEC AND NOT "${JW_GUEST_SPEC}" STREQUAL "")
       message(FATAL_ERROR "Guest spec is missing JW_GUEST_${key}")
     endif()
   endforeach()
-  if(NOT JW_GUEST_ID MATCHES "^(timed|catch|colorcard|bitmap320)$" OR
+  if(NOT JW_GUEST_ID MATCHES "^(timed|catch|colorcard|bitmap320|exceptions)$" OR
      NOT JW_GUEST_SOURCE STREQUAL "fixtures/development/${JW_GUEST_ID}.s" OR
      NOT JW_GUEST_LAYOUT STREQUAL "fixtures/development/layout.ld" OR
      NOT JW_GUEST_HEX STREQUAL "fixtures/development/${JW_GUEST_ID}.hex")
@@ -102,7 +102,7 @@ endif()
 if(NOT DEFINED JW_GUEST_PROFILE OR NOT DEFINED JW_GUEST_SPEC OR "${JW_GUEST_SPEC}" STREQUAL "")
   set(JW_GUEST_PROFILE 2)
 endif()
-if(NOT JW_GUEST_PROFILE MATCHES "^[23]$")
+if(NOT JW_GUEST_PROFILE MATCHES "^[2345]$")
   message(FATAL_ERROR "Guest spec has an unsupported JW_GUEST_PROFILE")
 endif()
 set(manifest "${JW_BINARY_DIR}/${guest_id}-guest-manifest.txt")
