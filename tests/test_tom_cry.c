@@ -140,10 +140,42 @@ int main(void)
     CHECK(jw_machine_advance(machine, 1, &input, &result) == JW_OK &&
           result.retired_instructions == 1);
     CHECK(machine->state.video_olp == 0x00900008);
-    /* A fetch from there still faults and draws nothing. */
+    /* Emulator policy, not documented hardware behavior: on the handoff, a
+     * line whose OLP lies outside RAM shows border and background, fetches no
+     * object and writes nothing back. */
+    machine->devices.tom_bg = 0x00ff;
+    machine->devices.tom_bord1 = 0x3412;
+    machine->devices.tom_bord2 = 0x0056;
+    machine->state.tom.object_pending = 0;
+    for (unsigned x = 0; x < JW_CRY_WIDTH; ++x)
+        machine->devices.pixels[2 * JW_CRY_WIDTH + x] = 0x00fedcba;
+    CHECK(jw_cry_scanline(machine, 8, 2, 2));
+    const uint32_t *empty = machine->devices.pixels + 2 * JW_CRY_WIDTH;
+    CHECK(empty[0] == border && empty[2] == 0x0000fe && empty[11] == 0x0000fe &&
+          empty[12] == border);
+    CHECK(!machine->state.fault && !machine->state.tom.object_pending);
+    /* The first address past RAM is outside; the last phrase is still read. */
+    machine->state.video_olp = JW_ARENA_BYTES;
+    CHECK(jw_cry_scanline(machine, 8, 2, 2) && !machine->state.fault);
+    machine->state.video_olp = JW_ARENA_BYTES - 8;
+    CHECK(!jw_cry_scanline(machine, 8, 2, 2));
+    CHECK(machine->state.fault == JW_FAULT_DEVICE &&
+          machine->state.fault_address == JW_ARENA_BYTES - 8);
+    machine->state.fault = 0;
+    /* A link that leaves RAM, and the same pointer without the handoff, fault. */
+    put_phrase(machine, list, UINT64_C(3) | (UINT64_C(0x7ff) << 3) |
+               ((uint64_t)(JW_ARENA_BYTES >> 3) << 24));
+    machine->state.video_olp = list;
+    CHECK(!jw_cry_scanline(machine, 8, 2, 2));
+    CHECK(machine->state.fault == JW_FAULT_DEVICE &&
+          machine->state.fault_address == JW_ARENA_BYTES);
+    machine->state.fault = 0;
+    machine->handoff = NULL;
+    machine->state.video_olp = 0x00900008;
     CHECK(!jw_cry_scanline(machine, 8, 2, 2));
     CHECK(machine->state.fault == JW_FAULT_DEVICE && machine->state.fault_address == 0x00900008);
     machine->state.fault = 0;
+    machine->handoff = &installed_handoff;
     /* Unaligned pointers and partial writes stay refused. */
     CHECK(!jw_devices_writable(machine, 0xf00020, 4, 0x00040090));
     CHECK(!jw_devices_writable(machine, 0xf00020, 4, 0x10040000));

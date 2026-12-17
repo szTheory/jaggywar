@@ -286,10 +286,24 @@ Profile 5 also has the [cartridge EEPROM](#cartridge-eeprom).
 | INT1 `0xF000E0` | 16-bit read/write | Profile 5 accepts mask `0x0D0D`. Reads report pending VI (bit 0), object (bit 2) and PIT (bit 3), independent of their enable bits. Writes replace VI/object/PIT enables in bits 0/2/3 and acknowledge only VI/object/PIT with bits 8/10/11. Other widths and reserved bits fault before commit. Profiles 1–4 retain mask `0x0C0C`. |
 | INT2 `0xF000E2` | 16-bit write only | A word write sets the existing `priority_restored` bookkeeping flag; vector-64 entry clears it. Reads and other widths fault. This does not model physical interrupt arbitration or resume stalls. |
 | Display-window registers | No guest read or write | Fixed profile parameters; writes fault. HBB/HBE=144/16, HDB1/HDB2/HDE=32/32/128 output clocks; VBB/VBE=230/10 and VDB/VDE=16/224 half-lines. |
-| OLP `0xF00020` | 32-bit write, word swapped | Without a handoff: only while video is disabled, a 16-byte aligned address with room for a 24-byte list. With a handoff, while the CRY beam runs: any phrase-aligned address (TRM rev. 8 "OLP"); the list may be built afterwards, and a fetch outside RAM faults then. |
+| OLP `0xF00020` | 32-bit write, word swapped | Without a handoff: only while video is disabled, a 16-byte aligned address with room for a 24-byte list. With a handoff, while the CRY beam runs: any phrase-aligned address (TRM rev. 8 "OLP"); the list may be built afterwards. A line that then finds OLP outside RAM follows the [empty-line policy](#olp-outside-ram-on-the-handoff). |
 | BORD1 `0xF0002A` | 16-bit write while disabled; also while the diagnostic handoff CRY beam runs | Low byte is the border red byte; high byte is green. With a handoff installed, a 32-bit write at `0xF0002A` sets BORD1 and BORD2 together. A change while the beam runs takes effect from the next rendered line. |
 | BORD2 `0xF0002C` | Same enable rule as BORD1 | Low byte is blue; the high byte must be zero. |
 | BG `0xF00058` | 16-bit write only | Accepted while enabled or disabled. Reads remain unsupported. BGEN samples BG after a successful STOP field and uses it for the following field. |
+
+### OLP outside RAM on the handoff
+
+This is emulator policy, not documented hardware behavior. With a cartridge
+handoff, while the CRY beam runs, a display line whose fetch from OLP lies
+outside RAM shows the background inside the display window and the border
+outside it. No object is fetched, nothing is written back, no object interrupt
+is raised, and execution continues.
+
+The Technical Reference Manual revision 8, the Software Reference Manual and
+both Technical References, including the appendix, were searched and give no
+behavior for this case. Real hardware may draw something else. A link that
+leaves RAM from inside a list, a fetch without a handoff, and every other
+object list error still fault. `tests/test_tom_cry.c` holds the regression.
 
 These video registers are write-only; attempts to read them fault. Invalid
 widths, reserved values and state-dependent writes fault before the instruction

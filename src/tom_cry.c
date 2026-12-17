@@ -89,6 +89,14 @@ int jw_cry_scanline(jw_machine *machine, uint32_t vc, unsigned row, int origin_x
     for (int x = 0; x < (int)JW_CRY_WIDTH; ++x)
         pixels[x] = x >= begin && x < end ? background : border;
 
+    /* Emulator policy (docs/native-contract.md, OLP): no manual says what the
+     * hardware draws when the pointer lies outside RAM. On the handoff, where a
+     * guest may set OLP before it builds its list, such a line is left empty. */
+    if (machine->handoff && !(address & 7u) && !ram_extent(address, 8)) {
+        memcpy(machine->devices.pixels + row * JW_CRY_WIDTH, pixels, sizeof(pixels));
+        return 1;
+    }
+
     while (used < JW_CRY_OBJECT_LIMIT) {
         if ((address & 7u) || !ram_extent(address, 8))
             return cry_fault(machine, address);
