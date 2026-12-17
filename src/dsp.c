@@ -116,6 +116,9 @@ static int dsp_step(jw_machine *machine)
      * (pp.39-40). Refusing both after a jump that was not taken too is emulator
      * policy. */
     if (d->slot && (opcode == OP_JR || opcode == OP_JUMP || opcode == OP_MOVEI)) goto unsupported;
+    /* A group opened in a delay slot would continue at the jump target.
+     * Refusing that is emulator policy. */
+    if (d->slot && opcode == OP_IMULTN) goto unsupported;
 
     /* IMULTN and IMACN are atomic with the next instruction. The Technical
      * Reference Manual allows IMACN or RESMAC there (p.40), the amended

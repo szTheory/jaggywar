@@ -505,7 +505,7 @@ executes. The manual defines the codes 0, 1, 2, 4, 5, 6, 8, 9, 10,
 20, 21, 22, 24, 25, 26 and 31 and reserves the rest (page 41); faulting on every
 reserved code is emulator policy. The condition is evaluated at the jump, and
 the instruction after it, the delay slot, runs before the jump takes effect. A
-`JR`, `JUMP` or `MOVEI` in the delay slot faults, also after a jump that is not
+`JR`, `JUMP`, `MOVEI` or `IMULTN` in the delay slot faults, also after a jump that is not
 taken; that, and faulting on a nonzero `MOVEI` or `RESMAC` first field or
 nonzero `NOP` fields, is emulator policy.
 
@@ -590,6 +590,7 @@ should not rely on any of them.
   the [amended Software Reference V10](https://www.mirari.fr/f3rV?_template=ti-fr) (page 48) allows only `IMACN` there, so a program meant for
   hardware should put an `IMACN` before `RESMAC`.
 - Any other instruction inside a multiply-accumulate group faults.
+- `IMULTN` in a delay slot faults, so a group cannot continue at a jump target.
 - Writing over a transmit word that has not been taken faults.
 - D_FLAGS bits other than those listed above are refused.
 
@@ -610,7 +611,7 @@ interrupt entry, `fault_pc` is the instruction that would have run next.
 | D_FLAGS store with a bit that is not accepted | `JW_FAULT_ADDRESS` | `0xF1A100` | yes |
 | Transmit store over a word not yet taken | `JW_FAULT_ADDRESS` | the transmit register | yes |
 | Interrupt entry with R31 - 4 unaligned or outside local RAM | `JW_FAULT_ADDRESS` | R31 - 4 | no |
-| Unlisted instruction, reserved condition, `JR`, `JUMP` or `MOVEI` in a delay slot, nonzero unused field | `JW_FAULT_UNSUPPORTED_OPCODE` | the instruction | yes |
+| Unlisted instruction, reserved condition, `JR`, `JUMP`, `MOVEI` or `IMULTN` in a delay slot, nonzero unused field | `JW_FAULT_UNSUPPORTED_OPCODE` | the instruction | yes |
 | Broken multiply-accumulate group, or `IMACN` or `RESMAC` outside one | `JW_FAULT_UNSUPPORTED_OPCODE` | the instruction | yes |
 
 The call returns `JW_GUEST_FAULT`. The work step in which the fault occurs

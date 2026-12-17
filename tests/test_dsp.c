@@ -574,14 +574,14 @@ static int dsp_fault_rows(void)
     return 0;
 }
 
-/* A JR, JUMP or MOVEI after a JR or JUMP, taken or not: the first jump has run,
- * and the slot and its target stay pending. */
+/* A JR, JUMP, MOVEI or IMULTN after a JR or JUMP, taken or not: the first jump
+ * has run, and the slot and its target stay pending. */
 static int slot_faults(void)
 {
     static const uint16_t jumps[4] = {
         JR_(0, 2), JR_(31, 2), JUMP_(0, 1), JUMP_(31, 1)  /* always, never */
     };
-    static const uint16_t seconds[3] = {JR_(0, 0), MOVEI_(5), JUMP_(0, 1)};
+    static const uint16_t seconds[] = {JR_(0, 0), MOVEI_(5), JUMP_(0, 1), IMULTN_(1, 2)};
     static jw_machine expected;
     for (unsigned jump = 0; jump < COUNT(jumps); ++jump) {
         for (unsigned second = 0; second < COUNT(seconds); ++second) {
