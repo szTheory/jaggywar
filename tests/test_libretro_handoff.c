@@ -1,4 +1,5 @@
 #include "cartridge_handoff.h"
+#include "dsp_tone.h"
 #include "libretro.h"
 
 #include <dlfcn.h>
@@ -258,6 +259,47 @@ static void dsp_fault_guest(program_writer *out)
 {
     emit_move_long(out, 1, 0xf1a114);
     emit_word(out, 0x60fe);
+}
+
+/* The sound program of dsp_tone.h: the main CPU copies it to DSP RAM, starts
+ * the DSP and the serial clock, then loops. */
+static void dsp_tone_guest(program_writer *out)
+{
+    static dsp_tone_write writes[DSP_TONE_MAX_WRITES];
+    const size_t count = dsp_tone_build(0, dsp_tone_left, dsp_tone_right, writes);
+    for (size_t i = 0; i < count; ++i)
+        emit_move_long(out, writes[i].value, writes[i].address);
+    emit_move_long(out, DSP_TONE_DIVIDER, 0xf1a150);
+    emit_move_long(out, 0x00050005, 0xf1a10c);
+    emit_move_long(out, DSP_TONE_MAIN, 0xf1a110);
+    emit_move_long(out, 1, 0xf1a114);
+    emit_move_long(out, 0x15, 0xf1a154);
+    emit_word(out, 0x60fe);
+}
+
+/* The program's PCM from its tables. The serial clock starts after the SMODE
+ * write, one step per instruction, so pair m is complete at step
+ * s0 + ceil(1280m/9). Pair 1 is silent and pair m from 2 on holds table entry
+ * (m-2) mod 16. Output frame i holds the latest pair complete by i/48000
+ * seconds. */
+static bool tone_matches(const int16_t *samples, size_t count, bool swapped)
+{
+    static dsp_tone_write writes[DSP_TONE_MAX_WRITES];
+    const uint64_t s0 = dsp_tone_build(0, dsp_tone_left, dsp_tone_right, writes) + 5;
+    uint64_t pair = 0;
+    int left = 0, right = 0;
+    for (size_t i = 0; i < count; ++i) {
+        while (9 * (s0 + (1280 * (pair + 1) + 8) / 9) * 48000 <= (uint64_t)i * 26590906) {
+            if (++pair >= 2) {
+                left = (int)((dsp_tone_left[(pair - 2) % 16] & 0xffff) ^ 0x8000) - 0x8000;
+                right = (int)((dsp_tone_right[(pair - 2) % 16] & 0xffff) ^ 0x8000) - 0x8000;
+            }
+        }
+        if (samples[2 * i] != (swapped ? right : left) ||
+            samples[2 * i + 1] != (swapped ? left : right))
+            return false;
+    }
+    return true;
 }
 
 static void emit_nops(program_writer *out, unsigned count)
@@ -750,6 +792,18 @@ int main(int argc, char **argv)
     AUDIO_CHECK(capture(run, 8) && audio.frames == 17036);
     AUDIO_CHECK(observed.faults == faults + 1);
     AUDIO_CHECK(frames_are(0, 17036, 0, 0));
+
+    /* A DSP program's sound, from its own sample tables. */
+    faults = observed.faults;
+    build_handoff(content, dsp_tone_guest);
+    CHECK(load_game(&game));
+    AUDIO_CHECK(capture(run, 8) && audio.frames == 17036 && observed.faults == faults);
+    AUDIO_CHECK(tone_matches(audio.samples, audio.frames, false));
+    AUDIO_CHECK(!tone_matches(audio.samples, audio.frames, true));
+    memcpy(first, audio.samples, 2 * 17036 * sizeof(*first));
+    reset();
+    AUDIO_CHECK(capture(run, 8) && audio.frames == 17036 && observed.faults == faults);
+    AUDIO_CHECK(!memcmp(first, audio.samples, 2 * 17036 * sizeof(*first)));
 
     /* A DSP fault is logged as the DSP's. */
     faults = observed.faults;
