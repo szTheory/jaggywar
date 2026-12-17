@@ -169,19 +169,36 @@ static void faulting_writer_guest(program_writer *out)
     emit_absolute(out, 0x23c0, JW_HANDOFF_ROM_BASE);
 }
 
-/* Show word 63 as the background and word 0 as the border. */
-static void reader_guest(program_writer *out)
+/* Show D1 as the background and D2 as the border. */
+static void show_registers(program_writer *out)
 {
     static const uint16_t olp[] = {0x23fc, 0x1000, 0x0000, 0x00f0, 0x0020};
     static const uint16_t background[] = {0x33c1, 0x00f0, 0x0058};   /* MOVE.W D1 */
     static const uint16_t border[] = {0x33c2, 0x00f0, 0x002a};       /* MOVE.W D2 */
-    emit_read(out, 63, 1);
-    emit_read(out, 0, 2);
     emit(out, olp, 5);
     emit(out, background, 3);
     emit(out, border, 3);
     emit_move(out, 0x0087, 0xf00028);
     emit_word(out, 0x60fe);
+}
+
+/* Show word 63 as the background and word 0 as the border. */
+static void reader_guest(program_writer *out)
+{
+    emit_read(out, 63, 1);
+    emit_read(out, 0, 2);
+    show_registers(out);
+}
+
+/* Read word 0 until it is no longer $1234, then show both words. */
+static void waiting_reader_guest(program_writer *out)
+{
+    static const uint16_t unchanged[] = {0x0c42, 0x1234, 0x6700};    /* CMPI.W; BEQ.W */
+    emit_read(out, 0, 2);
+    emit(out, unchanged, 3);
+    emit_word(out, (uint16_t)(0u - (unsigned)out->bytes));
+    emit_read(out, 63, 1);
+    show_registers(out);
 }
 
 /* The XRGB8888 pixel for an RGB16 background word. */
@@ -454,6 +471,25 @@ int main(int argc, char **argv)
     save[127] = 0x4b;
     reset();
     run();
+    CHECK(shows(0x0f1e, 0x2d4b));
+    CHECK(observed.faults == faults);
+    unload_game();
+
+    /* Without a reset or a load, a frontend write between runs is kept and is
+     * what the guest reads in the next run. */
+    build_handoff(content, waiting_reader_guest);
+    CHECK(load_game(&game));
+    save = memory_data(RETRO_MEMORY_SAVE_RAM);
+    CHECK(save);
+    memcpy(save, saved, sizeof(saved));
+    run();
+    CHECK(observed.border == 0 && observed.interior == 0); /* still waiting */
+    save[0] = 0x0f;
+    save[1] = 0x1e;
+    save[126] = 0x2d;
+    save[127] = 0x4b;
+    run();
+    CHECK(save[0] == 0x0f && save[1] == 0x1e && save[126] == 0x2d && save[127] == 0x4b);
     CHECK(shows(0x0f1e, 0x2d4b));
     CHECK(observed.faults == faults);
 
