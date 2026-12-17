@@ -505,8 +505,12 @@ static bool run_machine(void)
 #ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
     if (core.cartridge_handoff) {
         size_t written;
-        bool ran = jw_machine_media_import(core.machine, JW_MEDIA_CARTRIDGE_SAVE,
-                       core.save, sizeof(core.save)) == JW_OK && process_run();
+        bool ran;
+        /* A refused import leaves the cells stale: keep the frontend's bytes. */
+        if (jw_machine_media_import(core.machine, JW_MEDIA_CARTRIDGE_SAVE,
+                core.save, sizeof(core.save)) != JW_OK)
+            return false;
+        ran = process_run();
         /* Also after a failed run, which keeps what the guest wrote first. */
         return jw_machine_media_export(core.machine, JW_MEDIA_CARTRIDGE_SAVE,
                    core.save, sizeof(core.save), &written) == JW_OK && ran;
