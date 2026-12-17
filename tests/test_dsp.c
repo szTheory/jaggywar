@@ -586,6 +586,27 @@ static int slot_across_steps(void)
     return 0;
 }
 
+/* A stop stored in the delay slot of a taken JR drops the jump, so a restart
+ * runs in sequence. */
+static int stop_in_slot(void)
+{
+    static const uint16_t stop[] = {JR_(0, 2), STORE_(13, 12)};
+    static const uint16_t next[] = {ADDQ_(1, 1), ADDQ_(1, 2)};
+    jw_machine *machine = vector_machine();
+    CHECK(machine);
+    machine->dsp.r[12] = 0xf1a114;
+    poke_program(machine, RAM, stop, COUNT(stop));
+    CHECK(step(machine, 1) == JW_OK && !machine->state.fault);
+    CHECK(!machine->dsp.go && !machine->dsp.slot && !machine->dsp.target);
+    machine->dsp.pc = RAM + 0x20;
+    machine->dsp.go = 1;
+    poke_program(machine, RAM + 0x20, next, COUNT(next));
+    CHECK(reaches_spin(machine, 2, RAM + 0x24));
+    CHECK(machine->dsp.r[1] == 1 && machine->dsp.r[2] == 1);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
 static int polling_guest(void)
 {
     static guest g;
@@ -945,7 +966,8 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--wrong-word")) return wrong_word();
     if (argc != 1) return 2;
     if (arithmetic_vectors() || transfer_vectors() || loop_vector() || condition_vectors() ||
-        offset_vectors() || reserved_conditions() || slot_across_steps()) return 1;
+        offset_vectors() || reserved_conditions() || slot_across_steps() ||
+        stop_in_slot()) return 1;
     if (dsp_fault_rows() || slot_faults() || fault_order()) return 1;
     if (polling_guest() || stopped_guests() || handoff_guest() || handoff_without_order() ||
         budgets_agree() ||
