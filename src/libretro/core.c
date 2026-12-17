@@ -322,10 +322,11 @@ static void fail_run(const char *message)
             state.fault != JW_FAULT_NONE) {
             core.error_logged = true;
             core.log(RETRO_LOG_ERROR,
-                "Jaggywar: checkpoint=guest-fault fault=%u pc=%08" PRIx32
+                "Jaggywar: checkpoint=guest-fault fault=%u processor=%u pc=%08" PRIx32
                 " address=%08" PRIx32 " opcode_valid=%" PRIu32 " opcode=%04" PRIx32
                 " retired=%" PRIu64 " olp=%08" PRIx32 " video_mode=%04" PRIx32 "\n",
-                (unsigned)state.fault, state.fault_pc, state.fault_address,
+                (unsigned)state.fault, (unsigned)state.fault_processor,
+                state.fault_pc, state.fault_address,
                 state.fault_opcode_valid, state.fault_opcode,
                 state.retired_instructions, state.video_olp, state.video_mode);
             return;

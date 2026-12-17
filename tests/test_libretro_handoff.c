@@ -253,6 +253,13 @@ static void start_serial(program_writer *out, uint32_t divider)
     emit_move_long(out, 5, 0xf1a154);
 }
 
+/* Start the DSP without writing its word order, then loop. */
+static void dsp_fault_guest(program_writer *out)
+{
+    emit_move_long(out, 1, 0xf1a114);
+    emit_word(out, 0x60fe);
+}
+
 static void emit_nops(program_writer *out, unsigned count)
 {
     while (count--)
@@ -545,7 +552,8 @@ int main(int argc, char **argv)
     run();
     run();
     CHECK(observed.faults == 1 && observed.frames == 2 && observed.border == 0);
-    CHECK(strstr(observed.fault, "pc=00800000 address=00800000") &&
+    CHECK(strstr(observed.fault, "processor=0") &&
+          strstr(observed.fault, "pc=00800000 address=00800000") &&
           strstr(observed.fault, "opcode_valid=1 opcode=23c0 retired=0"));
 
     write_words(rom, write_bg_adjacent, sizeof(write_bg_adjacent) / sizeof(write_bg_adjacent[0]));
@@ -741,6 +749,15 @@ int main(int argc, char **argv)
     AUDIO_CHECK(capture(run, 8) && audio.frames == 17036);
     AUDIO_CHECK(observed.faults == faults + 1);
     AUDIO_CHECK(frames_are(0, 17036, 0, 0));
+
+    /* A DSP fault is logged as the DSP's. */
+    faults = observed.faults;
+    build_handoff(content, dsp_fault_guest);
+    CHECK(load_game(&game));
+    run();
+    CHECK(observed.faults == faults + 1);
+    CHECK(strstr(observed.fault, "fault=3 processor=1") &&
+          strstr(observed.fault, "address=00f1a10c"));
     result = 0;
 
 done:
