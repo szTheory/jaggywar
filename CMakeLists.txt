@@ -969,7 +969,7 @@ endif()
   set_tests_properties(jw_eeprom PROPERTIES TIMEOUT 30)
   # Each control runs a guest scenario against a wrong expectation of the EEPROM
   # and must exit 1 with its marker.
-  set(JW_EEPROM_CONTROLS "--expect-wrong-data|wrong_expectation" "--expect-write-while-disabled|wrong_expectation" "--expect-always-ready|wrong_expectation" "--partial-commit|not_atomic")
+  set(JW_EEPROM_CONTROLS "--expect-wrong-data|wrong_expectation" "--expect-write-while-disabled|wrong_expectation" "--expect-always-ready|wrong_expectation" "--partial-commit|not_atomic" "--expect-little-endian-save|wrong_expectation" "--expect-save-not-imported|wrong_expectation")
   set(JW_EEPROM_CONTROL_SCRIPT "cmake_minimum_required(VERSION 3.20)\n")
   foreach(control IN LISTS JW_EEPROM_CONTROLS)
     string(REPLACE "|" ";" control_parts "${control}")

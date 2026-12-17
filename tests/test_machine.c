@@ -396,6 +396,12 @@ static int test_api_failures(void)
             CHECK(jw_machine_media_import(machine, JW_MEDIA_CARTRIDGE, NULL, 1) == JW_INVALID_ARGUMENT);
             CHECK(jw_machine_media_import(machine, (jw_media_kind)0, bytes, 34) == JW_INVALID_ARGUMENT);
             CHECK(jw_machine_media_import(NULL, JW_MEDIA_CARTRIDGE, bytes, 34) == JW_INVALID_ARGUMENT);
+            CHECK(jw_machine_media_import(machine, JW_MEDIA_CARTRIDGE_SAVE, bytes, 34) == JW_UNSUPPORTED);
+            written = 99;
+            CHECK(jw_machine_media_export(machine, JW_MEDIA_CARTRIDGE_SAVE, destination, 4, &written) == JW_UNSUPPORTED && written == 0);
+            CHECK(memcmp(destination, expected, 4) == 0);
+            CHECK(jw_machine_media_import(machine, (jw_media_kind)3, bytes, 34) == JW_INVALID_ARGUMENT);
+            CHECK(jw_machine_media_export(machine, (jw_media_kind)3, destination, 4, &written) == JW_INVALID_ARGUMENT);
             CHECK(jw_machine_snapshot_import(machine, bytes, 34) == JW_UNSUPPORTED);
             CHECK(jw_machine_snapshot_import(machine, NULL, 0) == JW_UNSUPPORTED);
             CHECK(jw_machine_snapshot_import(machine, NULL, 1) == JW_INVALID_ARGUMENT);
@@ -531,6 +537,7 @@ static int test_tom_profile_lifecycle(void)
     CHECK(profile.max_video_width==160 && profile.max_video_height==120);
     CHECK(profile.execution_available && profile.admission_available && profile.input_available && profile.audio_available);
     CHECK(profile.video_available);
+    CHECK(profile.media_available==1);
     CHECK(jw_machine_create(&c5,&tom)==JW_OK && jw_machine_create(&c4,&exceptions)==JW_OK);
     before=malloc(sizeof(*before)); CHECK(before);
     tom_fixture(bytes); CHECK(jw_machine_load(tom,bytes,54)==JW_OK);

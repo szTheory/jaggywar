@@ -1044,6 +1044,11 @@ output.
 | EE-L2 | Machine reset keeps the words; the serial interface, write enable and busy time return to their power-up state. | Policy; disabled at power-up is D |
 | EE-L3 | The words change when the programming pulse commits; busy only delays the status, so a reset during it keeps the new data. | Policy |
 | EE-L4 | An instruction that is refused or faults changes no chip state, also when it had already clocked the chip. An instruction that raises a delivered exception keeps the strobes it performed. | Policy |
+| EE-M1 | Export of the save kind gives 128 bytes, word n at bytes 2n (high) and 2n+1 (low), with no header. | Policy |
+| EE-M2 | Import replaces all 64 words at once and changes nothing else, including serial phase, write enable and busy time. | Policy |
+| EE-M3 | Import and export are accepted while busy, mid-command and after a guest fault; busy time continues; a READ in progress finishes with the word it latched on the ninth clock; an armed command still programs on its pulse, over the imported words; export during busy already holds the new data (see EE-L3). | Policy |
+| EE-M4 | A refused export or import writes nothing and changes nothing. | Policy |
+| EE-M5 | A profile 5 machine with loaded content accepts the save kind; an empty one returns not-ready and changes nothing; profiles 1 to 4 return unsupported; each accepted load erases the words. | Policy |
 
 Sources, for facts only:
 

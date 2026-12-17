@@ -899,6 +899,269 @@ static void replay(void)
     machine = previous;
 }
 
+/* A save image whose 64 words all differ, in bytes and as cells. */
+static void save_pattern(uint8_t *image, uint16_t *cells, uint16_t salt)
+{
+    unsigned i;
+    for (i = 0; i < JW_EEPROM_WORDS; ++i) {
+        const uint16_t word = (uint16_t)((i << 8 | (i ^ 0x5au)) ^ salt);
+        store_be(image + 2 * i, 2, word);
+        if (cells) cells[i] = word;
+    }
+}
+static jw_status save_import(const uint8_t *image, size_t size)
+{
+    return jw_machine_media_import(machine, JW_MEDIA_CARTRIDGE_SAVE, image, size);
+}
+static jw_status save_export(uint8_t *image, size_t capacity, size_t *written)
+{
+    return jw_machine_media_export(machine, JW_MEDIA_CARTRIDGE_SAVE, image, capacity, written);
+}
+/* Run the built program, importing `image` once instruction `at` has retired. */
+static void run_importing(size_t at, const uint8_t *image)
+{
+    unsigned i;
+    int imported = 0;
+    load();
+    for (i = 0; i < samples; ++i) {
+        if (!imported && sample_at[i] > at) {
+            run_to(at);
+            CHECK(save_import(image, JW_CARTRIDGE_SAVE_BYTES) == JW_OK);
+            imported = 1;
+        }
+        observed[i] = data_out(sample_at[i]);
+    }
+    if (!imported) {
+        run_to(at);
+        CHECK(save_import(image, JW_CARTRIDGE_SAVE_BYTES) == JW_OK);
+    }
+    run_to(emitted);
+}
+
+static void save_layout(void)
+{
+    uint8_t bytes[JW_CARTRIDGE_SAVE_BYTES + 2], again[JW_CARTRIDGE_SAVE_BYTES];
+    size_t written = 0;
+    unsigned i;
+    int rest_erased = 1;
+
+    begin();
+    command(EWEN);
+    write_word(0, 0x1234);
+    write_word(63, 0xa5c3);
+    run();
+    memset(bytes, 0x77, sizeof(bytes));
+    CHECK_ROW("EE-M1", save_export(bytes, sizeof(bytes), &written) == JW_OK &&
+                       written == JW_CARTRIDGE_SAVE_BYTES);
+    CHECK_ROW("EE-M1", bytes[0] == 0x12 && bytes[1] == 0x34 && bytes[126] == 0xa5 && bytes[127] == 0xc3);
+    for (i = 2; i < 126; ++i) rest_erased &= bytes[i] == 0xff;
+    CHECK_ROW("EE-M1", rest_erased && bytes[128] == 0x77 && bytes[129] == 0x77);
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    executed = 0;
+    CHECK_ROW("EE-M1", save_export(again, sizeof(again), &written) == JW_OK &&
+                       !memcmp(again, bytes, sizeof(again)));
+}
+
+static void save_replaces_cells_only(void)
+{
+    uint8_t image[JW_CARTRIDGE_SAVE_BYTES];
+    uint16_t cells[JW_EEPROM_WORDS];
+    jw_machine *before = malloc(sizeof(*before));
+    size_t mid_command;
+
+    CHECK(before != NULL);
+    begin();
+    command(EWEN);
+    pulse(); send(WRITE_AT(3) >> 4, 5);
+    mid_command = emitted;
+    load();
+    run_to(mid_command);
+    CHECK(machine->devices.eeprom.write_enabled && machine->devices.eeprom.bits);
+    memcpy(before, machine, sizeof(*before));
+    save_pattern(image, cells, 0);
+    CHECK_ROW("EE-M2", save_import(image, sizeof(image)) == JW_OK);
+    memcpy(before->eeprom_cells, cells, sizeof(cells));
+    CHECK_ROW("EE-M2", same_machine(before, machine));
+    free(before);
+}
+
+static void save_while_active(void)
+{
+    uint8_t image[JW_CARTRIDGE_SAVE_BYTES], out[JW_CARTRIDGE_SAVE_BYTES];
+    uint16_t cells[JW_EEPROM_WORDS];
+    unsigned first, last, ready, old, next, i;
+    size_t programmed, at, written;
+    int others;
+    jw_advance_result result;
+    jw_state state;
+    const jw_input input = {{0, 0}};
+
+    /* During busy: export holds the new word, ready comes at the same
+     * instruction and a READ then returns the imported word. */
+    save_pattern(image, cells, 0);
+    begin();
+    command(EWEN);
+    command(WRITE_AT(3)); send(0x1111, 16);
+    programmed = pulse();
+    first = sample();
+    for (i = 0; i < JW_EEPROM_BUSY_TICKS - 2u; ++i) op_word(0x4e71);
+    last = sample();
+    ready = sample();
+    next = read_back(3);
+    load();
+    run_to(sample_at[first]);
+    CHECK_ROW("EE-M3", machine->devices.eeprom.busy &&
+                       save_export(out, sizeof(out), &written) == JW_OK &&
+                       out[6] == 0x11 && out[7] == 0x11);
+    CHECK(sample_at[last] == programmed + JW_EEPROM_BUSY_TICKS);
+    run_importing(sample_at[first], image);
+    CHECK_ROW("EE-M3", observed[first] == 0 && observed[last] == 0 && observed[ready] == 1);
+    CHECK_ROW("EE-M3", word_at(next) == cells[3]);
+
+    /* Mid READ: the latched word finishes, the next READ sees the import. */
+    begin();
+    command(EWEN);
+    write_word(3, 0xa5c3);
+    old = read_back(3);
+    at = sample_at[old + 5];
+    next = read_back(3);
+    run_importing(at, image);
+    CHECK_ROW("EE-M3", word_at(old) == 0xa5c3 && word_at(next) == cells[3]);
+
+    /* Between an armed WRITE's last data bit and its pulse. */
+    begin();
+    command(EWEN);
+    command(WRITE_AT(4)); send(0x7777, 16);
+    at = emitted;
+    pulse();
+    wait_ready();
+    run_importing(at, image);
+    for (others = 1, i = 0; i < JW_EEPROM_WORDS; ++i)
+        if (i != 4) others &= machine->eeprom_cells[i] == cells[i];
+    CHECK_ROW("EE-M3", machine->eeprom_cells[4] == 0x7777 && others);
+
+    /* Write enable survives an import. */
+    begin();
+    command(EWEN);
+    at = emitted;
+    write_word(6, 0x6666);
+    run_importing(at, image);
+    CHECK_ROW("EE-M3", machine->eeprom_cells[6] == 0x6666 && machine->eeprom_cells[7] == cells[7]);
+
+    /* After a guest fault. */
+    begin();
+    read_clock();
+    load();
+    CHECK(jw_machine_advance(machine, 1, &input, &result) == JW_GUEST_FAULT);
+    CHECK_ROW("EE-M3", save_import(image, sizeof(image)) == JW_OK &&
+                       save_export(out, sizeof(out), &written) == JW_OK &&
+                       !memcmp(out, image, sizeof(out)));
+    CHECK(jw_machine_inspect(machine, &state) == JW_OK);
+    CHECK_ROW("EE-M3", state.fault == JW_FAULT_ADDRESS);
+}
+
+static void save_refusals(void)
+{
+    static const size_t sizes[] = {0, JW_CARTRIDGE_SAVE_BYTES - 1, JW_CARTRIDGE_SAVE_BYTES + 1};
+    uint8_t image[JW_CARTRIDGE_SAVE_BYTES + 1], out[JW_CARTRIDGE_SAVE_BYTES], kept[JW_CARTRIDGE_SAVE_BYTES];
+    jw_machine *before = malloc(sizeof(*before));
+    size_t written, i;
+
+    CHECK(before != NULL);
+    memset(image, 0, sizeof(image));
+    memset(out, 0x77, sizeof(out));
+    memset(kept, 0x77, sizeof(kept));
+    begin();
+    load();
+    memcpy(before, machine, sizeof(*before));
+    for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i)
+        CHECK_ROW("EE-M4", save_import(image, sizes[i]) == JW_MALFORMED_CONTENT);
+    CHECK_ROW("EE-M4", save_import(NULL, JW_CARTRIDGE_SAVE_BYTES) == JW_INVALID_ARGUMENT);
+    CHECK_ROW("EE-M4", jw_machine_media_import(NULL, JW_MEDIA_CARTRIDGE_SAVE, image,
+                           JW_CARTRIDGE_SAVE_BYTES) == JW_INVALID_ARGUMENT);
+    CHECK_ROW("EE-M4", jw_machine_media_import(machine, (jw_media_kind)3, image,
+                           JW_CARTRIDGE_SAVE_BYTES) == JW_INVALID_ARGUMENT);
+    CHECK_ROW("EE-M4", jw_machine_media_import(machine, JW_MEDIA_CARTRIDGE, image,
+                           JW_CARTRIDGE_SAVE_BYTES) == JW_UNSUPPORTED);
+    written = 99;
+    CHECK_ROW("EE-M4", save_export(out, 0, &written) == JW_LIMIT_EXCEEDED && !written);
+    written = 99;
+    CHECK_ROW("EE-M4", save_export(out, sizeof(out) - 1, &written) == JW_LIMIT_EXCEEDED && !written);
+    written = 99;
+    CHECK_ROW("EE-M4", save_export(NULL, sizeof(out), &written) == JW_INVALID_ARGUMENT && !written);
+    CHECK_ROW("EE-M4", save_export(out, sizeof(out), NULL) == JW_INVALID_ARGUMENT);
+    written = 99;
+    CHECK_ROW("EE-M4", jw_machine_media_export(machine, (jw_media_kind)3, out, sizeof(out),
+                           &written) == JW_INVALID_ARGUMENT && !written);
+    written = 99;
+    CHECK_ROW("EE-M4", jw_machine_media_export(machine, JW_MEDIA_CARTRIDGE, out, sizeof(out),
+                           &written) == JW_UNSUPPORTED && !written);
+    CHECK_ROW("EE-M4", !memcmp(out, kept, sizeof(out)) && same_machine(before, machine));
+    free(before);
+}
+
+static void save_availability(void)
+{
+    const jw_config config = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM};
+    jw_machine *const previous = machine;
+    jw_machine *before = malloc(sizeof(*before));
+    uint8_t image[JW_CARTRIDGE_SAVE_BYTES], out[JW_CARTRIDGE_SAVE_BYTES], kept[JW_CARTRIDGE_SAVE_BYTES];
+    uint8_t direct[32 + 8];
+    size_t written = 99;
+    uint32_t profile;
+
+    CHECK(before != NULL);
+    save_pattern(image, NULL, 0);
+    memset(out, 0x77, sizeof(out));
+    memset(kept, 0x77, sizeof(kept));
+    CHECK(jw_machine_create(&config, &machine) == JW_OK);
+    memcpy(before, machine, sizeof(*before));
+    CHECK_ROW("EE-M5", save_export(out, sizeof(out), &written) == JW_NOT_READY && !written);
+    CHECK_ROW("EE-M5", save_import(image, sizeof(image)) == JW_NOT_READY);
+    CHECK_ROW("EE-M5", !memcmp(out, kept, sizeof(out)) && same_machine(before, machine));
+
+    begin();
+    load();
+    CHECK_ROW("EE-M5", save_import(image, sizeof(image)) == JW_OK && !all_cells(0xffff));
+    load();
+    CHECK_ROW("EE-M5", all_cells(0xffff));
+    CHECK_ROW("EE-M5", save_import(image, sizeof(image)) == JW_OK);
+    direct_image(direct, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM, 0x4e71, 0);
+    CHECK(jw_machine_load(machine, direct, sizeof(direct)) == JW_OK);
+    CHECK_ROW("EE-M5", all_cells(0xffff) && save_export(out, sizeof(out), &written) == JW_OK);
+    jw_machine_destroy(machine);
+
+    memcpy(out, kept, sizeof(out));
+    for (profile = JW_PROFILE_DIAGNOSTIC_NTSC; profile < JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM; ++profile) {
+        const jw_config other = {JW_API_VERSION, profile};
+        unsigned loaded;
+        CHECK(jw_machine_create(&other, &machine) == JW_OK);
+        for (loaded = 0; loaded < 2; ++loaded) {
+            if (loaded) {
+                direct_image(direct, profile, 0x4e71, 0);
+                CHECK(jw_machine_load(machine, direct, sizeof(direct)) == JW_OK);
+            }
+            memcpy(before, machine, sizeof(*before));
+            written = 99;
+            CHECK_ROW("EE-M5", save_export(out, sizeof(out), &written) == JW_UNSUPPORTED && !written);
+            CHECK_ROW("EE-M5", save_import(image, sizeof(image)) == JW_UNSUPPORTED);
+            CHECK_ROW("EE-M5", !memcmp(out, kept, sizeof(out)) && same_machine(before, machine));
+        }
+        jw_machine_destroy(machine);
+    }
+    machine = previous;
+    free(before);
+}
+
+static void save_media(void)
+{
+    save_layout();
+    save_replaces_cells_only();
+    save_while_active();
+    save_refusals();
+    save_availability();
+}
+
 /* Controls: each runs a guest scenario against a deliberately wrong expectation
  * and returns 1 with its marker when that expectation is rejected, or 0 if it
  * unexpectedly holds. */
@@ -936,6 +1199,39 @@ static int expect_always_ready(void)
     run();
     return rejected(observed[first] == 1, "wrong_expectation");
 }
+/* A guest writes a word whose two bytes differ; expect the low byte first. */
+static int expect_little_endian_save(void)
+{
+    uint8_t image[JW_CARTRIDGE_SAVE_BYTES];
+    size_t written;
+    begin();
+    command(EWEN);
+    write_word(5, 0xa5c3);
+    run();
+    CHECK(save_export(image, sizeof(image), &written) == JW_OK);
+    return rejected(image[10] == 0xc3 && image[11] == 0xa5, "wrong_expectation");
+}
+/* Import into a new machine, then expect its guest to read an erased word. */
+static int expect_save_not_imported(void)
+{
+    const jw_config config = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM};
+    jw_machine *const previous = machine;
+    uint8_t image[JW_CARTRIDGE_SAVE_BYTES];
+    unsigned first, i;
+    uint32_t word;
+    save_pattern(image, NULL, 0);
+    begin();
+    first = read_back(5);
+    CHECK(jw_machine_create(&config, &machine) == JW_OK);
+    load();
+    CHECK(save_import(image, sizeof(image)) == JW_OK);
+    for (i = 0; i < samples; ++i) observed[i] = data_out(sample_at[i]);
+    word = word_at(first);
+    jw_machine_destroy(machine);
+    machine = previous;
+    return rejected(word == 0xffff, "wrong_expectation");
+}
+
 /* The faulting MOVE.W (A0)+,(A1)+ during read-out, compared with a snapshot in
  * which its read clock is assumed to have committed. */
 static int partial_commit(void)
@@ -973,6 +1269,8 @@ static const struct { const char *flag; int (*run)(void); } controls[] = {
     {"--expect-write-while-disabled", expect_write_while_disabled},
     {"--expect-always-ready", expect_always_ready},
     {"--partial-commit", partial_commit},
+    {"--expect-little-endian-save", expect_little_endian_save},
+    {"--expect-save-not-imported", expect_save_not_imported},
 };
 
 int main(int argc, char **argv)
@@ -1011,6 +1309,7 @@ int main(int argc, char **argv)
     other_profiles();
     reset_during_busy();
     replay();
+    save_media();
     jw_machine_destroy(machine);
     free(content);
     return 0;
