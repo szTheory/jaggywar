@@ -55,6 +55,7 @@ jw_status jw_profile_query(uint32_t id, jw_profile *out)
     out->logical_input_mask = JW_PAD_MASK;
     out->max_video_width = desc->width;
     out->max_video_height = desc->height;
+    out->media_available = id == JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM;
     return JW_OK;
 }
 jw_status jw_machine_create(const jw_config *config, jw_machine **out)
@@ -533,17 +534,44 @@ jw_status jw_machine_advance(jw_machine *machine, uint32_t steps, const jw_input
     }
     return out->status;
 }
+_Static_assert(JW_CARTRIDGE_SAVE_BYTES == 2u * JW_EEPROM_WORDS, "save image layout");
+
+/* Whether this machine has a save to move: the profile, then loaded content. */
+static jw_status save_available(const jw_machine *machine, jw_media_kind kind)
+{
+    if (kind != JW_MEDIA_CARTRIDGE_SAVE || machine->profile_id != JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM)
+        return JW_UNSUPPORTED;
+    return machine->state.content == JW_LOADED ? JW_OK : JW_NOT_READY;
+}
+static int media_kind_known(jw_media_kind kind)
+{ return kind == JW_MEDIA_CARTRIDGE || kind == JW_MEDIA_CARTRIDGE_SAVE; }
+
 jw_status jw_machine_media_import(jw_machine *machine, jw_media_kind kind, const uint8_t *bytes, size_t size)
 {
-    if (!machine || kind != JW_MEDIA_CARTRIDGE || (!bytes && size)) return JW_INVALID_ARGUMENT;
-    return JW_UNSUPPORTED;
+    jw_status status;
+    if (!machine || !media_kind_known(kind) || (!bytes && size)) return JW_INVALID_ARGUMENT;
+    status = save_available(machine, kind);
+    if (status != JW_OK) return status;
+    if (size != JW_CARTRIDGE_SAVE_BYTES) return JW_MALFORMED_CONTENT;
+    for (size_t n = 0; n < JW_EEPROM_WORDS; ++n)
+        machine->eeprom_cells[n] = be16(bytes + 2*n);
+    return JW_OK;
 }
 jw_status jw_machine_media_export(const jw_machine *machine, jw_media_kind kind, uint8_t *bytes, size_t capacity, size_t *written)
 {
+    jw_status status;
     if (!written) return JW_INVALID_ARGUMENT;
     *written = 0;
-    if (!machine || kind != JW_MEDIA_CARTRIDGE || (!bytes && capacity)) return JW_INVALID_ARGUMENT;
-    return JW_UNSUPPORTED;
+    if (!machine || !media_kind_known(kind) || (!bytes && capacity)) return JW_INVALID_ARGUMENT;
+    status = save_available(machine, kind);
+    if (status != JW_OK) return status;
+    if (capacity < JW_CARTRIDGE_SAVE_BYTES) return JW_LIMIT_EXCEEDED;
+    for (size_t n = 0; n < JW_EEPROM_WORDS; ++n) {
+        bytes[2*n] = (uint8_t)(machine->eeprom_cells[n] >> 8);
+        bytes[2*n + 1] = (uint8_t)machine->eeprom_cells[n];
+    }
+    *written = JW_CARTRIDGE_SAVE_BYTES;
+    return JW_OK;
 }
 jw_status jw_machine_snapshot_import(jw_machine *machine, const uint8_t *bytes, size_t size)
 {
