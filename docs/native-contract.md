@@ -301,6 +301,10 @@ outside RAM shows the background inside the display window and the border
 outside it. No object is fetched, nothing is written back, no object interrupt
 is raised, and execution continues.
 
+"Outside RAM" includes the cartridge ROM window. The CPU can read it, but the
+Object Processor model does not fetch a list from it, so a list placed there is
+drawn empty as described above and raises no fault.
+
 The Technical Reference Manual revision 8, the Software Reference Manual and
 both Technical References, including the appendix, were searched and give no
 behavior for this case. Real hardware may draw something else. A link that
