@@ -531,6 +531,15 @@ static void refused_accesses(void)
         const uint16_t copy = 0x32d8;
         expect_fault("EE-L4", JW_HANDOFF_ROM_BASE, &copy, 1);
     }
+    /* The same copy with A0 on the select strobe pulses an armed, enabled WRITE
+     * before it faults, so no programming may start. */
+    begin();
+    store_be(content + 36, 4, UINT32_C(0xf15000));
+    command(EWEN); command(WRITE_AT(0)); send(0, 16);
+    {
+        const uint16_t copy = 0x32d8;
+        expect_fault("EE-L4", JW_HANDOFF_ROM_BASE, &copy, 1);
+    }
 }
 
 /* DIVS.W with the clock strobe as divisor: the read returns 0, so it takes
