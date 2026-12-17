@@ -270,7 +270,8 @@ No publication or release channel is chosen here.
 The workflow runs on a push to `main`, on pull requests and on manual dispatch.
 A newer push to a pull request cancels its older run. Each commit pushed to
 `main` and each manual dispatch on `main` has its own concurrency group, so
-those runs are neither cancelled nor replaced. Known gaps: a push to a branch
+those runs are neither cancelled nor replaced. A newer manual dispatch on any
+other branch cancels the older dispatch run for that branch. Known gaps: a push to a branch
 with no open pull request gets no run, and neither does a pull request with a
 merge conflict. Hosted behavior of these triggers is shown only by a hosted run.
 
