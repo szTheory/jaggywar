@@ -187,6 +187,32 @@ int main(void)
     CHECK(!jw_devices_writable(machine, 0xf00020, 4, 0x00080090));
     machine->state.video_mode = JW_TOM_CRY_MODE;
 
+    /* A guest clears the RISC flag registers before it loads a program (TRM
+     * rev. 8 "GPU Flags Register", "DSP Flags Register"): a zero long is
+     * accepted on the handoff and starts nothing. */
+    static const uint32_t flag_registers[2] = {0xf02100, 0xf1a100};
+    for (unsigned i = 0; i < 2; ++i) {
+        const uint32_t flags = flag_registers[i];
+        store_be(machine->ram + code, 2, 0x23fc);
+        store_be(machine->ram + code + 2, 4, 0);
+        store_be(machine->ram + code + 6, 4, flags);
+        machine->state.pc = code;
+        CHECK(jw_machine_advance(machine, 1, &input, &result) == JW_OK &&
+              result.retired_instructions == 1 && !machine->state.fault);
+        /* Any set bit, a narrower write and a read stay refused. */
+        CHECK(!jw_devices_writable(machine, flags, 4, 1));
+        CHECK(!jw_devices_writable(machine, flags, 4, 0x4000));
+        CHECK(!jw_devices_writable(machine, flags, 2, 0));
+        machine->handoff = NULL;
+        CHECK(!jw_devices_writable(machine, flags, 4, 0));
+        machine->handoff = &installed_handoff;
+        store_be(machine->ram + code, 2, 0x2039); /* MOVE.L flags,D0 */
+        store_be(machine->ram + code + 2, 4, flags);
+        machine->state.pc = code;
+        CHECK(jw_machine_advance(machine, 1, &input, &result) == JW_GUEST_FAULT);
+        machine->state.fault = 0;
+    }
+
     machine->profile_id = JW_PROFILE_DEVELOPMENT_DIRECT_LOAD;
     CHECK(!jw_devices_writable(machine, 0xf0002a, 4, 0));
 

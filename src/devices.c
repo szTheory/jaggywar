@@ -99,6 +99,9 @@ int jw_devices_writable(const jw_machine *machine,uint32_t address,uint32_t widt
             if(width==4 && address==0xf0002a) return border_open && !(value&0xff00);
             if(width==4 && address==0xf00058) return !(value&0xffffu);
             if(width==4 && (address==0xf0210c || address==0xf1a10c)) return 1;
+            /* TRM rev. 8 "GPU/DSP Flags Register": a zero long, discarded
+             * like the stop write to the control registers. */
+            if(width==4 && (address==0xf02100 || address==0xf1a100)) return !value;
         }
     }
     if(width==4 && (address==0xf1a148 || address==0xf1a14c)) {
