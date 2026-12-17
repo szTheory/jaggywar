@@ -958,6 +958,13 @@ endif()
   add_test(NAME jw_tom_cry COMMAND jw-test-tom-cry)
   set_tests_properties(jw_tom_cry PROPERTIES TIMEOUT 10)
   list(APPEND JW_REQUIRED_TESTS jw_tom_cry)
+  add_executable(jw-test-eeprom tests/test_eeprom.c)
+  target_include_directories(jw-test-eeprom PRIVATE src)
+  target_link_libraries(jw-test-eeprom PRIVATE jaggywar)
+  jw_c_target(jw-test-eeprom)
+  add_test(NAME jw_eeprom COMMAND jw-test-eeprom)
+  set_tests_properties(jw_eeprom PROPERTIES TIMEOUT 30)
+  list(APPEND JW_REQUIRED_TESTS jw_eeprom)
   if(JW_HOST_FILE_ROUTE_AVAILABLE)
     add_test(NAME jw_tom_capture COMMAND "${CMAKE_COMMAND}"
       "-DJW_CLI=$<TARGET_FILE:jaggywar-headless>" "-DJW_TEST_TOM=$<TARGET_FILE:jw-test-tom>"
