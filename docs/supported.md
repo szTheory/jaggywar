@@ -14,8 +14,10 @@ entry address and the initial supervisor stack taken from the envelope. The
 authored assembly guests and the compiled C guest all run this way. Profiles 4
 and 5 are development profiles for guests that take 68000 exceptions and use
 user mode. The native API, `jaggywar-headless`, guest wrapper and
-compiled-guest recipe offer them; the SDL host and libretro core keep using
-profile 2.
+compiled-guest recipe offer them. The SDL host and the default libretro core
+create profile 2. The installed consumer also creates profile 5, and so does the
+[libretro handoff build](libretro.md#diagnostic-cartridge-handoff) for handoff
+content.
 
 **Not supported:** retail boot (profiles 4 and 5 included), reset vectors, ROM or security firmware, any
 firmware or BIOS image, cartridge decoding, and loading historical .jag, COFF or
@@ -65,8 +67,7 @@ digits 0 to 9, star and hash) through the active-low matrix described in the
 [A/V contract](av-diagnostic.md#standard-digital-matrix), latched on committed
 work. The only host input mappings are the SDL host's (Left, Right, A, P, R,
 Escape) and the libretro core's (RetroPad A, Left, Right). Both hosts pass them
-to whatever profile-2 guest they run, and only the Catch game is qualified with
-them.
+to whatever guest they run, and only the Catch game is qualified with them.
 
 **Not supported:** analog or any other controller type, electrical or physical
 timing, and a remapping interface.
@@ -89,10 +90,10 @@ enable and acknowledgment, and level-2 delivery through vector 64. Its fixed
 STOP-window and opaque RGB16 field output remain bounded to the documented
 synthetic contract. On profiles 2, 3 and 4 a 16-bit write to the background
 register and 32-bit zero writes to the GPU and DSP control registers are
-accepted and discarded. Profile 5, with or without a handoff, also runs a first
-[DSP route](native-contract.md#profile-5-dsp): the guest loads a program into
-DSP local RAM, starts it and reads its results. The DSP instruction set is
-there by family: add, subtract, negate, compare and their quick and modulo
+accepted and discarded. Profile 5, with or without a handoff, also runs the
+[DSP](native-contract.md#profile-5-dsp): the guest loads a program into DSP
+local RAM, starts it and reads its results. The DSP instruction set is there by
+family: add, subtract, negate, compare and their quick and modulo
 forms; logic and bit operations; shifts and rotates; multiply,
 multiply-accumulate, matrix multiply (MMULT), divide and saturation; moves,
 including between the two register banks, MOVEI and MOVE PC; MTOI, NORMI and
@@ -163,10 +164,12 @@ addressing-mode pair.
 ## Hosts and platforms
 
 **Supported:** the C API and `jaggywar-headless` on POSIX; `jaggywar-host`
-(SDL3 3.4.10, macOS arm64 desktop) and the Linux x86-64 libretro core, both of
-which create profile 2 and run profile-2 guests. Only the Catch game has been
-qualified on them. That is a statement about evidence, not a restriction the
-code enforces, since neither host identifies a guest. See
+(SDL3 3.4.10, macOS arm64 desktop) and the Linux x86-64 libretro core. The SDL
+host and the default libretro core create profile 2 and run profile-2 guests.
+Only the Catch game has been qualified on them. That is a statement about
+evidence, not a restriction the code enforces, since neither host identifies a
+guest. The diagnostic libretro handoff build also creates profile 5 for `.jwh`
+content. See
 [native play](native-play.md) and [libretro](libretro.md).
 
 **Not supported:** Windows runtime file access (the host admission route is

@@ -3,8 +3,9 @@
 Jaggywar provides five experimental software profiles through API version 3: a
 diagnostic fixture, two authored direct-load guest profiles at 160×120 and
 320×240, a development profile at 160×120 that adds guest-visible exceptions,
-and a time-base profile that adds exceptions and fixed synthetic raw video. All execute
-only the declared partial 68000. None boots firmware. Selected OP video and
+and a time-base profile (profile 5) that adds exceptions, fixed synthetic raw video
+and the JERRY DSP. All execute the declared partial 68000, and profile 5 also runs
+the [DSP](#profile-5-dsp). None boots firmware. Selected OP video and
 JERRY serial raw audio are available where queried. The diagnostic profile's NTSC-oriented
 name is a development target, not board, clock, raster or retail compatibility
 evidence. No stable ABI is selected. The project is licensed under Apache-2.0. The [support page](supported.md)
@@ -88,7 +89,7 @@ bitmap header back with HEIGHT 0, so the guest must disable video or rewrite the
 descriptor before the next field.
 
 The native API and `jaggywar-headless` offer 320×240. The SDL host and the
-libretro core create profile 2.
+default libretro core create profile 2.
 
 ```sh
 build/verify-debug/jaggywar-headless profile --profile 3
@@ -108,8 +109,10 @@ Select it by setting `jw_config.profile_id` to
 Its arena, payload and work bounds, logical input, 160×120 video and audio are
 those of profile 2, and `JW_API_VERSION` is 3 as for every profile. The profile is fixed for the
 life of an instance. The native API, `jaggywar-headless`, the guest wrapper and
-the compiled-guest recipe offer it; the SDL host, the libretro core, the
-gameplay example and the installed consumer keep creating profile 1 or 2. The
+the compiled-guest recipe offer it. The SDL host, the default libretro core and
+the gameplay example create profile 2, the installed consumer creates profiles
+1, 2 and 5, and the [libretro handoff build](libretro.md#diagnostic-cartridge-handoff)
+creates profile 5 for handoff content; none of them creates profile 4. The
 [envelope](direct-load.md) must name profile 4: an instance of any other
 profile refuses it with `unsupported_profile`, and a profile 4 instance refuses
 envelopes for the other profiles the same way.
@@ -266,13 +269,23 @@ matching profile-5 JGD1 envelope. It includes profile 4's partial 68000,
 exceptions and supervisor behavior. It reports `video_available=1` and
 publishes a borrowed 160×120 row-major XRGB8888 field at the existing timing
 rollover. Logical input and the existing JERRY serial audio path remain
-available. SDL and libretro continue to select profile 2.
+available. The SDL host and the default libretro core select profile 2. The
+[libretro handoff build](libretro.md#diagnostic-cartridge-handoff) creates profile
+5 for handoff content.
 
-The synthetic clock uses the manual's counter units but has no hardware clock
-rate, physical raster or timing qualification. The one stated rate is serial
-audio, which on this profile follows an NTSC system clock of 26,590,906 Hz from a
-secondary source; see the
-[profile 5 serial clock](av-diagnostic.md#profile-5-serial-clock). HP is fixed at 79, meaning 80
+The synthetic clock uses the manual's counter units and has no physical raster or
+timing qualification. Serial audio on this profile follows an NTSC system clock
+of 26,590,906 Hz from a secondary source, counting 9 clocks per work step as
+emulator policy; see the
+[profile 5 serial clock](av-diagnostic.md#profile-5-serial-clock).
+
+The fixed timing below, the 160×120 field and the video register limits in the
+table describe direct-loaded content. A diagnostic cartridge handoff also
+accepts writes to the TOM timing registers, HP and VP among them, bounds VI by
+VP and allows it while video is enabled, and adds a CRY video mode with a
+352×240 field.
+
+Without a handoff, HP is fixed at 79, meaning 80
 output clocks per half-line; VP is fixed at 239, meaning 240 half-lines per
 field. One enabled logical step samples the current coordinate and then advances
 the beam. The 19,200th clock completes a timing field and returns the beam to
