@@ -544,7 +544,8 @@ int main(int argc, char **argv)
 
     /* A guest clears the RISC flag registers before it loads a program (TRM
      * rev. 8 "GPU Flags Register", "DSP Flags Register"): a zero long is
-     * accepted on the handoff and starts nothing. */
+     * accepted on the handoff and starts nothing. The DSP register is part of
+     * profile 5 itself; the GPU one needs the handoff. */
     static const uint32_t flag_registers[2] = {0xf02100, 0xf1a100};
     for (unsigned i = 0; i < 2; ++i) {
         const uint32_t flags = flag_registers[i];
@@ -559,7 +560,7 @@ int main(int argc, char **argv)
         CHECK(!jw_devices_writable(machine, flags, 4, 0x4000));
         CHECK(!jw_devices_writable(machine, flags, 2, 0));
         machine->handoff = NULL;
-        CHECK(!jw_devices_writable(machine, flags, 4, 0));
+        CHECK(jw_devices_writable(machine, flags, 4, 0) == (flags == 0xf1a100));
         machine->handoff = &installed_handoff;
         store_be(machine->ram + code, 2, 0x2039); /* MOVE.L flags,D0 */
         store_be(machine->ram + code + 2, 4, flags);
@@ -570,7 +571,7 @@ int main(int argc, char **argv)
 
     /* A guest copies a program into DSP local RAM (TRM rev. 8 "Memory Map",
      * "External CPU Access"): long words are stored and read back, and nothing
-     * runs. */
+     * runs until DSPGO is set. */
     const uint32_t dsp_ram = 0xf1b000, dsp_end = 0xf1d000;
     store_be(machine->ram + code, 2, 0x22d8); /* MOVE.L (A0)+,(A1)+ */
     store_be(machine->ram + 0x3100, 4, 0x13572468);
@@ -600,10 +601,10 @@ int main(int argc, char **argv)
     /* The comparison sees a change to either end of DSP RAM. */
     memcpy(&before, machine, sizeof(before));
     CHECK(same_machine(machine, &before));
-    before.devices.dsp_ram[0] ^= 1u;
+    before.dsp.ram[0] ^= 1u;
     CHECK(!same_machine(machine, &before));
-    before.devices.dsp_ram[0] ^= 1u;
-    before.devices.dsp_ram[JW_DSP_RAM_WORDS - 1] ^= 1u;
+    before.dsp.ram[0] ^= 1u;
+    before.dsp.ram[JW_DSP_RAM_WORDS - 1] ^= 1u;
     CHECK(!same_machine(machine, &before));
 
     /* Forms that read through the device bus reach DSP RAM; forms that
@@ -642,8 +643,8 @@ int main(int argc, char **argv)
     machine->state.a[0] = 0x3100;
     machine->state.a[1] = dsp_end - 4;
     CHECK(jw_machine_advance(machine, 1, &input, &result) == JW_OK && !machine->state.fault);
-    CHECK(machine->devices.dsp_ram[JW_DSP_RAM_WORDS - 1] == 0x2468ace0 &&
-          machine->devices.dsp_ram[JW_DSP_RAM_WORDS - 2] == 0);
+    CHECK(machine->dsp.ram[JW_DSP_RAM_WORDS - 1] == 0x2468ace0 &&
+          machine->dsp.ram[JW_DSP_RAM_WORDS - 2] == 0);
     store_be(machine->ram + code, 2, 0x2039); /* MOVE.L last,D0 */
     store_be(machine->ram + code + 2, 4, dsp_end - 4);
     machine->state.d[0] = 0;
@@ -661,9 +662,10 @@ int main(int argc, char **argv)
     uint32_t word;
     CHECK(!jw_devices_read(machine, &machine->state, dsp_ram, 2, &word));
     CHECK(!jw_devices_read(machine, &machine->state, dsp_end, 4, &word));
+    /* DSP RAM is part of profile 5, with or without the handoff. */
     machine->handoff = NULL;
-    CHECK(!jw_devices_writable(machine, dsp_ram, 4, 1));
-    CHECK(!jw_devices_read(machine, &machine->state, dsp_ram, 4, &word));
+    CHECK(jw_devices_writable(machine, dsp_ram, 4, 1));
+    CHECK(jw_devices_read(machine, &machine->state, dsp_ram, 4, &word));
     machine->handoff = &installed_handoff;
     jw_devices_reset(machine);
     CHECK(jw_devices_read(machine, &machine->state, dsp_ram, 4, &word) && !word);

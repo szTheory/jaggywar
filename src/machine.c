@@ -518,9 +518,15 @@ jw_status jw_machine_advance(jw_machine *machine, uint32_t steps, const jw_input
                     ++machine->state.idle_ticks; ++out->idle_ticks;
                 } else { out->stop_reason = JW_STOP_WAITING; break; }
                 machine->state.pads[0] = input->pads[0]; machine->state.pads[1] = input->pads[1];
-                tom_tick(&machine->state.tom, timer_restarted);
                 ++machine->state.total_steps; ++machine->state.virtual_ticks;
                 ++out->actual_steps; ++out->virtual_ticks;
+                /* The DSP runs after the 68000 action, so a start written in
+                 * this step executes in it. This order is emulator policy. A
+                 * DSP fault keeps the counted step and ticks no device. */
+                if (machine->dsp.go && !jw_dsp_run(machine)) {
+                    out->status = JW_GUEST_FAULT; out->stop_reason = JW_STOP_GUEST_FAULT; break;
+                }
+                tom_tick(&machine->state.tom, timer_restarted);
                 if (!jw_devices_tick(machine,out)) {out->status=JW_GUEST_FAULT;out->stop_reason=JW_STOP_GUEST_FAULT;break;}
                 /* Complete PIT, video and serial, including authoritative faults,
                  * before yielding. A yield itself consumes no machine work. */
