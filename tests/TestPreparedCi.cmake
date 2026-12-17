@@ -119,6 +119,9 @@ function(jw_check_workflow path name)
     require_match("${text}" "\n  push:\n    branches: <LB>main<RB>\n" "push CI is for main only")
     require_match("${text}" "\n  pull_request:\n" "pull requests must be verified")
     require_match("${text}" "\n  workflow_call:\n" "release gate must be able to call verify")
+    require_match("${text}"
+      "\n  group: verify-\\$\\{\\{ github\\.workflow \\}\\}-\\$\\{\\{ github\\.ref == 'refs/heads/main' && \\(github\\.event_name == 'push' && github\\.sha \\|\\| github\\.run_id\\) \\|\\| github\\.ref \\}\\}\n  cancel-in-progress: true\n"
+      "a newer push must not cancel a main verification run")
     require_match("${text}" "value: \\$\\{\\{ jobs\\.portable\\.outputs\\.tested \\}\\}" "tested commit output")
     require_step("${text}" "sh tools/check-public-tree" 1)
     require_step("${text}" "${verify_command}" 1)
@@ -389,6 +392,7 @@ foreach(row
     "platform-weekly|older-success|status=completed|status=success|latest completed"
     "platform-weekly|unknown-history|run=true\n          if|run=false\n          if|skip only"
     "platform-weekly|broad-permission|actions: read|actions: write|write or broad"
+    "verify|cancel-main|github.sha \\|\\| github.run_id|github.ref \\|\\| github.run_id|cancel a main"
     "release-gate|no-needs|needs: [linux, platforms]|needs: [linux]|gate must run"
     "release-gate|conditional-platforms|  platforms:\n    uses|  platforms:\n    if: \${{ false }}\n    uses|gate must run"
     "release-gate|reused-proof|needs.platforms.outputs.windows|github.sha|decision step"
