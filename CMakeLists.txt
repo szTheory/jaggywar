@@ -964,7 +964,25 @@ endif()
   jw_c_target(jw-test-eeprom)
   add_test(NAME jw_eeprom COMMAND jw-test-eeprom)
   set_tests_properties(jw_eeprom PROPERTIES TIMEOUT 30)
-  list(APPEND JW_REQUIRED_TESTS jw_eeprom)
+  # Each control runs a guest scenario against a wrong expectation of the EEPROM
+  # and must exit 1 with its marker.
+  set(JW_EEPROM_CONTROLS "--expect-wrong-data|wrong_expectation" "--expect-write-while-disabled|wrong_expectation" "--expect-always-ready|wrong_expectation" "--partial-commit|not_atomic")
+  set(JW_EEPROM_CONTROL_SCRIPT "cmake_minimum_required(VERSION 3.20)\n")
+  foreach(control IN LISTS JW_EEPROM_CONTROLS)
+    string(REPLACE "|" ";" control_parts "${control}")
+    list(GET control_parts 0 control_mode)
+    list(GET control_parts 1 control_marker)
+    string(APPEND JW_EEPROM_CONTROL_SCRIPT "execute_process(COMMAND \"$<TARGET_FILE:jw-test-eeprom>\" ${control_mode}
+  RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 30)
+if(NOT result STREQUAL \"1\" OR NOT error MATCHES \"${control_marker}\")
+  message(FATAL_ERROR \"Control ${control_mode} was not rejected: \${result}: \${output}\${error}\")
+endif()
+")
+  endforeach()
+  file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/EepromControls.cmake" CONTENT "${JW_EEPROM_CONTROL_SCRIPT}")
+  add_test(NAME jw_eeprom_controls COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_BINARY_DIR}/EepromControls.cmake")
+  set_tests_properties(jw_eeprom_controls PROPERTIES TIMEOUT 60)
+  list(APPEND JW_REQUIRED_TESTS jw_eeprom jw_eeprom_controls)
   if(JW_HOST_FILE_ROUTE_AVAILABLE)
     add_test(NAME jw_tom_capture COMMAND "${CMAKE_COMMAND}"
       "-DJW_CLI=$<TARGET_FILE:jaggywar-headless>" "-DJW_TEST_TOM=$<TARGET_FILE:jw-test-tom>"

@@ -39,12 +39,19 @@ name, not evidence. Steps and ticks are software units.
 
 ## Cartridge and EEPROM
 
-**Supported:** nothing. A cartridge-kind span given to `jw_machine_media_import`
-returns `JW_UNSUPPORTED`; media export and snapshot import or export also return
-unsupported, and nothing is written.
+**Supported:** the 128-byte serial EEPROM, on the diagnostic cartridge handoff
+only. A guest there can read, write and erase it, with write enable and disable
+and busy and ready counted in software ticks. The behavior, its sources and the
+choices made where they are silent are tabled in the
+[native contract](native-contract.md#cartridge-eeprom). The contents last no
+longer than the loaded content in the machine instance.
 
-**Not supported:** cartridge ROM mapping or boot, EEPROM, any persistent save
-and snapshots.
+**Not supported:** cartridge decoding or boot, EEPROM on direct-load content,
+persistence beyond the machine instance, any save export or import, snapshots
+and hardware timing. The part identity was not checked against a board. A
+cartridge-kind span given to `jw_machine_media_import` returns `JW_UNSUPPORTED`;
+media export and snapshot import or export also return unsupported, and nothing
+is written.
 
 ## Controls
 

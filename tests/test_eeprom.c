@@ -9,10 +9,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* 2 in a control run, where exit 1 is reserved for the rejected expectation. */
+static int setup_status = 1;
+
 #define CHECK(condition) do { \
     if (!(condition)) { \
         fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #condition); \
-        exit(1); \
+        exit(setup_status); \
     } \
 } while (0)
 
@@ -748,13 +751,104 @@ static void replay(void)
     machine = previous;
 }
 
-int main(void)
+/* Controls: each runs a guest scenario against a deliberately wrong expectation
+ * and returns 1 with its marker when that expectation is rejected, or 0 if it
+ * unexpectedly holds. */
+static int rejected(int holds, const char *marker)
+{
+    if (holds) return 0;
+    fprintf(stderr, "%s\n", marker);
+    return 1;
+}
+static int expect_wrong_data(void)
+{
+    unsigned first;
+    begin();
+    command(EWEN);
+    write_word(5, 0xa5c3);
+    first = read_back(5);
+    run();
+    return rejected(word_at(first) == (0xa5c3 ^ 1), "wrong_expectation");
+}
+static int expect_write_while_disabled(void)
+{
+    unsigned first;
+    begin();
+    write_word(5, 0xa5c3);
+    first = read_back(5);
+    run();
+    return rejected(word_at(first) == 0xa5c3, "wrong_expectation");
+}
+static int expect_always_ready(void)
+{
+    unsigned first;
+    begin();
+    command(EWEN);
+    first = write_word(5, 0xa5c3);
+    run();
+    return rejected(observed[first] == 1, "wrong_expectation");
+}
+/* The faulting MOVE.W (A0)+,(A1)+ during read-out, compared with a snapshot in
+ * which its read clock is assumed to have committed. */
+static int partial_commit(void)
+{
+    const jw_input input = {{0, 0}};
+    jw_advance_result result;
+    jw_state state;
+    jw_machine *before = malloc(sizeof(*before));
+    size_t prior;
+    int outcome;
+    CHECK(before != NULL);
+    begin();
+    command(READ_AT(0));
+    prior = emitted;
+    op_word(0x32d8);
+    load();
+    run_to(prior);
+    memcpy(before, machine, sizeof(*before));
+    CHECK(jw_machine_advance(machine, 1, &input, &result) == JW_GUEST_FAULT);
+    CHECK(jw_machine_inspect(machine, &state) == JW_OK);
+    before->state.fault = state.fault;
+    before->state.fault_pc = state.fault_pc;
+    before->state.fault_address = state.fault_address;
+    before->state.fault_opcode = state.fault_opcode;
+    before->state.fault_opcode_valid = state.fault_opcode_valid;
+    CHECK(same_machine(before, machine));
+    CHECK(jw_eeprom_clock_read(&before->devices.eeprom));
+    outcome = rejected(same_machine(before, machine), "not_atomic");
+    free(before);
+    return outcome;
+}
+
+static const struct { const char *flag; int (*run)(void); } controls[] = {
+    {"--expect-wrong-data", expect_wrong_data},
+    {"--expect-write-while-disabled", expect_write_while_disabled},
+    {"--expect-always-ready", expect_always_ready},
+    {"--partial-commit", partial_commit},
+};
+
+int main(int argc, char **argv)
 {
     const jw_config config = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM};
+    size_t i = 0;
+    if (argc > 1) {
+        setup_status = 2;
+        while (i < sizeof(controls) / sizeof(controls[0]) && strcmp(argv[1], controls[i].flag)) ++i;
+        if (argc != 2 || i == sizeof(controls) / sizeof(controls[0])) {
+            fprintf(stderr, "unknown argument\n");
+            return 2;
+        }
+    }
     content = malloc(JW_HANDOFF_CONTENT_BYTES);
     CHECK(content != NULL);
     CHECK(jw_machine_create(&config, &machine) == JW_OK);
     CHECK(all_cells(0xffff));
+    if (argc > 1) {
+        const int outcome = controls[i].run();
+        jw_machine_destroy(machine);
+        free(content);
+        return outcome;
+    }
     round_trip();
     erase_and_write_all();
     write_enable();

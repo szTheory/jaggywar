@@ -3,7 +3,8 @@
 #include <string.h>
 
 /* Logical standard-pad map. Data is active low. No physical debounce, host
- * controller mapping, EEPROM or accessory behavior is implied. */
+ * controller mapping or accessory behavior is implied. Bit 0 of JOYSTICK is the
+ * cartridge EEPROM's data output on a handoff machine and a pull-up elsewhere. */
 static uint32_t selected_keys(uint32_t pads,uint32_t row,int buttons)
 {
     static const uint32_t data[4][4]={
@@ -66,7 +67,8 @@ int jw_devices_read(const jw_machine *machine,const jw_state *candidate,uint32_t
         }
     }
     /* Unqualified unused bits are high; JOYBUTS bit4=1 is diagnostic NTSC
-     * policy. EEPROM line is a fixed pull-up, with no persistence interface. */
+     * policy. Bit 0 stays 1 here; the CPU bus replaces it with the EEPROM's
+     * data output on a handoff machine. */
     *value=result;return 1;
 }
 int jw_devices_writable(const jw_machine *machine,uint32_t address,uint32_t width,uint32_t value)

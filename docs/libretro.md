@@ -55,7 +55,9 @@ experimental `.jwh` handoff alongside it. This mode starts profile 5 from a
 bounded CPU and RAM snapshot with a read-only cartridge map. Reset restores
 the same handoff with fresh device state and any supplied TOM timing seed.
 The bounded CRY path presents a 352×240 field using fixed indexed objects.
-Raw cartridge boot and firmware remain outside this route.
+Raw cartridge boot and firmware remain outside this route. The guest can use
+the cartridge [EEPROM](native-contract.md#cartridge-eeprom). The core does not
+save it: its contents are lost when the core unloads the content.
 
 The frontend log records diagnostic startup, the first actual machine frame
 delivered to the frontend, and any guest fault. A machine frame on its own

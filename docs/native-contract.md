@@ -1111,7 +1111,9 @@ commit only with actual work. Faulting instructions, zero-work and refused calls
 do not latch them. Reset/replacement clears private row/output and input latches.
 All21 standard controls on both ports use the independently checked active-low
 matrix in the [A/V diagnostic contract](av-diagnostic.md#standard-digital-matrix).
-Host mapping, physical timing, EEPROM and accessories remain unqualified.
+Bit 0 of `$F14000` is a fixed pull-up on direct-load machines and the
+[EEPROM](#cartridge-eeprom) data output on handoff machines.
+Host mapping, physical timing and accessories remain unqualified.
 
 
 A malformed autonomous OP field returns GUEST_FAULT with fault kind DEVICE after
