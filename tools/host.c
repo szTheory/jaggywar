@@ -12,7 +12,7 @@ int main(int argc,char **argv)
     if(argc==2&&!strcmp(argv[1],"--help")){guide(stdout);return 0;}
     if(argc==2&&!strcmp(argv[1],"--version")){
         int runtime=SDL_GetVersion();
-        printf("Jaggywar 0.0.0 · experimental API 2 profile 2 · compiled SDL3 %d.%d.%d · runtime SDL3 %d.%d.%d\n",SDL_MAJOR_VERSION,SDL_MINOR_VERSION,SDL_MICRO_VERSION,SDL_VERSIONNUM_MAJOR(runtime),SDL_VERSIONNUM_MINOR(runtime),SDL_VERSIONNUM_MICRO(runtime));return 0;
+        printf("Jaggywar 0.0.0 · experimental API 3 profile 2 · compiled SDL3 %d.%d.%d · runtime SDL3 %d.%d.%d\n",SDL_MAJOR_VERSION,SDL_MINOR_VERSION,SDL_MICRO_VERSION,SDL_VERSIONNUM_MAJOR(runtime),SDL_VERSIONNUM_MINOR(runtime),SDL_VERSIONNUM_MICRO(runtime));return 0;
     }
 #ifdef JW_HOST_TEST_HOOKS
     if(argc==3&&!strcmp(argv[1],"--verify-window"))return jw_host_verify_window(argv[2]);

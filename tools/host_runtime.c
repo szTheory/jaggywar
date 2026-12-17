@@ -210,7 +210,7 @@ int jw_host_run(const jw_host_options *o,jw_host_report *r,jw_host_error *e)
     if(SDL_GetVersion()!=SDL_VERSIONNUM(3,4,10))FAIL("SDL runtime","expected SDL3 3.4.10","select the matching external SDL runtime");
     if(!read_guest(o->guest_path,bytes,&size))FAIL("content read",strerror(errno),"check the guest path, regular-file type and bounded size");
     API_INJECT("profile query");
-    {jw_status s=jw_profile_query(config.profile_id,&profile);if(s!=JW_OK)FAIL("profile query",jw_status_string(s),"use the selected API 2 profile 2 library");
+    {jw_status s=jw_profile_query(config.profile_id,&profile);if(s!=JW_OK)FAIL("profile query",jw_status_string(s),"use the selected API 3 profile 2 library");
      API_INJECT("machine create");
      s=jw_machine_create(&config,&machine);if(s!=JW_OK)FAIL("machine create",jw_status_string(s),"check available memory and the core library");
      API_INJECT("guest admission");
