@@ -766,22 +766,18 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
         int resolved=jw_op_resolve(m,s,mode,r,4,JW_EA_CONTROL,&o,address);
         if (resolved<=0) return resolved<0 ? -1 : 0;
         *address_register(s,n)=o.address;
-    } else if ((op&0xfff8)==0x4240) {
-        s->d[r]&=UINT32_C(0xffff0000);
-        jw_move_flags(s,0,0x8000);
-    } else if ((op&0xfff8)==0x4228 || (op&0xfff0)==0x4260 || (op&0xfff0)==0x42a0) {
-        /* CLR.B d16(An) and CLR.W/L -(An) or d16(An) write RAM only. */
+    } else if ((op&0xff00)==0x4200 && (op&0x00c0)!=0x00c0) {
+        /* CLR over the data alterable modes (PRM section 4 "CLR"); a memory
+         * destination writes RAM only. */
         const uint32_t size=1u<<((op>>6)&3);
-        uint32_t *a=address_register(s,r);
-        if (mode==EA_DISP) {
-            *address=s->pc;
-            if (!mem_read_extent(m,*address,2)) return -1;
-            *address=*a+sign_extend_word(mem_read(m,*address,2));s->pc+=2;
-        } else {
-            *a-=size;*address=*a;
+        jw_operand o;
+        int resolved=jw_op_resolve(m,s,mode,r,size,JW_EA_DATA_ALTERABLE,&o,address);
+        if (resolved<=0) return resolved<0 ? -1 : 0;
+        if (o.kind==JW_OPERAND_DN) s->d[r]&=~jw_op_mask(size);
+        else {
+            *address=o.address;
+            if (!jw_op_write(writes,o.address,size,0,address)) return -1;
         }
-        if (!mem_extent(*address,size)) return -1;
-        jw_writes_add(writes,*address,size,0);
         jw_move_flags(s,0,UINT32_C(0x80000000));
     } else if ((op&0xfff8)==0x4840) {
         uint32_t v=(s->d[r]<<16)|(s->d[r]>>16);
