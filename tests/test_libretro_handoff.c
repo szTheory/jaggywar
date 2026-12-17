@@ -79,6 +79,126 @@ static void write_words(uint8_t *out, const uint16_t *words, size_t count)
     }
 }
 
+/* Persistence guests: straight-line ROM programs, one instruction per cartridge
+ * EEPROM action. A word access to $F15000 is a chip-select pulse, one to
+ * $F14800 is a serial clock, and bit 0 of $F14000 is the chip's data output. */
+#define EWEN 0x130u
+#define WRITE_AT(a) (0x140u | (a))
+#define READ_AT(a) (0x180u | (a))
+
+typedef struct program_writer {
+    uint8_t *rom;
+    size_t bytes;
+} program_writer;
+
+static void emit(program_writer *out, const uint16_t *words, size_t count)
+{
+    write_words(out->rom + out->bytes, words, count);
+    out->bytes += 2 * count;
+}
+
+static void emit_word(program_writer *out, uint16_t word) { emit(out, &word, 1); }
+
+/* MOVE.W #value,abs.L */
+static void emit_move(program_writer *out, uint16_t value, uint32_t address)
+{
+    const uint16_t words[4] = {0x33fc, value, (uint16_t)(address >> 16), (uint16_t)address};
+    emit(out, words, 4);
+}
+
+/* TST.W abs.L and the other forms with one absolute operand. */
+static void emit_absolute(program_writer *out, uint16_t op, uint32_t address)
+{
+    const uint16_t words[3] = {op, (uint16_t)(address >> 16), (uint16_t)address};
+    emit(out, words, 3);
+}
+
+static void emit_bits(program_writer *out, uint32_t bits, unsigned count)
+{
+    while (count--)
+        emit_move(out, (uint16_t)(bits >> count & 1u), 0xf14800);
+}
+
+static void emit_command(program_writer *out, uint32_t command)
+{
+    emit_absolute(out, 0x4a79, 0xf15000);
+    emit_bits(out, command, 9);
+}
+
+/* A WRITE, its programming pulse and a wait longer than the busy time. */
+static void emit_write(program_writer *out, uint32_t address, uint16_t word)
+{
+    emit_command(out, WRITE_AT(address));
+    emit_bits(out, word, 16);
+    emit_absolute(out, 0x4a79, 0xf15000);
+    for (unsigned i = 0; i < 1100; ++i)
+        emit_word(out, 0x4e71);
+}
+
+/* A READ into D1 or D2: sixteen clocks, each sampled and shifted in. */
+static void emit_read(program_writer *out, uint32_t address, unsigned data_register)
+{
+    emit_command(out, READ_AT(address));
+    for (unsigned i = 0; i < 16; ++i) {
+        const uint16_t mask_bit[2] = {0x0240, 0x0001};               /* ANDI.W #1,D0 */
+        emit_absolute(out, 0x4a79, 0xf14800);
+        emit_absolute(out, 0x3039, 0xf14000);                        /* MOVE.W abs.L,D0 */
+        emit(out, mask_bit, 2);
+        emit_word(out, data_register == 1 ? 0xd241 : 0xd442);        /* ADD.W Dn,Dn */
+        emit_word(out, data_register == 1 ? 0x8240 : 0x8440);        /* OR.W D0,Dn */
+    }
+}
+
+static void writer_guest(program_writer *out)
+{
+    emit_command(out, EWEN);
+    emit_write(out, 0, 0x1234);
+    emit_write(out, 63, 0xa5c3);
+    emit_word(out, 0x60fe);
+}
+
+/* Show word 63 as the background and word 0 as the border. */
+static void reader_guest(program_writer *out)
+{
+    static const uint16_t olp[] = {0x23fc, 0x1000, 0x0000, 0x00f0, 0x0020};
+    static const uint16_t background[] = {0x33c1, 0x00f0, 0x0058};   /* MOVE.W D1 */
+    static const uint16_t border[] = {0x33c2, 0x00f0, 0x002a};       /* MOVE.W D2 */
+    emit_read(out, 63, 1);
+    emit_read(out, 0, 2);
+    emit(out, olp, 5);
+    emit(out, background, 3);
+    emit(out, border, 3);
+    emit_move(out, 0x0087, 0xf00028);
+    emit_word(out, 0x60fe);
+}
+
+/* The XRGB8888 pixel for an RGB16 background word. */
+static uint32_t background_pixel(uint32_t word)
+{
+    return ((word & 0xf800) << 8) | ((word & 0x3f) << 10) | ((word & 0x7c0) >> 3);
+}
+
+/* The XRGB8888 pixel for a BORD1 word: red low, green high. */
+static uint32_t border_pixel(uint32_t word)
+{
+    return ((word & 0xff) << 16) | (word & 0xff00);
+}
+
+static void build_handoff(uint8_t *content, void (*guest)(program_writer *))
+{
+    uint8_t *ram = content + JW_HANDOFF_HEADER_BYTES;
+    program_writer out = {ram + JW_ARENA_BYTES, 0};
+    memset(content, 0, JW_HANDOFF_CONTENT_BYTES);
+    memcpy(content, "JWH1", 4);
+    write_u32(content + 64, JW_ARENA_BYTES);
+    write_u32(content + 72, JW_HANDOFF_ROM_BASE);
+    write_u32(content + 76, 0x2700);
+    write_u32(ram, JW_ARENA_BYTES);
+    write_u32(ram + 4, JW_HANDOFF_ROM_BASE);
+    write_u32(ram + 0x1004, 4);
+    guest(&out);
+}
+
 #define CHECK(condition) do { \
     if (!(condition)) { \
         fprintf(stderr, "cartridge handoff:%d: %s\n", __LINE__, #condition); \
@@ -128,6 +248,11 @@ int main(int argc, char **argv)
     void (*init)(void), (*deinit)(void), (*run)(void), (*reset)(void);
     void (*get_system_info)(struct retro_system_info *);
     bool (*load_game)(const struct retro_game_info *);
+    void (*unload_game)(void);
+    void *(*memory_data)(unsigned);
+    size_t (*memory_size)(unsigned);
+    uint8_t saved[JW_CARTRIDGE_SAVE_BYTES];
+    uint8_t *save;
     bool initialized = false;
     int result = 1;
 
@@ -142,6 +267,9 @@ int main(int argc, char **argv)
     LOAD_SYMBOL(reset, "retro_reset");
     LOAD_SYMBOL(get_system_info, "retro_get_system_info");
     LOAD_SYMBOL(load_game, "retro_load_game");
+    LOAD_SYMBOL(unload_game, "retro_unload_game");
+    LOAD_SYMBOL(memory_data, "retro_get_memory_data");
+    LOAD_SYMBOL(memory_size, "retro_get_memory_size");
 
     set_environment(environment);
     set_video_refresh(video_refresh);
@@ -237,6 +365,35 @@ int main(int argc, char **argv)
     reset();
     run();
     CHECK(observed.cry_geometry && observed.interior == 0x00fe0000 && observed.frames == 4);
+
+    /* A save written by a guest is what a guest reads after the frontend copies
+     * the save memory out, unloads, loads again and copies it back. */
+    build_handoff(content, writer_guest);
+    game.size = JW_HANDOFF_CONTENT_BYTES;
+    CHECK(load_game(&game));
+    CHECK(memory_size(RETRO_MEMORY_SAVE_RAM) == JW_CARTRIDGE_SAVE_BYTES);
+    save = memory_data(RETRO_MEMORY_SAVE_RAM);
+    CHECK(save);
+    CHECK(!memory_size(RETRO_MEMORY_SYSTEM_RAM) && !memory_data(RETRO_MEMORY_SYSTEM_RAM));
+    for (size_t i = 0; i < JW_CARTRIDGE_SAVE_BYTES; ++i)
+        CHECK(save[i] == 0xff);
+    run();
+    CHECK(observed.faults == 2);
+    CHECK(save[0] == 0x12 && save[1] == 0x34 && save[126] == 0xa5 && save[127] == 0xc3);
+    for (size_t i = 2; i < 126; ++i)
+        CHECK(save[i] == 0xff);
+    memcpy(saved, save, sizeof(saved));
+    unload_game();
+    CHECK(!memory_size(RETRO_MEMORY_SAVE_RAM) && !memory_data(RETRO_MEMORY_SAVE_RAM));
+
+    build_handoff(content, reader_guest);
+    CHECK(load_game(&game));
+    save = memory_data(RETRO_MEMORY_SAVE_RAM);
+    CHECK(save && memory_size(RETRO_MEMORY_SAVE_RAM) == JW_CARTRIDGE_SAVE_BYTES);
+    memcpy(save, saved, sizeof(saved));
+    run();
+    CHECK(observed.faults == 2 && observed.valid_geometry);
+    CHECK(observed.interior == background_pixel(0xa5c3) && observed.border == border_pixel(0x1234));
     result = 0;
 
 done:
