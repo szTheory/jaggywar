@@ -29,9 +29,9 @@ ports, write $807E. Logical API set bits mean pressed and clear the selected rea
 bit. Standard identity lines C1/C2/C3 stay high. JOYBUTS bit4 is high as the profile's
 NTSC-oriented software policy (MAME config-bit corroboration); this does not
 establish a physical video standard. Unused bits are high. JOYSTICK low bits1..7
-reflect enabled row outputs. Bit0 is a fixed pull-up on direct-load machines and
+reflect enabled row outputs. Bit0 is a fixed pull-up on profiles 1 to 4 and
 the [cartridge EEPROM](native-contract.md#cartridge-eeprom) data output on
-handoff machines. No persistence or accessory behavior is inferred from it.
+profile 5. No accessory behavior is inferred from it.
 
 JOYSTICK accepts only word writes with bit15, bit8 and low-eight selectors.
 Other bits/widths, JOYBUTS writes and unsupported reads fault before mutation.

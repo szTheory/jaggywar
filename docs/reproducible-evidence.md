@@ -193,8 +193,8 @@ Fresh, reset and 1/29/61/2/27-step partitioned runs must match the independent
 oracle and each other. This is software repeatability evidence. The literal
 oracle establishes the declared source-backed diagnostic semantics; physical
 Jaguar timing, raster, serial DAC, controller wiring and board accuracy remain
-unqualified. Media/snapshot support is explicitly unavailable, so no hidden
-persistent media state participates in these runs.
+unqualified. The diagnostic profile has no persistent media and snapshots are
+unavailable, so no hidden persistent media state participates in these runs.
 
 The same checker used by successful installed qualification rejects wrong,
 constant, absent, malformed and wrongly typed output, including numeric-key

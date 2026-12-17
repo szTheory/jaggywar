@@ -36,11 +36,11 @@ containing the fixed arena, retained payload, metadata and fixed controller, pal
 pixel, sample and frame-period storage. Load will allocate no additional memory.
 No content is bundled. Execution is available. Logical pads latch only on committed
 work. Selected OP video and serial audio are available.
-Persistent media and snapshots remain unavailable.
+It has no persistent media. Snapshots are unavailable on every profile.
 
 Profile 2 is `jaggywar-development-direct-load`. It uses the same currently
-implemented arena, payload, envelope and work bounds, logical input, selected
-video/audio capability and unavailable media/snapshot policy. Profile 2 returns
+implemented arena, payload, envelope and work bounds, logical input and selected
+video/audio capability. Profiles 1 to 4 have no persistent media. Profile 2 returns
 `JW_STOP_OUTPUT` after the first complete field or stereo pair, after the entire
 committed PIT → video → serial tick. Profiles 3 and 4 follow the same rule. Each result contains at most one field and
 one pair; simultaneous events order video before audio. A same-tick fault takes
@@ -401,8 +401,8 @@ captures do not establish physical raster or hardware accuracy.
 | `jw_machine_read_ram` | Copies at most 256 RAM bytes; no MMIO or internal pointers | Invalid extent/pointers clear copied count, leave destination/state unchanged; NULL destination only with count zero |
 | `jw_status_string` | Static status text | Unknown numeric status safely returns `unknown_status` |
 | `jw_machine_advance` | Runs bounded supported instructions; loaded zero-work is OK/NO_WORK | Required NULL pointers, budget above 1000000, invalid pad bits, then empty content checked in that order; invalid calls preserve state with zero work. A later guest/device fault may return complete output produced earlier in the call; the fault status remains authoritative and the failed device event publishes no partial output |
-| `jw_machine_media_import` | No supported media kind is implemented | Valid cartridge-kind span returns UNSUPPORTED; NULL machine, unknown kind or NULL/nonzero span invalid; no parsing/mutation |
-| `jw_machine_media_export` | No output is produced | Valid call returns UNSUPPORTED and zero written count; NULL count/machine, unknown kind or NULL/nonzero capacity invalid; destination unchanged |
+| `jw_machine_media_import` | Replaces the 64 save words from 128 bytes | In order: NULL machine, unknown kind or NULL/nonzero span invalid; cartridge-content kind or a profile other than 5 UNSUPPORTED; no loaded content NOT_READY; size other than 128 MALFORMED_CONTENT. A refusal changes nothing |
+| `jw_machine_media_export` | Writes the 128-byte save and a written count of 128 | In order: NULL count/machine, unknown kind or NULL/nonzero capacity invalid; cartridge-content kind or a profile other than 5 UNSUPPORTED; no loaded content NOT_READY; capacity below 128 LIMIT_EXCEEDED. A refusal leaves the destination unchanged and a valid written count zero |
 | `jw_machine_snapshot_import` | No snapshot format is implemented | Valid span returns UNSUPPORTED; NULL machine or NULL/nonzero span invalid; no parsing/mutation |
 | `jw_machine_snapshot_export` | No output is produced | Valid call returns UNSUPPORTED and zero written count; NULL count/machine or NULL/nonzero capacity invalid; destination unchanged |
 
@@ -984,15 +984,25 @@ output, and requires every document that describes the CPU to call it partial.
 
 ## Persistent media versus snapshots
 
-Cartridge media identity will depend on the admitted content/profile and selected
-media kind. Snapshots additionally require versioned whole-machine state identity
-and compatible restore semantics. Neither identity format, hash, serialization
-nor compatibility promise exists while unsupported. Host durable files remain
-outside the machine. Import spans are borrowed only for the call. Export storage
-is caller-owned and unchanged on refusal; a valid written-count pointer is cleared
-even on failure. NULL buffer with zero size/capacity is a valid unsupported query.
-Non-NULL buffers of zero extent are permitted. Every instance, empty or loaded,
-returns the same unsupported behavior for otherwise valid optional operations.
+The one media kind with data is `JW_MEDIA_CARTRIDGE_SAVE`, the
+[cartridge EEPROM](#cartridge-eeprom) of a profile 5 machine. `media_available`
+is 1 on profile 5 only. The save is `JW_CARTRIDGE_SAVE_BYTES` (128) raw bytes:
+64 words, each high byte first, with no header. Export and import return
+`JW_NOT_READY` on a machine with no loaded content, and each accepted load
+erases the words, so import after loading. The bytes carry no content identity:
+the host pairs a save with its content. The cartridge-content kind
+`JW_MEDIA_CARTRIDGE` accepts nothing and returns `JW_UNSUPPORTED`.
+
+Host durable files remain outside the machine. Import spans are borrowed only
+for the call. Export storage is caller-owned and unchanged on refusal; a valid
+written-count pointer is cleared even on failure. NULL buffer with zero
+size/capacity is a valid argument, and non-NULL buffers of zero extent are
+permitted.
+
+Snapshots would require versioned whole-machine state identity and compatible
+restore semantics. No identity format, hash, serialization or compatibility
+promise exists for them. Every instance, empty or loaded, returns
+`JW_UNSUPPORTED` for an otherwise valid snapshot call.
 
 ## Cartridge EEPROM
 
@@ -1002,7 +1012,8 @@ internal diagnostic path. Profiles 1 to 4 have none. The
 part identity (NM93C13/C14) and the console wiring come from the public notes
 named under the table, not from an inspection of a board. Busy lasts a fixed
 number of software ticks and makes no hardware timing claim. The 128 bytes
-last as long as the machine instance: nothing is saved, exported or imported.
+persist across reset and leave the instance only through
+[export](#persistent-media-versus-snapshots).
 
 In the table, "fault" means the guest fault `JW_FAULT_ADDRESS` at the accessed
 address, with nothing changed, the chip included. "Clock" is one serial clock,

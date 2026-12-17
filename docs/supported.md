@@ -39,19 +39,21 @@ name, not evidence. Steps and ticks are software units.
 
 ## Cartridge and EEPROM
 
-**Supported:** the 128-byte serial EEPROM, on the diagnostic cartridge handoff
-only. A guest there can read, write and erase it, with write enable and disable
-and busy and ready counted in software ticks. The behavior, its sources and the
-choices made where they are silent are tabled in the
-[native contract](native-contract.md#cartridge-eeprom). The contents last no
-longer than the loaded content in the machine instance.
+**Supported:** the 128-byte serial EEPROM on every profile 5 machine, loaded
+directly or through the diagnostic cartridge handoff. A guest there can read,
+write and erase it, with write enable and disable and busy and ready counted in
+software ticks. The behavior, its sources and the choices made where they are
+silent are tabled in the [native contract](native-contract.md#cartridge-eeprom).
+The native API exports and imports the 128 bytes through `jaggywar.h` as
+`JW_MEDIA_CARTRIDGE_SAVE`; both calls need loaded content. The
+[libretro core](libretro.md#diagnostic-cartridge-handoff) offers them as save RAM
+for handoff content only.
 
-**Not supported:** cartridge decoding or boot, EEPROM on direct-load content,
-persistence beyond the machine instance, any save export or import, snapshots
-and hardware timing. The part identity was not checked against a board. A
-cartridge-kind span given to `jw_machine_media_import` returns `JW_UNSUPPORTED`;
-media export and snapshot import or export also return unsupported, and nothing
-is written.
+**Not supported:** EEPROM on profiles 1 to 4, snapshots, cartridge decoding or
+boot and hardware timing. The part identity was not checked against a board, and
+save RAM was not tried in a real frontend. The cartridge-content media kind
+`JW_MEDIA_CARTRIDGE` returns `JW_UNSUPPORTED` from both calls, as do snapshot
+import and export, and nothing is written.
 
 ## Controls
 
