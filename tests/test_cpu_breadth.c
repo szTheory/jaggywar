@@ -2357,7 +2357,7 @@ static int audit(int argc, char **argv)
 int main(int argc, char **argv)
 {
     const jw_config config = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD};
-    jw_machine *m = NULL, *other = malloc(sizeof(*other));
+    jw_machine *m = NULL, *other;
     uint32_t profile;
     size_t i, j;
     int covered[BREADTH_FORMS] = {0};
@@ -2372,6 +2372,7 @@ int main(int argc, char **argv)
     int dropped = -1;
     if (argc >= 2 && !strcmp(argv[1], "--audit")) return audit(argc, argv);
     CHECK(argc == 1 || expect_wrong || wrong_form || wrong_divs || wrong_tas || wrong_shift || drop_form || partial);
+    other = malloc(sizeof(*other)); /* after the audit dispatch, which allocates its own */
     CHECK(other && jw_machine_create(&config, &m) == JW_OK);
     if (partial) return partial_commit(m, other);
     for (i = 0; i < sizeof(rows)/sizeof(rows[0]) && first_addx < 0; ++i)

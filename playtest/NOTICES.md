@@ -13,7 +13,7 @@
   toolchain binaries.
 - RetroArch, ES-DE, the operating system and the build toolchain are external.
   The archive is prepared for the owner's local playtest. Jaggywar's own material is
-  licensed under Apache-2.0 (see `LICENSE` in the source repository). Any binary
+  licensed under Apache-2.0 (see `LICENSE` in this archive). Any binary
   publication requires the owner's release decision.
 
 [Upstream libretro ABI header](https://github.com/libretro/libretro-common/blob/ae22debd425c33fe355ac2e51d9a140d7e8b3fa6/include/libretro.h)

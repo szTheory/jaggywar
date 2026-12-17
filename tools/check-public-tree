@@ -1,11 +1,45 @@
 #!/bin/sh
+# Usage: check-public-tree [--history]
+# Checks the index. --history also checks every commit reachable from HEAD.
 set -eu
 
+case "$#:${1-}" in
+    0:) history=no ;;
+    1:--history) history=yes ;;
+    *) echo 'Usage: check-public-tree [--history]' >&2; exit 2 ;;
+esac
+
+set -- ':(top,icase,literal).planning' ':(top,icase,literal).local' \
+    ':(top,icase,literal).gsd' ':(top,icase,literal)build'
+
 # Check the index, including force-added files and accidental gitlinks.
-paths=$(git ls-files --cached -- ':(top,icase,literal).planning' \
-    ':(top,icase,literal).local' ':(top,icase,literal).gsd' \
-    ':(top,icase,literal)build')
+paths=$(git ls-files --cached -- "$@")
 if [ -n "$paths" ]; then
     echo 'Public tree contains private planning, local data, runtime state or build output.' >&2
     exit 1
+fi
+
+# Absolute home directory paths in any tracked file, binaries included.
+status=0
+git grep --cached -nIE -e '(^|[^A-Za-z0-9_.])(/Users/|/home/|[A-Za-z]:\\+Users\\+)[A-Za-z0-9_]' \
+    -- ':(top)' >&2 || status=$?
+if [ "$status" -ne 1 ]; then
+    echo 'Public tree contains an absolute home path, or the scan failed.' >&2
+    exit 1
+fi
+
+if [ "$history" = yes ]; then
+    # A shallow clone would pass without looking at the missing commits.
+    shallow=$(git rev-parse --is-shallow-repository)
+    if [ "$shallow" != false ]; then
+        echo 'History check needs a full-depth clone.' >&2
+        exit 1
+    fi
+    # -m and --root also show paths added by a merge or the first commit.
+    commits=$(git log -m --root --full-history --format=%h HEAD -- "$@")
+    if [ -n "$commits" ]; then
+        echo 'Public history holds private planning, local data, runtime state or build output in:' >&2
+        printf '%s\n' "$commits" | sort -u >&2
+        exit 1
+    fi
 fi

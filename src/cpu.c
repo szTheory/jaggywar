@@ -707,7 +707,7 @@ static int rmw_unary_step(const jw_machine *m, jw_state *s, uint32_t op, uint32_
 {
     const uint32_t mode=(op>>3)&7,r=op&7,negx=(op&0xff00)==0x4000;
     const uint32_t size=negx ? 1u<<((op>>6)&3) : 1u,mask=jw_op_mask(size);
-    jw_operand o;
+    jw_operand o={0};
     uint32_t old,result;
     int resolved=jw_op_resolve(m,s,mode,r,size,JW_EA_DATA_ALTERABLE,&o,address);
     if (resolved<=0) return resolved<0 ? -1 : 0;

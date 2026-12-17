@@ -1,5 +1,6 @@
 display_name = "Jaggywar (Catch playtest)"
 corename = "Jaggywar"
+license = "Apache-2.0"
 systemname = "Atari Jaguar development profile"
 supported_extensions = "jgd"
 categories = "Emulator"

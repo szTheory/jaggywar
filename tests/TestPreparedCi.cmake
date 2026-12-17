@@ -123,15 +123,16 @@ function(jw_check_workflow path name)
       "\n  group: verify-\\$\\{\\{ github\\.workflow \\}\\}-\\$\\{\\{ github\\.ref == 'refs/heads/main' && \\(github\\.event_name == 'push' && github\\.sha \\|\\| github\\.run_id\\) \\|\\| github\\.ref \\}\\}\n  cancel-in-progress: true\n"
       "a newer push must not cancel a main verification run")
     require_match("${text}" "value: \\$\\{\\{ jobs\\.portable\\.outputs\\.tested \\}\\}" "tested commit output")
-    require_step("${text}" "sh tools/check-public-tree" 1)
+    require_step("${text}" "sh tools/check-public-tree --history" 1)
     require_step("${text}" "${verify_command}" 1)
     require_count("${text}" "${record}" 1 "tested commit must be the checkout")
     # One aggregator for branch protection: always runs, passes only on success.
-    require_count("${text}" "\n    runs-on:" 2 "a new job must be added to required")
-    require_match("${text}" "\n  required:\n    needs: <LB>portable<RB>\n    if: \\$\\{\\{ always\\(\\) \\}\\}\n"
+    require_step("${text}" "cmake -DJW_VERIFY_SANITIZERS=ONLY -P cmake/Verify\\.cmake" 1)
+    require_count("${text}" "\n    runs-on:" 3 "a new job must be added to required")
+    require_match("${text}" "\n  required:\n    needs: <LB>portable, sanitizers<RB>\n    if: \\$\\{\\{ always\\(\\) \\}\\}\n"
       "required must always run after its needs")
     require_match("${text}"
-      "\n      - name: [^\n]*\n        env:\n          PORTABLE: \\$\\{\\{ needs\\.portable\\.result \\}\\}\n        run: test \"\\$PORTABLE\" = success\n$"
+      "\n      - name: [^\n]*\n        env:\n          PORTABLE: \\$\\{\\{ needs\\.portable\\.result \\}\\}\n          SANITIZERS: \\$\\{\\{ needs\\.sanitizers\\.result \\}\\}\n        run: test \"\\$PORTABLE\" = success && test \"\\$SANITIZERS\" = success\n$"
       "required must fail unless its needs succeed")
   elseif(name STREQUAL "platform")
     require_match("${text}" "\n  macos:\n    runs-on: macos-[0-9a-z]+\n" "macOS job")
@@ -248,7 +249,7 @@ endif()
 function(jw_check_lane_runs path work)
   file(READ "${path}" text)
   string(REPLACE "\r\n" "\n" text "${text}")
-  string(FIND "${text}" "if(verify_libretro)\n  set(handoff_binary" first)
+  string(FIND "${text}" "if(verify_libretro AND NOT JW_VERIFY_SANITIZERS STREQUAL \"ONLY\")\n  set(handoff_binary" first)
   string(FIND "${text}" "foreach(config IN LISTS configurations)" loop)
   string(FIND "${text}" "set(configurations " end)
   if(first EQUAL -1 OR NOT end GREATER first OR NOT loop GREATER end)
@@ -291,7 +292,7 @@ function(jw_check_handoff_lane path work)
   normalize(actual "${actual}")
   foreach(required
       [==[
-if(verify_libretro)
+if(verify_libretro AND NOT JW_VERIFY_SANITIZERS STREQUAL "ONLY")
   set(handoff_binary ]==]
       [==[jw_run_stage(handoff-configure ]==]
       [==[
@@ -382,6 +383,9 @@ foreach(row
     "verify|aggregator-conditional|if: \${{ always() }}|if: \${{ success() }}|always run"
     "verify|aggregator-accepts-skip|test \"$PORTABLE\" = success|test \"$PORTABLE\" != failure|fail unless"
     "verify|aggregator-ignores|test \"$PORTABLE\" = success|test \"$PORTABLE\" = success \\|\\| true|fail unless"
+    "verify|no-sanitizers|-DJW_VERIFY_SANITIZERS=ONLY |-DJW_VERIFY_SANITIZERS=OFF |unconditional step"
+    "verify|aggregator-without-sanitizers|needs: [portable, sanitizers]|needs: [portable]|always run"
+    "verify|aggregator-ignores-sanitizers| && test \"$SANITIZERS\" = success||fail unless"
     "platform|no-windows|  windows:\n|  windows-disabled:\n|Windows job"
     "platform|no-macos|runs-on: macos-15|runs-on: ubuntu-24.04|macOS job"
     "platform|skipped-job|    runs-on: macos-15\n|    runs-on: macos-15\n    if: false\n|conditional"
@@ -435,7 +439,7 @@ foreach(kind lane-disabled no-configure option-off no-build test-dropped
   if(kind STREQUAL file-route-unchecked)
     string(REPLACE "  jw_require_file_route(" "  message(STATUS " changed "${changed}")
   elseif(kind STREQUAL lane-disabled)
-    string(REPLACE "if(verify_libretro)\n  set(handoff_binary" "if(FALSE)\n  set(handoff_binary" changed "${changed}")
+    string(REPLACE "if(verify_libretro AND NOT JW_VERIFY_SANITIZERS STREQUAL \"ONLY\")\n  set(handoff_binary" "if(FALSE)\n  set(handoff_binary" changed "${changed}")
   elseif(kind STREQUAL no-configure)
     string(REPLACE "jw_run_stage(handoff-configure" "message(STATUS" changed "${changed}")
   elseif(kind STREQUAL option-off)
@@ -456,7 +460,7 @@ foreach(kind lane-disabled no-configure option-off no-build test-dropped
     string(REPLACE "  jw_verify_handoff_tests(handoff-policy" "${build}  jw_verify_handoff_tests(handoff-policy"
       changed "${changed}")
   else()
-    string(FIND "${changed}" "if(verify_libretro)\n  set(handoff_binary" first)
+    string(FIND "${changed}" "if(verify_libretro AND NOT JW_VERIFY_SANITIZERS STREQUAL \"ONLY\")\n  set(handoff_binary" first)
     string(FIND "${changed}" "set(configurations " end)
     math(EXPR length "${end} - ${first}")
     string(SUBSTRING "${changed}" ${first} ${length} lane)

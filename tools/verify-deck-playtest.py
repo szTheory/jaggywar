@@ -21,6 +21,7 @@ PAYLOAD = {
     "es_systems-jaggywar.xml": 8192,
     "STEAM-DECK.md": 32768,
     "NOTICES.md": 32768,
+    "LICENSE": 16384,
     "LICENSE-libretro.txt": 8192,
 }
 
