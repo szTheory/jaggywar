@@ -423,7 +423,7 @@ into DSP local RAM, starts it, waits for it to stop itself and copies the
 results to main RAM. This works with or without a cartridge handoff. Profiles 1
 to 4 cannot start the DSP.
 
-| Profile 5 behavior | Before | Now |
+| Profile 5 behavior | API 2 | API 3 |
 |---|---|---|
 | DSP local RAM and D_END | only with a handoff | with or without a handoff |
 | Zero write to D_FLAGS | only with a handoff; discarded | with or without a handoff; clears the DSP flags |
