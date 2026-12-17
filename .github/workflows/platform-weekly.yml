@@ -6,7 +6,6 @@ on:
   schedule:
     - cron: '23 7 * * 1'
   workflow_dispatch:
-  pull_request: # TEMPORARY
 permissions:
   contents: read
 concurrency:

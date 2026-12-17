@@ -174,7 +174,6 @@ on:
   schedule:
     - cron: '23 7 * * 1'
   workflow_dispatch:
-  pull_request:
 permissions:
   contents: read
 concurrency:
@@ -210,7 +209,6 @@ name: Release gate
 on:
   workflow_call:
   workflow_dispatch:
-  pull_request:
 permissions:
   contents: read
 jobs:
@@ -468,6 +466,8 @@ foreach(row
     "platform|timeout|timeout-minutes: 15|timeout-minutes: 360"
     "platform|on-pull-request|  workflow_call:\n|  pull_request:\n  workflow_call:\n"
     "platform|ignore-failure|run: cmake -P|continue-on-error: true\n        run: cmake -P"
+    "platform-weekly|on-pull-request|  workflow_dispatch:\n|  workflow_dispatch:\n  pull_request:\n"
+    "release-gate|on-pull-request|  workflow_dispatch:\n|  workflow_dispatch:\n  pull_request:\n"
     "platform-weekly|no-schedule|    - cron: '23 7 * * 1'|    - cron: '0 0 31 2 *'"
     "platform-weekly|no-dispatch|  workflow_dispatch:\n|"
     "platform-weekly|manual-skippable|[ \"$EVENT\" = schedule ] && |"
