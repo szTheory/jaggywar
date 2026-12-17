@@ -170,6 +170,9 @@ static int enter_interrupt(jw_machine *machine)
     d->ram[(stack - JW_DSP_RAM_BASE) / 4u] = d->pc - 2u;
     d->r[31] = stack;
     d->imask = 1;
+    /* A program cannot place its instructions around an interrupt, so entry
+     * forgets the load or store before it: emulator policy. */
+    d->last_ls = 0;
     d->pc = JW_DSP_SOUND_VECTOR;
     return 1;
 }
@@ -449,7 +452,8 @@ static int dsp_step(jw_machine *machine)
          * a RAM element being the low half of a long, and C being the carry of
          * the last 32-bit addition are emulator policy, as is running it as one
          * instruction. It may not follow a load or store (p.42); refusing that,
-         * and a delay slot, is emulator policy. */
+         * and a delay slot, is emulator policy, and so is not counting a load or
+         * store run in a delay slot or before an interrupt entry. */
         const uint32_t width = d->mtxc & 15u, stride = d->mtxc & 16u ? width : 1u;
         const uint32_t first = d->mtxa / 4u;
         uint32_t term = 0;
@@ -513,7 +517,8 @@ static int dsp_step(jw_machine *machine)
     case OP_STORE_15R: {
         /* reg2 is the loaded or stored register in every form. */
         access = 1;
-        const int store = (opcode >= OP_STOREB && opcode <= OP_STORE_15N) ||
+        const int store = opcode == OP_STOREB || opcode == OP_STOREW || opcode == OP_STORE ||
+            opcode == OP_STORE_14N || opcode == OP_STORE_15N ||
             opcode == OP_STORE_14R || opcode == OP_STORE_15R;
         const uint32_t width = opcode == OP_LOADB || opcode == OP_STOREB ? 1u
             : opcode == OP_LOADW || opcode == OP_STOREW ? 2u : 4u;
@@ -597,8 +602,10 @@ static int dsp_step(jw_machine *machine)
         goto unsupported;
     }
     d->pc = d->slot == 2u ? d->target : next;
+    /* A handler returns with its D_FLAGS store in a delay slot, so an access
+     * there does not hold back an MMULT: emulator policy. */
+    d->last_ls = d->slot ? 0u : access;
     d->slot = 0;
-    d->last_ls = access;
     return 1;
 unsupported:
     return dsp_fault(machine, JW_FAULT_UNSUPPORTED_OPCODE, pc, op, 1);

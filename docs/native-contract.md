@@ -585,7 +585,9 @@ elements to a register from `Rs` upward, whatever REGPAGE says. The other is in
 local RAM from D_MTXA; the step is one location, or with D_MTXC bit 4 the width,
 to read a column (what a location holds is under the open cases below). The sum stays in the accumulator and its low
 32 bits go to `Rd` in the active bank. `MMULT` may not follow a load or store
-(page 42).
+(page 42). Emulator policy: a load or store in a jump delay slot does not count,
+and an interrupt entry clears the condition, so that an interrupt cannot make an
+`MMULT` fault.
 
 The first field of `JR` is a signed offset in words, from -16 to 15, counted
 from the instruction after the `JR`. The second field is the condition: bit 0
@@ -629,8 +631,8 @@ Reference Manual leaves a flag undefined.
 | `MMULT` carry | Policy: the carry of the last 32-bit addition. |
 | D_MTXA forms | Policy: the bare offset or the full local address, long-aligned and in the low 4K. |
 | `MMULT` with a width below 3, registers past R31, in a delay slot, inside a group, after a load or store, or an element past the low 4K | Fault. |
-| `MMULT` after a return jump with a store in its delay slot | Fault, because the store is the last instruction executed. |
-| `MMULT` after a D_CTRL stop or an interrupt entry | Policy: a stop by store to D_CTRL clears the load/store condition; interrupt entry leaves it as it was. |
+| `MMULT` after a load or store in a jump delay slot, a return jump's store among them | Policy: it runs, whether the jump was taken or not. |
+| `MMULT` after a D_CTRL stop or an interrupt entry | Policy: both clear the load/store condition, so a handler may start with `MMULT`, and an `MMULT` also runs when an interrupt was taken after a load or store just before it. |
 | Value of `MTOI` | Policy: the 23 mantissa bits with the implicit bit, negated when the sign is set. |
 | Value of `NORMI` | Policy: the position of the highest set bit minus 23. `NORMI` of 0 faults. |
 | Byte or word access to local RAM | Policy: it needs a long boundary and moves 32 bits; off a long boundary it faults. |
@@ -752,7 +754,7 @@ interrupt entry, `fault_pc` is the instruction that would have run next.
 | 16.16 quotient over 32 bits | `JW_FAULT_UNSUPPORTED_OPCODE` | the instruction | yes |
 | Opcode 62, reserved condition, nonzero unused field, `NORMI` of 0 | `JW_FAULT_UNSUPPORTED_OPCODE` | the instruction | yes |
 | `JR`, `JUMP`, `MOVEI`, `IMULTN`, `MOVE PC` or `MMULT` in a delay slot | `JW_FAULT_UNSUPPORTED_OPCODE` | the instruction | yes |
-| `MMULT` width below 3, registers past R31, or after a load or store | `JW_FAULT_UNSUPPORTED_OPCODE` | the instruction | yes |
+| `MMULT` width below 3, registers past R31, or after a load or store that [counts](#open-cases-and-how-they-are-settled) | `JW_FAULT_UNSUPPORTED_OPCODE` | the instruction | yes |
 | `MMULT` element past the low 4K of local RAM | `JW_FAULT_ADDRESS` | the first such element | yes |
 | Broken multiply-accumulate group, or `IMACN` or `RESMAC` outside one | `JW_FAULT_UNSUPPORTED_OPCODE` | the instruction | yes |
 

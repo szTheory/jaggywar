@@ -70,13 +70,15 @@ typedef struct jw_devices {
  * holds Z in bit 0, C in bit 1 and N in bit 2 (TRM rev. 8 p.108). slot is 1
  * after a jump that was not taken, 2 after a taken one and 0 otherwise. imask,
  * enable and latch are 0 or 1: the interrupt mask, the sound interrupt enable
- * and its pending latch (pp.108-111). ALU results overwrite flags, so these are
- * kept apart from it. The multiply-accumulate sum is 40 bits: acc is its low 32
- * and the low 8 bits of acc_hi its top (p.99). mac is 1 while an IMULTN group
- * is open. mtxc and mtxa are D_MTXC and, as an offset into local RAM, D_MTXA;
- * mod is D_MOD, divctrl D_DIVCTRL and remain D_REMAIN (pp.109, 111). last_ls is
- * 1 when the last instruction executed was a load or store (p.42). r is register bank 0 and bank1 the other; regpage is D_FLAGS bit 14
- * (pp.42-43). */
+ * and its pending latch (pp.108-111). ALU results overwrite flags, so these
+ * are kept apart from it. The multiply-accumulate sum is 40 bits: acc is its
+ * low 32 and the low 8 bits of acc_hi its top (p.99). mac is 1 while an IMULTN
+ * group is open. mtxc and mtxa are D_MTXC and, as an offset into local RAM,
+ * D_MTXA; mod is D_MOD, divctrl D_DIVCTRL and remain D_REMAIN (pp.109, 111).
+ * last_ls is 1 when the last instruction executed was a load or store outside
+ * a delay slot and no interrupt entry has followed it (p.42; the exceptions
+ * are emulator policy). r is register bank 0 and bank1 the other; regpage is
+ * D_FLAGS bit 14 (pp.42-43). */
 typedef struct jw_dsp {
     uint32_t r[32], pc, flags, go, slot, target, data_org, imask, enable, latch, acc, mac;
     uint32_t bank1[32], regpage;
