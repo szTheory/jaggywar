@@ -1292,3 +1292,15 @@ install(FILES include/jaggywar/jaggywar.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR
 install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/doc/jaggywar COMPONENT Core)
 install(DIRECTORY docs/ DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/doc/jaggywar COMPONENT Core
   FILES_MATCHING PATTERN "*.md" PATTERN "native-play.md" EXCLUDE PATTERN "libretro.md" EXCLUDE)
+
+# The timeouts above are set for uninstrumented builds.
+if(BUILD_TESTING AND JW_ENABLE_SANITIZERS)
+  get_property(tests DIRECTORY PROPERTY TESTS)
+  foreach(test IN LISTS tests)
+    get_test_property(${test} TIMEOUT seconds)
+    if(seconds)
+      math(EXPR seconds "${seconds}*5")
+      set_tests_properties(${test} PROPERTIES TIMEOUT ${seconds})
+    endif()
+  endforeach()
+endif()

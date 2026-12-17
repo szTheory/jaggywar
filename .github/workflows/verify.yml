@@ -68,11 +68,40 @@ jobs:
             build/verify-release/gameplay-installed/*/*/controls-*/wrong-outcome.json
             build/verify-release/gameplay-installed/*/*/controls-*/result.json
             build/verify-*/Testing/Temporary/LastTest.log
+  # ASan and UBSan only, beside portable so neither waits for the other.
+  sanitizers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        # Official v6.0.0: https://github.com/actions/checkout/tree/1af3b93b6815bc44a9784bd300feb67ff0d1eeb3
+        uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3
+        with:
+          persist-credentials: false
+      - name: Required sanitizer verification
+        timeout-minutes: 12
+        run: cmake -DJW_VERIFY_SANITIZERS=ONLY -P cmake/Verify.cmake
+      - name: Retain sanitizer verification evidence
+        if: ${{ !cancelled() }}
+        # Official v7.0.2: https://github.com/actions/upload-artifact/tree/cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: sanitizer-verification-evidence
+          if-no-files-found: error
+          include-hidden-files: false
+          retention-days: 7
+          path: |
+            build/verification-runs/current.json
+            build/verification-runs/*/receipt.json
+            build/verification-runs/*/*.log
+            build/verification-runs/*/sanitize/*-manifest.txt
+            build/verification-runs/*/sanitize/report.json
+            build/verify-sanitize/Testing/Temporary/LastTest.log
   # The one check name for branch protection. It runs even when a needed job
   # failed or was skipped, and passes only on success. A pass here is Linux
   # evidence only: it says nothing about macOS or Windows.
   required:
-    needs: [portable]
+    needs: [portable, sanitizers]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -80,4 +109,5 @@ jobs:
       - name: Require every pull-request job
         env:
           PORTABLE: ${{ needs.portable.result }}
-        run: test "$PORTABLE" = success
+          SANITIZERS: ${{ needs.sanitizers.result }}
+        run: test "$PORTABLE" = success && test "$SANITIZERS" = success
