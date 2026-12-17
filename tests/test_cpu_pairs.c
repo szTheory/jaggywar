@@ -314,6 +314,24 @@ static const row rows[] = {
     {.name = "lea 4(A7,D5.w),A2", .diagnostic = OPCODE,
      .words = {0x45f7, 0x5004}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1004,
      .regs_after = {{A2, 0x8002}}},
+    /* The other control modes, PRM sections 2.2 (effective addressing) and 4
+     * "LEA": absolute short is sign-extended, the program counter base is the
+     * address of the extension word, and the target is never read. */
+    {.name = "lea abs.w,A1", .diagnostic = OPCODE,
+     .words = {0x43f8, 0x2468}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1004,
+     .regs_after = {{A1, 0x2468}}},
+    {.name = "lea abs.w,A7 sign-extends a negative word", .diagnostic = OPCODE,
+     .words = {0x4ff8, 0x8002}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1004,
+     .regs_after = {{A7, 0xffff8002}}},
+    {.name = "lea (A7),A2 copies the register and does not read it", .diagnostic = OPCODE,
+     .words = {0x45d7}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1002,
+     .regs_after = {{A2, 0x8000}}},
+    {.name = "lea 4(PC,D5.w),A2", .diagnostic = OPCODE,
+     .words = {0x45fb, 0x5004}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1004,
+     .regs_after = {{A2, 0x1004}}},
+    {.name = "lea -3(PC,A7.w),A3", .diagnostic = OPCODE,
+     .words = {0x47fb, 0xf0fd}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1004,
+     .regs_after = {{A3, 0xffff8fff}}},
     /* CLR and SWAP, PRM section 4: N and Z, V and C cleared, X kept. */
     {.name = "clr.w D0", .diagnostic = OPCODE,
      .words = {0x4240}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1002,
@@ -741,7 +759,7 @@ static const uint16_t unlisted[] = {
     0x101f, 0x1ec0,                 /* byte moves of older forms keep A0-A6 */
     0x2ec0, 0x3017, 0x3e80, 0x3ed7,
     0x3008, 0x2038, 0x2090, 0x3048, 0x207c, 0x31c0, 0x21c0,
-    0x41f8, 0x43f8, 0x41fb, 0x4ffb, /* LEA abs.W and d8(PC,Xn) */
+    0x41c0, 0x43c8, 0x45d8, 0x47e0, 0x49fc, 0x4ffd, /* LEA from non-control modes */
     0x4250, 0x4280,                 /* CLR.W (An), CLR.L Dn */
     0x4890, 0x48d0, 0x4ce8,         /* Unlisted MOVEM modes */
     0x4ea8, 0x4eb8, 0x4eba,         /* JSR d16(An), abs.W and d16(PC) */
@@ -768,6 +786,8 @@ static const uint16_t unlisted[] = {
 };
 
 static const failure failures[] = {
+    {.name = "lea abs.w whose extension word is outside RAM", .words = {0x43f8}, .pc = 0x1ffffe,
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
     {.name = "movem push below address zero", .words = {0x48e7, 0xe000}, .regs = {{A7, 8}},
      .fault = JW_FAULT_ADDRESS, .address = 0xfffffffc},
     {.name = "movem pop past the end of RAM", .words = {0x4cd8, 0x0007}, .regs = {{A0, 0x1ffff8}},

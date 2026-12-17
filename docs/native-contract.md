@@ -481,7 +481,7 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `dbf`: Dn,label
 - `divuw`: Dn,Dn
 - `jsr`: (An); abs.l
-- `lea`: abs.l,An; d16(An),An; d8(An,Xn),An; d16(PC),An
+- `lea`: abs.l,An; d16(An),An; d8(An,Xn),An; d16(PC),An; (An),An; abs.w,An; d8(PC,Xn),An
 - `lsll`: #imm,Dn; Dn,Dn
 - `lsrl`: #imm,Dn; Dn,Dn
 - `moveal`: An,An; Dn,An; d16(An),An; d16(PC),An; d8(An,Xn),An; (An),An; (An)+,An
@@ -640,8 +640,10 @@ size. MOVE, AND, ANDI, NOT, CLR, SWAP, TST, MULU and DIVU preserve X, set N/Z
 from the operand or result (the quotient for DIVU) and clear V/C. ADD, ADDI,
 ADDQ, SUB, SUBQ and NEG set X from carry or borrow; CMP, CMPA and CMPI preserve
 X. Shifts put the last bit shifted out in C and X and clear V. BTST changes only
-Z. LEA computes a wrapping 32-bit address without dereferencing it or changing
-flags; an inaccessible result faults only on later access. MOVEA, ADDA, SUBA and
+Z. LEA accepts the control addressing modes and computes a wrapping 32-bit
+address without dereferencing it or changing flags; an absolute short address is
+sign-extended, a PC-relative base is the address of the extension word, and an
+inaccessible result faults only on later access. MOVEA, ADDA, SUBA and
 ADDQ/SUBQ to An preserve CCR. DBRA preserves all flags and upper Dn, decrements
 its low word and branches unless that word becomes FFFF; its signed displacement
 is relative to opcode+2.

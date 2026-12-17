@@ -756,21 +756,12 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
     } else if (unary_match(op)) {
         int done=unary_step(m,s,op,pc,address,writes,fault_kind);
         if (done<=0) return done;
-    } else if ((op&0xf1ff)==0x41f9 || (op&0xf1ff)==0x41fa || (op&0xf1f8)==0x41e8 || (op&0xf1f8)==0x41f0) {
-        /* LEA abs.L, d16(PC), d16(An) and d8(An,Xn). */
-        uint32_t v;
-        *address=pc+2;
-        if (mode==7 && r==1) {
-            if (!mem_read_extent(m,*address,4)) return -1;
-            v=mem_read(m,*address,4);s->pc+=4;
-        } else {
-            if (!mem_read_extent(m,*address,2)) return -1;
-            v=mem_read(m,*address,2);
-            if (mode==7) v=s->pc+sign_extend_word(v);
-            else v=*address_register(s,r)+(mode==5 ? sign_extend_word(v) : jw_op_brief(s,v));
-            s->pc+=2;
-        }
-        *address_register(s,n)=v;
+    } else if ((op&0xf1c0)==0x41c0) {
+        /* LEA over the control modes (PRM section 4 "LEA"). */
+        jw_operand o;
+        int resolved=jw_op_resolve(m,s,mode,r,4,JW_EA_CONTROL,&o,address);
+        if (resolved<=0) return resolved<0 ? -1 : 0;
+        *address_register(s,n)=o.address;
     } else if ((op&0xfff8)==0x4240) {
         s->d[r]&=UINT32_C(0xffff0000);
         jw_move_flags(s,0,0x8000);
