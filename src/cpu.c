@@ -147,6 +147,11 @@ static const struct { uint8_t size, source, destination, a7; } moves[] = {
     {1,EA_DN,EA_ABSW,1}, {1,EA_DN,EA_ABSL,1},
     {2,EA_DN,EA_ABSW,1}, {2,EA_AN,EA_ABSW,1}, {2,EA_AN,EA_ABSL,1},
     {4,EA_DN,EA_ABSW,1}, {4,EA_AN,EA_ABSW,1}, {4,EA_AN,EA_ABSL,1},
+    /* Immediate sources to the other memory destinations. */
+    {1,EA_IMM,EA_IND,1}, {1,EA_IMM,EA_POST,1}, {1,EA_IMM,EA_PRE,1}, {1,EA_IMM,EA_DISP,1},
+    {1,EA_IMM,EA_ABSW,1}, {1,EA_IMM,EA_ABSL,1},
+    {2,EA_IMM,EA_IND,1}, {2,EA_IMM,EA_POST,1}, {2,EA_IMM,EA_PRE,1}, {2,EA_IMM,EA_ABSW,1},
+    {4,EA_IMM,EA_IND,1}, {4,EA_IMM,EA_PRE,1}, {4,EA_IMM,EA_ABSW,1},
 };
 /* MOVE and MOVEA. The source, including its extension words and register
  * update, is complete before the destination is formed. s->pc points at the
