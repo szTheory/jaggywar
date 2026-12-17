@@ -148,6 +148,9 @@ static int ram_long_is(const jw_machine *machine, uint32_t address, uint32_t exp
 #define SUBQ_(n, rd) OP(6, (n) & 31, rd)
 #define BSET_(n, rd) OP(14, n, rd)
 #define BCLR_(n, rd) OP(15, n, rd)
+#define IMULTN_(rs, rd) OP(18, rs, rd)
+#define RESMAC_(rd) OP(19, 0, rd)
+#define IMACN_(rs, rd) OP(20, rs, rd)
 #define MOVEQ_(n, rd) OP(35, n, rd)
 #define MOVEI_(rd) OP(38, 0, rd)
 #define LOAD_(ra, rd) OP(41, ra, rd)
@@ -1313,6 +1316,116 @@ static int transmit_stores(void)
     return 0;
 }
 
+/* IMULTN, IMACN and RESMAC. Only the signed low 16 bits of each operand are
+ * multiplied. RESMAC directly after IMULTN tests emulator policy: the Technical
+ * Reference Manual allows it (p.40), the amended Software Reference V10 (p.48)
+ * only an IMACN there. C cleared by IMULTN is policy too; the manual leaves it
+ * undefined. */
+static int multiply_vectors(void)
+{
+    static const struct { uint32_t a, b, product, flags; } rows[] = {
+        {0x8000, 0x8000, 0x40000000u, 0},             /* -32768 squared */
+        {0x1234ffffu, 0x00007fffu, 0xffff8001u, N},   /* -1 times 32767 */
+        {0x7fff, 0x7fff, 0x3fff0001u, 0},
+        {0xffff0000u, 0x1234, 0, Z},
+        {0x00010003u, 0xabcd0005u, 15, 0},
+    };
+    for (unsigned i = 0; i < COUNT(rows); ++i) {
+        for (uint32_t flags = 0; flags <= ALL_FLAGS; flags += ALL_FLAGS) {
+            static const uint16_t program[] = {IMULTN_(1, 2), RESMAC_(3)};
+            jw_machine *machine = vector_machine();
+            CHECK(machine);
+            machine->dsp.r[1] = rows[i].a;
+            machine->dsp.r[2] = rows[i].b;
+            machine->dsp.flags = flags;
+            poke_program(machine, RAM, program, COUNT(program));
+            CHECK(reaches_spin(machine, 2, RAM + 4));
+            CHECK(machine->dsp.r[1] == rows[i].a && machine->dsp.r[2] == rows[i].b);
+            CHECK(machine->dsp.r[3] == rows[i].product && machine->dsp.flags == rows[i].flags);
+            CHECK(!machine->dsp.mac);
+            jw_machine_destroy(machine);
+        }
+    }
+
+    /* Four times 0x40000000 wraps to 0, then -1 times 32767 is added. IMACN and
+     * RESMAC leave the flags of the IMULTN. */
+    static const uint16_t program[] = {
+        IMULTN_(1, 1), IMACN_(1, 1), IMACN_(1, 1), IMACN_(1, 1), RESMAC_(3),
+        IMULTN_(1, 1), IMACN_(1, 1), IMACN_(1, 1), IMACN_(1, 1), IMACN_(4, 5), RESMAC_(6)
+    };
+    jw_machine *machine = vector_machine();
+    CHECK(machine);
+    machine->dsp.r[1] = 0x8000;
+    machine->dsp.r[3] = 1;
+    machine->dsp.r[4] = 0xffff;
+    machine->dsp.r[5] = 0x7fff;
+    machine->dsp.flags = ALL_FLAGS;
+    poke_program(machine, RAM, program, COUNT(program));
+    poke_spin(machine, RAM + 2 * (uint32_t)COUNT(program));
+    CHECK(step(machine, 2) == JW_OK && !machine->state.fault);
+    CHECK(machine->dsp.r[3] == 0 && machine->dsp.r[6] == 0xffff8001u);
+    CHECK(machine->dsp.r[1] == 0x8000 && machine->dsp.r[5] == 0x7fff);
+    CHECK(machine->dsp.flags == 0 && !machine->dsp.mac);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* The next step runs `word` with a group open or closed and must fault there. */
+static int rejects_sequence(uint16_t word, int open)
+{
+    static jw_machine expected;
+    jw_machine *machine = vector_machine();
+    CHECK(machine);
+    machine->dsp.r[1] = 3;
+    machine->dsp.r[2] = 5;
+    machine->dsp.r[12] = 0xf1a114;          /* a zero stored here would stop */
+    poke(machine, RAM, IMULTN_(1, 2));
+    poke(machine, RAM + 2, open ? word : RESMAC_(3));
+    poke(machine, RAM + 4, word);
+    const uint32_t at = open ? RAM + 2 : RAM + 4;
+    expected = *machine;
+    expected.dsp.pc = at;
+    expected.dsp.acc = 15;
+    expected.dsp.mac = open ? 1u : 0u;
+    if (!open) expected.dsp.r[3] = 15;
+    CHECK(faults_as(machine, &expected, JW_PROCESSOR_DSP, JW_FAULT_UNSUPPORTED_OPCODE,
+                    at, at, word, 1));
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+static int sequence_faults(void)
+{
+    static const uint16_t broken[] = {
+        NOP_, ADDQ_(1, 1), MOVEQ_(1, 1), MOVEI_(5), JR_(0, 2), JUMP_(0, 1), IMULTN_(1, 2),
+        STORE_(13, 12), LOAD_(1, 2), BSET_(1, 2), OP(19, 1, 3) /* RESMAC, first field set */
+    };
+    for (unsigned i = 0; i < COUNT(broken); ++i)
+        if (rejects_sequence(broken[i], 1)) {
+            fprintf(stderr, "%s:%d: sequence row %u\n", __FILE__, __LINE__, i);
+            return 1;
+        }
+    return rejects_sequence(IMACN_(1, 2), 0) || rejects_sequence(RESMAC_(3), 0);
+}
+
+/* A latch set while a group is open waits for its RESMAC, whether the step
+ * ended on the IMULTN or on an IMACN. */
+static int entry_after_group(void)
+{
+    static const uint16_t tail[] = {IMULTN_(1, 1), IMACN_(1, 1), RESMAC_(3), ADDQ_(1, 4)};
+    for (unsigned adds = 7; adds <= 8; ++adds) {
+        jw_machine *machine = interrupt_machine(adds, tail, COUNT(tail));
+        CHECK(machine);
+        CHECK(step(machine, 1) == JW_OK && machine->dsp.mac == 1);
+        machine->dsp.latch = 1;
+        CHECK(step(machine, 1) == JW_OK);
+        CHECK(entered(machine, MAIN_CODE + 2 * (adds + 2)));
+        CHECK(!machine->dsp.mac && !machine->dsp.r[4]);
+        jw_machine_destroy(machine);
+    }
+    return 0;
+}
+
 /* Negative controls: each runs a real check against one wrong expectation and
  * must report it. A CHECK that fails first exits without the marker. */
 static int wrong_expectation(const char *what)
@@ -1368,6 +1481,7 @@ int main(int argc, char **argv)
     if (jump_vectors() || latch_edges() || flags_register()) return 1;
     if (entry_address() || entry_held_off() || entry_stack_faults() || stop_in_handler() ||
         transmit_stores()) return 1;
+    if (multiply_vectors() || sequence_faults() || entry_after_group()) return 1;
     if (sound_interrupt_guest()) return 1;
     if (polling_guest() || stopped_guests() || handoff_guest() || handoff_without_order() ||
         budgets_agree() ||

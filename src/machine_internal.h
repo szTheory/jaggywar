@@ -70,9 +70,11 @@ typedef struct jw_devices {
  * after a jump that was not taken, 2 after a taken one and 0 otherwise. imask,
  * enable and latch are 0 or 1: the interrupt mask, the sound interrupt enable
  * and its pending latch (pp.108-111). ALU results overwrite flags, so these are
- * kept apart from it. */
+ * kept apart from it. acc is the multiply-accumulate sum; only its low 32 bits
+ * can be read, so 32 are kept (emulator policy). mac is 1 while an IMULTN group
+ * is open. */
 typedef struct jw_dsp {
-    uint32_t r[32], pc, flags, go, slot, target, data_org, imask, enable, latch;
+    uint32_t r[32], pc, flags, go, slot, target, data_org, imask, enable, latch, acc, mac;
     uint32_t ram[JW_DSP_RAM_WORDS];
 } jw_dsp;
 

@@ -14,7 +14,8 @@ enum { DSP_Z = 1, DSP_C = 2, DSP_N = 4 };
 /* The other D_FLAGS bits that are modeled (pp.108-109). */
 enum { DSP_IMASK = 8, DSP_ENABLE = 32, DSP_CLEAR_LATCH = 0x400 };
 enum {
-    OP_ADD = 0, OP_ADDQ = 2, OP_SUBQ = 6, OP_BSET = 14, OP_BCLR = 15, OP_MOVEQ = 35, OP_MOVEI = 38,
+    OP_ADD = 0, OP_ADDQ = 2, OP_SUBQ = 6, OP_BSET = 14, OP_BCLR = 15, OP_IMULTN = 18,
+    OP_RESMAC = 19, OP_IMACN = 20, OP_MOVEQ = 35, OP_MOVEI = 38,
     OP_LOAD = 41, OP_STORE = 47, OP_JUMP = 52, OP_JR = 53, OP_NOP = 57
 };
 /* The condition codes the manual defines; it reserves the others (p.41). */
@@ -60,6 +61,13 @@ static int condition_holds(uint32_t condition, uint32_t flags)
         !((condition & 4u) && selected) && !((condition & 8u) && !selected);
 }
 
+/* The signed product of the low 16 bits of two registers, in unsigned
+ * arithmetic so that nothing overflows. */
+static uint32_t product(uint32_t a, uint32_t b)
+{
+    return (((a & 0xffffu) ^ 0x8000u) - 0x8000u) * (((b & 0xffffu) ^ 0x8000u) - 0x8000u);
+}
+
 /* IMASK can only be cleared here, and only a set clear bit drops the latch. The
  * manual warns that a flags write takes effect late in the pipeline; applying
  * it at once is emulator policy. */
@@ -97,8 +105,9 @@ static int dsp_step(jw_machine *machine)
 
     if ((d->data_org & JW_DSP_BIG_INSTR) != JW_DSP_BIG_INSTR)
         return dsp_fault(machine, JW_FAULT_STATUS, JW_DSP_END_ADDRESS, 0, 0);
-    /* Taken between instructions, never before a pending delay slot. */
-    if (d->latch && d->enable && !d->imask && !d->slot) return enter_interrupt(machine);
+    /* Taken between instructions, never before a pending delay slot or inside a
+     * multiply-accumulate group. */
+    if (d->latch && d->enable && !d->imask && !d->slot && !d->mac) return enter_interrupt(machine);
     if (!local(pc, 2)) return dsp_fault(machine, JW_FAULT_ADDRESS, pc, 0, 0);
     op = word_at(d, pc);
     opcode = op >> 10; reg1 = (op >> 5) & 31u; reg2 = op & 31u;
@@ -107,6 +116,12 @@ static int dsp_step(jw_machine *machine)
      * (pp.39-40). Refusing both after a jump that was not taken too is emulator
      * policy. */
     if (d->slot && (opcode == OP_JR || opcode == OP_JUMP || opcode == OP_MOVEI)) goto unsupported;
+
+    /* IMULTN and IMACN are atomic with the next instruction. The Technical
+     * Reference Manual allows IMACN or RESMAC there (p.40), the amended
+     * Software Reference V10 (p.48) only IMACN after IMULTN; following the
+     * former is emulator policy, and so is faulting on any other sequence. */
+    if (d->mac && opcode != OP_IMACN && opcode != OP_RESMAC) goto unsupported;
 
     switch (opcode) {
     case OP_ADD:
@@ -134,6 +149,21 @@ static int dsp_step(jw_machine *machine)
         d->r[reg2] = result;
         break;
     }
+    case OP_IMULTN:
+        d->acc = product(d->r[reg1], d->r[reg2]);
+        /* The manual leaves C undefined; clearing it is emulator policy. */
+        d->flags = result_flags(d->acc, 0);
+        d->mac = 1;
+        break;
+    case OP_IMACN:
+        if (!d->mac) goto unsupported;
+        d->acc += product(d->r[reg1], d->r[reg2]);
+        break;
+    case OP_RESMAC:
+        if (!d->mac || reg1) goto unsupported;
+        d->r[reg2] = d->acc;
+        d->mac = 0;
+        break;
     case OP_MOVEQ:
         d->r[reg2] = reg1;
         break;
