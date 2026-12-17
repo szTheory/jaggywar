@@ -1,5 +1,6 @@
 #include "tom_cry.h"
 #include "cpu.h"
+#include "machine_compare.h"
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -15,6 +16,25 @@ static void put_phrase(jw_machine *machine, uint32_t address, uint64_t phrase)
 {
     store_be(machine->ram + address, 4, (uint32_t)(phrase >> 32));
     store_be(machine->ram + address + 4, 4, (uint32_t)phrase);
+}
+
+/* One step that must fault at `address` and change only the fault fields. */
+static int faults_atomically(jw_machine *machine, jw_machine *before, uint32_t address)
+{
+    const jw_input input = {{0, 0}};
+    jw_advance_result result;
+    memcpy(before, machine, sizeof(*before));
+    if (jw_machine_advance(machine, 1, &input, &result) != JW_GUEST_FAULT || result.actual_steps ||
+        !machine->state.fault || machine->state.fault_address != address)
+        return 0;
+    before->state.fault = machine->state.fault;
+    before->state.fault_pc = machine->state.fault_pc;
+    before->state.fault_address = machine->state.fault_address;
+    before->state.fault_opcode = machine->state.fault_opcode;
+    before->state.fault_opcode_valid = machine->state.fault_opcode_valid;
+    const int unchanged = same_machine(machine, before);
+    machine->state.fault = 0;
+    return unchanged;
 }
 
 int main(void)
@@ -231,6 +251,26 @@ int main(void)
     machine->state.pc = code;
     CHECK(jw_machine_advance(machine, 1, &input, &result) == JW_OK &&
           machine->state.d[0] == 0x13572468);
+    /* A copy that faults on either side moves no register, flag or DSP word. */
+    static jw_machine before;
+    machine->state.sr = 0x271f;
+    store_be(machine->ram + code, 2, 0x22d8); /* MOVE.L (A0)+,(A1)+ */
+    machine->state.pc = code;
+    machine->state.a[0] = 0x3100;
+    machine->state.a[1] = dsp_ram + 2;
+    CHECK(faults_atomically(machine, &before, dsp_ram + 2));
+    machine->state.a[0] = 0x300000;
+    machine->state.a[1] = dsp_ram;
+    CHECK(faults_atomically(machine, &before, 0x300000));
+    /* The comparison sees a change to either end of DSP RAM. */
+    memcpy(&before, machine, sizeof(before));
+    CHECK(same_machine(machine, &before));
+    before.devices.dsp_ram[0] ^= 1u;
+    CHECK(!same_machine(machine, &before));
+    before.devices.dsp_ram[0] ^= 1u;
+    before.devices.dsp_ram[JW_DSP_RAM_WORDS - 1] ^= 1u;
+    CHECK(!same_machine(machine, &before));
+
     /* The last long word is inside; unaligned, partial and outside stay refused. */
     CHECK(jw_devices_writable(machine, dsp_end - 4, 4, 1));
     CHECK(!jw_devices_writable(machine, dsp_end, 4, 1));
