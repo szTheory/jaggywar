@@ -200,10 +200,7 @@ void jw_devices_write(jw_machine *machine,jw_state *candidate,uint32_t address,u
     else if(address==0xf1a10c) machine->dsp.data_org=value;
     else if(address==0xf1a100) machine->dsp.flags=0;
     else if(address==0xf1a110) machine->dsp.pc=value;
-    else if(address==0xf1a114) {
-        if(value) machine->dsp.slot=0;
-        machine->dsp.go=value;
-    }
+    else if(address==0xf1a114) machine->dsp.go=value;
     else if(address>=JW_DSP_RAM_BASE && address-JW_DSP_RAM_BASE<4u*JW_DSP_RAM_WORDS)
         machine->dsp.ram[(address-JW_DSP_RAM_BASE)/4]=value;
     else if(address>=0xf00400 && address<=0xf007fe)
