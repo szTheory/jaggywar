@@ -149,12 +149,24 @@ static void emit_read(program_writer *out, uint32_t address, unsigned data_regis
     }
 }
 
-static void writer_guest(program_writer *out)
+static void write_both_words(program_writer *out)
 {
     emit_command(out, EWEN);
     emit_write(out, 0, 0x1234);
     emit_write(out, 63, 0xa5c3);
+}
+
+static void writer_guest(program_writer *out)
+{
+    write_both_words(out);
     emit_word(out, 0x60fe);
+}
+
+/* The same writes, then MOVE.L D0,$00800000: a ROM write, which faults. */
+static void faulting_writer_guest(program_writer *out)
+{
+    write_both_words(out);
+    emit_absolute(out, 0x23c0, JW_HANDOFF_ROM_BASE);
 }
 
 /* Show word 63 as the background and word 0 as the border. */
@@ -182,6 +194,21 @@ static uint32_t background_pixel(uint32_t word)
 static uint32_t border_pixel(uint32_t word)
 {
     return ((word & 0xff) << 16) | (word & 0xff00);
+}
+
+/* The last field shows save words 0 and 63 as the reader guest does. */
+static bool shows(uint32_t first, uint32_t last)
+{
+    return observed.valid_geometry && observed.border == border_pixel(first) &&
+           observed.interior == background_pixel(last);
+}
+
+static bool erased(const uint8_t *save, size_t from, size_t to)
+{
+    for (size_t i = from; i < to; ++i)
+        if (save[i] != 0xff)
+            return false;
+    return true;
 }
 
 static void build_handoff(uint8_t *content, void (*guest)(program_writer *))
@@ -253,6 +280,7 @@ int main(int argc, char **argv)
     size_t (*memory_size)(unsigned);
     uint8_t saved[JW_CARTRIDGE_SAVE_BYTES];
     uint8_t *save;
+    unsigned faults;
     bool initialized = false;
     int result = 1;
 
@@ -368,6 +396,7 @@ int main(int argc, char **argv)
 
     /* A save written by a guest is what a guest reads after the frontend copies
      * the save memory out, unloads, loads again and copies it back. */
+    faults = observed.faults;
     build_handoff(content, writer_guest);
     game.size = JW_HANDOFF_CONTENT_BYTES;
     CHECK(load_game(&game));
@@ -375,25 +404,75 @@ int main(int argc, char **argv)
     save = memory_data(RETRO_MEMORY_SAVE_RAM);
     CHECK(save);
     CHECK(!memory_size(RETRO_MEMORY_SYSTEM_RAM) && !memory_data(RETRO_MEMORY_SYSTEM_RAM));
-    for (size_t i = 0; i < JW_CARTRIDGE_SAVE_BYTES; ++i)
-        CHECK(save[i] == 0xff);
+    CHECK(!memory_size(RETRO_MEMORY_RTC) && !memory_data(RETRO_MEMORY_RTC));
+    CHECK(erased(save, 0, JW_CARTRIDGE_SAVE_BYTES));
     run();
-    CHECK(observed.faults == 2);
+    CHECK(observed.faults == faults);
     CHECK(save[0] == 0x12 && save[1] == 0x34 && save[126] == 0xa5 && save[127] == 0xc3);
-    for (size_t i = 2; i < 126; ++i)
-        CHECK(save[i] == 0xff);
+    CHECK(erased(save, 2, 126));
     memcpy(saved, save, sizeof(saved));
     unload_game();
     CHECK(!memory_size(RETRO_MEMORY_SAVE_RAM) && !memory_data(RETRO_MEMORY_SAVE_RAM));
 
+    /* Without the copy back the next session reads erased words. */
     build_handoff(content, reader_guest);
+    CHECK(load_game(&game));
+    save = memory_data(RETRO_MEMORY_SAVE_RAM);
+    CHECK(save && erased(save, 0, JW_CARTRIDGE_SAVE_BYTES));
+    run();
+    CHECK(shows(0xffff, 0xffff));
+    unload_game();
+
+    /* The byte order matters: swapped pairs are read as swapped words. */
+    CHECK(load_game(&game));
+    save = memory_data(RETRO_MEMORY_SAVE_RAM);
+    CHECK(save);
+    for (size_t i = 0; i < JW_CARTRIDGE_SAVE_BYTES; ++i)
+        save[i] = saved[i ^ 1];
+    run();
+    CHECK(shows(0x3412, 0xc3a5));
+    unload_game();
+
     CHECK(load_game(&game));
     save = memory_data(RETRO_MEMORY_SAVE_RAM);
     CHECK(save && memory_size(RETRO_MEMORY_SAVE_RAM) == JW_CARTRIDGE_SAVE_BYTES);
     memcpy(save, saved, sizeof(saved));
     run();
-    CHECK(observed.faults == 2 && observed.valid_geometry);
-    CHECK(observed.interior == background_pixel(0xa5c3) && observed.border == border_pixel(0x1234));
+    CHECK(shows(0x1234, 0xa5c3));
+
+    /* Reset keeps the save. */
+    observed.border = observed.interior = 0;
+    reset();
+    run();
+    CHECK(shows(0x1234, 0xa5c3));
+    CHECK(memory_data(RETRO_MEMORY_SAVE_RAM) == save && !memcmp(save, saved, sizeof(saved)));
+
+    /* A frontend write between runs is what the guest reads after reset. */
+    save[0] = 0x0f;
+    save[1] = 0x1e;
+    save[126] = 0x2d;
+    save[127] = 0x4b;
+    reset();
+    run();
+    CHECK(shows(0x0f1e, 0x2d4b));
+    CHECK(observed.faults == faults);
+
+    /* A refused load leaves no save memory. */
+    game.size = JW_HANDOFF_CONTENT_BYTES - 1;
+    CHECK(!load_game(&game));
+    CHECK(!memory_size(RETRO_MEMORY_SAVE_RAM) && !memory_data(RETRO_MEMORY_SAVE_RAM));
+
+    /* Words written before a guest fault are kept. */
+    build_handoff(content, faulting_writer_guest);
+    game.size = JW_HANDOFF_CONTENT_BYTES;
+    CHECK(load_game(&game));
+    save = memory_data(RETRO_MEMORY_SAVE_RAM);
+    CHECK(save && erased(save, 0, JW_CARTRIDGE_SAVE_BYTES));
+    run();
+    CHECK(observed.faults == faults + 1 && strstr(observed.fault, "address=00800000"));
+    CHECK(!memcmp(save, saved, sizeof(saved)));
+    run();
+    CHECK(observed.faults == faults + 1 && !memcmp(save, saved, sizeof(saved)));
     result = 0;
 
 done:
