@@ -143,6 +143,12 @@ static const struct { uint8_t size, source, destination, a7; } moves[] = {
     {4,EA_IND,EA_AN,1}, {4,EA_POST,EA_AN,1}, {4,EA_DISP,EA_AN,1}, {4,EA_INDEX,EA_AN,1}, {4,EA_PCDISP,EA_AN,1},
     {4,EA_DISP,EA_PRE,1}, {4,EA_DISP,EA_DISP,1},
     {4,EA_DN,EA_AN,1}, {4,EA_AN,EA_AN,1},
+    /* The other MOVEA sources (PRM section 4 "MOVEA"). */
+    {4,EA_PRE,EA_AN,1}, {4,EA_ABSW,EA_AN,1}, {4,EA_ABSL,EA_AN,1}, {4,EA_PCINDEX,EA_AN,1},
+    {4,EA_IMM,EA_AN,1},
+    {2,EA_DN,EA_AN,1}, {2,EA_AN,EA_AN,1}, {2,EA_IND,EA_AN,1}, {2,EA_POST,EA_AN,1},
+    {2,EA_PRE,EA_AN,1}, {2,EA_DISP,EA_AN,1}, {2,EA_INDEX,EA_AN,1}, {2,EA_ABSW,EA_AN,1},
+    {2,EA_ABSL,EA_AN,1}, {2,EA_PCDISP,EA_AN,1}, {2,EA_PCINDEX,EA_AN,1},
     /* Register sources to absolute destinations. */
     {1,EA_DN,EA_ABSW,1}, {1,EA_DN,EA_ABSL,1},
     {2,EA_DN,EA_ABSW,1}, {2,EA_AN,EA_ABSW,1}, {2,EA_AN,EA_ABSL,1},
