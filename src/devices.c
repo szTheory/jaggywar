@@ -79,8 +79,12 @@ int jw_devices_writable(const jw_machine *machine,uint32_t address,uint32_t widt
         if(width==2 && address==0xf0004e)
             return machine->handoff ? vi_value_valid(&machine->devices,value) :
                 !machine->state.video_mode && value>=1 && value<=239 && (value&1);
-        if(width==2 && address==0xf0002a) return !machine->state.video_mode;
-        if(width==2 && address==0xf0002c) return !machine->state.video_mode && !(value&0xff00);
+        /* Border colour: TRM rev. 8 sets no video-disabled condition. Only
+         * the handoff CRY beam has been given the enabled write. */
+        const int border_open=!machine->state.video_mode ||
+            (machine->handoff && machine->state.video_mode==JW_TOM_CRY_MODE);
+        if(width==2 && address==0xf0002a) return border_open;
+        if(width==2 && address==0xf0002c) return border_open && !(value&0xff00);
         if(width==2 && address==0xf00058) return 1;
         if(machine->handoff) {
             if(address>=JW_TOM_TIMING_BASE && address<=JW_TOM_TIMING_LAST && !(address&1)) {
@@ -90,7 +94,7 @@ int jw_devices_writable(const jw_machine *machine,uint32_t address,uint32_t widt
                         timing_word_valid(&machine->devices,address+2,value&0xffffu);
             }
             if(width==2 && address==0xf00054) return value<=0x3ffu;
-            if(width==4 && address==0xf0002a) return !machine->state.video_mode && !(value&0xff00);
+            if(width==4 && address==0xf0002a) return border_open && !(value&0xff00);
             if(width==4 && address==0xf00058) return !(value&0xffffu);
             if(width==4 && (address==0xf0210c || address==0xf1a10c)) return 1;
         }

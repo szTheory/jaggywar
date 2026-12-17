@@ -82,6 +82,41 @@ int main(void)
     CHECK(machine->devices.tom_h == 0);
     CHECK(jw_devices_tick(machine, &result) && machine->devices.tom_v == 1);
 
+    /* TRM rev. 8 "BORD1, BORD2": the registers determine the border colour
+     * and carry no video-disabled condition. The handoff CRY beam accepts them
+     * while enabled, by word or as one long across both. */
+    machine->state.video_mode = JW_TOM_CRY_MODE;
+    CHECK(jw_devices_writable(machine, 0xf0002a, 4, 0x78560034));
+    jw_devices_write(machine, &machine->state, 0xf0002a, 4, 0x78560034);
+    CHECK(machine->devices.tom_bord1 == 0x7856 && machine->devices.tom_bord2 == 0x0034);
+    CHECK(jw_devices_writable(machine, 0xf0002a, 2, 0xbc9a));
+    jw_devices_write(machine, &machine->state, 0xf0002a, 2, 0xbc9a);
+    CHECK(jw_devices_writable(machine, 0xf0002c, 2, 0x00de));
+    jw_devices_write(machine, &machine->state, 0xf0002c, 2, 0x00de);
+    CHECK(machine->devices.tom_bord1 == 0xbc9a && machine->devices.tom_bord2 == 0x00de);
+    /* The next rendered line outside the active span uses the new colour. */
+    put_phrase(machine, stop, 4);
+    put_phrase(machine, list, 4);
+    CHECK(jw_cry_scanline(machine, 8, 2, 2));
+    CHECK(machine->devices.pixels[2 * JW_CRY_WIDTH + 20] == 0x009abcde);
+    CHECK(!jw_devices_writable(machine, 0xf0002a, 4, 0x00000100));
+    CHECK(!jw_devices_writable(machine, 0xf0002c, 2, 0x0100));
+    CHECK(!jw_devices_writable(machine, 0xf0002c, 4, 0));
+    CHECK(!jw_devices_writable(machine, 0xf0002a, 1, 0));
+    /* Other enabled modes, the diagnostic route and earlier profiles refuse. */
+    machine->state.video_mode = 7;
+    CHECK(!jw_devices_writable(machine, 0xf0002a, 4, 0));
+    CHECK(!jw_devices_writable(machine, 0xf0002a, 2, 0));
+    CHECK(!jw_devices_writable(machine, 0xf0002c, 2, 0));
+    machine->state.video_mode = JW_TOM_CRY_MODE;
+    machine->handoff = NULL;
+    CHECK(!jw_devices_writable(machine, 0xf0002a, 4, 0));
+    CHECK(!jw_devices_writable(machine, 0xf0002a, 2, 0));
+    CHECK(!jw_devices_writable(machine, 0xf0002c, 2, 0));
+    machine->handoff = &installed_handoff;
+    machine->profile_id = JW_PROFILE_DEVELOPMENT_DIRECT_LOAD;
+    CHECK(!jw_devices_writable(machine, 0xf0002a, 4, 0));
+
     free(machine);
     return 0;
 }
