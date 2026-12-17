@@ -1,5 +1,6 @@
 #include "machine_internal.h"
 #include "cartridge_handoff.h"
+#include "dsp_tone.h"
 #include "machine_compare.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -1426,6 +1427,133 @@ static int entry_after_group(void)
     return 0;
 }
 
+/* The sound program of dsp_tone.h. Pair 1 is silent: nothing was written
+ * before it. Pair m from 2 on is what the handler wrote after pair m-1, table
+ * entry (m-2) mod 16, and is complete ceil(1280m/9) steps after the SMODE
+ * write, as above. */
+#define TONE_PAIRS 40u
+/* The step of pair 40, counted from the SMODE write: ceil(1280*40/9). */
+#define TONE_END 5689u
+
+static const uint32_t silence[16];
+
+/* The program as a direct-load guest. Returns the number of 68000 instructions
+ * up to and including the SMODE write. */
+static uint32_t build_tone(guest *g, unsigned padding, const uint32_t *left, const uint32_t *right)
+{
+    static dsp_tone_write writes[DSP_TONE_MAX_WRITES];
+    const size_t count = dsp_tone_build(padding, left, right, writes);
+    memset(g, 0, sizeof(*g));
+    for (size_t i = 0; i < count; ++i) emit_move_long(g, writes[i].value, writes[i].address);
+    emit_move_long(g, DSP_TONE_DIVIDER, 0xf1a150);
+    emit_move_long(g, 0x00050005, 0xf1a10c);
+    emit_move_long(g, DSP_TONE_MAIN, 0xf1a110);
+    emit_move_long(g, 1, 0xf1a114);
+    emit_move_long(g, 0x15, 0xf1a154);
+    emit(g, 0x4e72); emit(g, 0x2700);       /* STOP #$2700 */
+    return (uint32_t)count + 5u;
+}
+
+/* What the advance calls returned, added up. */
+typedef struct stream {
+    size_t frames;
+    int16_t samples[2 * TONE_PAIRS];
+    uint32_t periods[TONE_PAIRS];
+    uint64_t at[TONE_PAIRS]; /* total_steps when the pair was returned */
+    uint64_t steps, retired, idle, entries, ticks;
+} stream;
+
+/* One call of at most `budget` steps, not past `target`. */
+static int stream_call(jw_machine *machine, uint32_t budget, uint64_t target, stream *out)
+{
+    jw_advance_result result;
+    const uint64_t left = target - machine->state.total_steps;
+    if (jw_machine_advance(machine, left < budget ? (uint32_t)left : budget, &no_input,
+                           &result) != JW_OK || !result.actual_steps)
+        return 0;
+    out->steps += result.actual_steps;
+    out->retired += result.retired_instructions;
+    out->idle += result.idle_ticks;
+    out->entries += result.interrupt_entries;
+    out->ticks += result.virtual_ticks;
+    if (result.audio.frames > TONE_PAIRS - out->frames ||
+        (result.audio.frames && (result.audio.rate_numerator != 26590906 ||
+                                 result.audio.rate_denominator != 1280)))
+        return 0;
+    for (size_t i = 0; i < result.audio.frames; ++i, ++out->frames) {
+        memcpy(out->samples + 2 * out->frames, result.audio.samples + 2 * i, 2 * sizeof(*out->samples));
+        out->periods[out->frames] = result.audio.frame_periods[i];
+        out->at[out->frames] = machine->state.total_steps;
+    }
+    return 1;
+}
+
+static int stream_to(jw_machine *machine, uint32_t budget, uint64_t target, stream *out)
+{
+    while (machine->state.total_steps < target)
+        if (!stream_call(machine, budget, target, out)) return 0;
+    return 1;
+}
+
+static int tone_sample(uint32_t word)
+{
+    return (int)((word & 0xffffu) ^ 0x8000u) - 0x8000;
+}
+
+/* Every pair's values, step and period. `shift`, `swap` and `offset` are zero
+ * except in the negative controls. */
+static int tone_matches(const stream *out, uint32_t start, const uint32_t *left,
+                        const uint32_t *right, unsigned shift, int swap, int offset)
+{
+    uint32_t before = 0;
+    if (out->frames != TONE_PAIRS) return 0;
+    for (unsigned m = 1; m <= TONE_PAIRS; ++m) {
+        const unsigned expected = m + shift;
+        const uint32_t end = (1280u * m + 8u) / 9u;
+        int wanted[2] = {0, 0};
+        if (expected >= 2) {
+            wanted[0] = tone_sample(left[(expected - 2u) % 16u]);
+            wanted[1] = tone_sample(right[(expected - 2u) % 16u]);
+        }
+        if (out->samples[2 * m - 2] != wanted[swap] + offset ||
+            out->samples[2 * m - 1] != wanted[!swap] + offset ||
+            out->periods[m - 1] != end - before || out->at[m - 1] != start + end)
+            return 0;
+        before = end;
+    }
+    return 1;
+}
+
+/* Play 40 pairs of the program and leave the machine there. */
+static int play_tone(jw_machine *machine, const uint32_t *left, const uint32_t *right,
+                     uint32_t *start, stream *out)
+{
+    static guest g;
+    *start = build_tone(&g, 0, left, right);
+    memset(out, 0, sizeof(*out));
+    if (!load(machine, &g) || !stream_to(machine, 1000, *start, out) || !machine->dsp.enable)
+        return 0;
+    if (!stream_to(machine, 1000, *start + TONE_END, out)) return 0;
+    /* The main loop ran and never failed. 39 handler runs leave the left
+     * pointer at entry 39 mod 16 = 7. */
+    return !machine->state.fault && !machine->dsp.ram[(DSP_TONE_FAIL - RAM) / 4u] &&
+        machine->dsp.r[8] > 0 && machine->dsp.r[20] == DSP_TONE_LEFT + 4u * 7u;
+}
+
+static int tone_pcm(void)
+{
+    static stream out;
+    uint32_t start;
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    CHECK(machine && play_tone(machine, dsp_tone_left, dsp_tone_right, &start, &out));
+    CHECK(tone_matches(&out, start, dsp_tone_left, dsp_tone_right, 0, 0, 0));
+    CHECK(play_tone(machine, silence, silence, &start, &out));
+    CHECK(tone_matches(&out, start, silence, silence, 0, 0, 0));
+    for (unsigned i = 0; i < 2 * TONE_PAIRS; ++i) CHECK(out.samples[i] == 0);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
 /* Negative controls: each runs a real check against one wrong expectation and
  * must report it. A CHECK that fails first exits without the marker. */
 static int wrong_expectation(const char *what)
@@ -1468,8 +1596,27 @@ static int wrong_word(void)
     return matched ? 0 : wrong_expectation("word");
 }
 
+/* The unchanged comparison passes and the changed one must not. */
+static int expect_wrong_pcm(unsigned shift, int swap, int offset, const char *what)
+{
+    static stream out;
+    uint32_t start;
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    CHECK(machine && play_tone(machine, dsp_tone_left, dsp_tone_right, &start, &out));
+    CHECK(tone_matches(&out, start, dsp_tone_left, dsp_tone_right, 0, 0, 0));
+    const int matched = tone_matches(&out, start, dsp_tone_left, dsp_tone_right, shift, swap, offset);
+    jw_machine_destroy(machine);
+    return matched ? 0 : wrong_expectation(what);
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--expect-wrong-pcm-shift"))
+        return expect_wrong_pcm(1, 0, 0, "pcm-shift");
+    if (argc == 2 && !strcmp(argv[1], "--expect-wrong-pcm-swap"))
+        return expect_wrong_pcm(0, 1, 0, "pcm-swap");
+    if (argc == 2 && !strcmp(argv[1], "--expect-wrong-pcm-offset"))
+        return expect_wrong_pcm(0, 0, 1, "pcm-offset");
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-result")) return expect_wrong_result();
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-fault")) return expect_wrong_fault();
     if (argc == 2 && !strcmp(argv[1], "--wrong-word")) return wrong_word();
@@ -1482,7 +1629,7 @@ int main(int argc, char **argv)
     if (entry_address() || entry_held_off() || entry_stack_faults() || stop_in_handler() ||
         transmit_stores()) return 1;
     if (multiply_vectors() || sequence_faults() || entry_after_group()) return 1;
-    if (sound_interrupt_guest()) return 1;
+    if (sound_interrupt_guest() || tone_pcm()) return 1;
     if (polling_guest() || stopped_guests() || handoff_guest() || handoff_without_order() ||
         budgets_agree() ||
         interleaved_instances()) return 1;
