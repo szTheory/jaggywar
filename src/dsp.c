@@ -30,7 +30,7 @@ enum {
     OP_SH = 23, OP_SHLQ = 24, OP_SHRQ = 25, OP_SHA = 26, OP_SHARQ = 27, OP_ROR = 28,
     OP_RORQ = 29, OP_CMP = 30, OP_CMPQ = 31, OP_MOVE = 34, OP_MOVEQ = 35, OP_MOVETA = 36,
     OP_MOVEFA = 37, OP_MOVEI = 38, OP_MIRROR = 48, OP_MOVE_PC = 51, OP_MTOI = 55,
-    OP_NORMI = 56,
+    OP_MMULT = 54, OP_NORMI = 56,
     OP_JUMP = 52, OP_JR = 53, OP_NOP = 57
 };
 /* Loads and stores (pp.103, 107). 14 and 15 name the base register, N an
@@ -181,6 +181,7 @@ static int dsp_step(jw_machine *machine)
     uint32_t op, opcode, reg1, reg2, next, result, address;
     uint32_t *r, *alt;
     int carry;
+    uint32_t access = 0;
 
     if ((d->data_org & JW_DSP_BIG_INSTR) != JW_DSP_BIG_INSTR)
         return dsp_fault(machine, JW_FAULT_STATUS, JW_DSP_END_ADDRESS, 0, 0);
@@ -441,6 +442,37 @@ static int dsp_step(jw_machine *machine)
         r[reg2] = result;
         break;
     }
+    case OP_MMULT: {
+        /* IMULTN, IMACN and RESMAC over D_MTXC bits 0-3 elements (pp.42, 109):
+         * one set in bank 1 from reg1 up, two to a register, the other in local
+         * RAM from D_MTXA, along a row or with bit 4 down a column. The packing,
+         * a RAM element being the low half of a long, and C being the carry of
+         * the last 32-bit addition are emulator policy, as is running it as one
+         * instruction. It may not follow a load or store (p.42); refusing that,
+         * and a delay slot, is emulator policy. */
+        const uint32_t width = d->mtxc & 15u, stride = d->mtxc & 16u ? width : 1u;
+        const uint32_t first = d->mtxa / 4u;
+        uint32_t term = 0;
+        uint64_t sum = 0;
+        if (d->slot || d->last_ls || width < 3u || reg1 + (width - 1u) / 2u > 31u)
+            goto unsupported;
+        /* The matrix stays in the low 4K (p.141). */
+        for (uint32_t k = 0; k < width; ++k) {
+            address = JW_DSP_RAM_BASE + 4u * (first + k * stride);
+            if (address >= JW_DSP_RAM_BASE + UINT32_C(0x1000)) goto bad_address;
+        }
+        for (uint32_t k = 0; k < width; ++k) {
+            term = product(d->bank1[reg1 + k / 2u] >> (k & 1u ? 16 : 0),
+                           d->ram[first + k * stride]);
+            sum += sign_extended(term);
+        }
+        set_accumulator(d, sum);
+        result = (uint32_t)sum;
+        /* The low half wrapped below the last term if that addition carried. */
+        d->flags = result_flags(result, result < term);
+        r[reg2] = result;
+        break;
+    }
     case OP_DIV: {
         /* Unsigned, 32 by 32 or with D_DIVCTRL bit 0 in 16.16, flags unchanged
          * (pp.42, 61, 102). Finishing at once, keeping the true remainder and
@@ -480,6 +512,7 @@ static int dsp_step(jw_machine *machine)
     case OP_STORE_14R:
     case OP_STORE_15R: {
         /* reg2 is the loaded or stored register in every form. */
+        access = 1;
         const int store = (opcode >= OP_STOREB && opcode <= OP_STORE_15N) ||
             opcode == OP_STORE_14R || opcode == OP_STORE_15R;
         const uint32_t width = opcode == OP_LOADB || opcode == OP_STOREB ? 1u
@@ -515,7 +548,7 @@ static int dsp_step(jw_machine *machine)
             /* The DSP stops itself. Stopping at once, dropping a pending jump
              * and clearing the program counter are emulator policy; on the
              * hardware the counter is corrupted (p.110). */
-            d->go = d->pc = d->slot = d->target = 0;
+            d->go = d->pc = d->slot = d->target = d->last_ls = 0;
             return 1;
         } else if (address == JW_DSP_FLAGS_ADDRESS) {
             /* Refusing the other interrupt sources and DMAEN is emulator
@@ -553,6 +586,7 @@ static int dsp_step(jw_machine *machine)
          * branch takes effect (pp.39-40). */
         d->target = opcode == OP_JUMP ? r[reg1] : next + 2u * reg1 - (reg1 & 16u ? 64u : 0u);
         d->slot = condition_holds(reg2, d->flags) ? 2u : 1u;
+        d->last_ls = 0;
         d->pc = next;
         return 1;
     }
@@ -564,6 +598,7 @@ static int dsp_step(jw_machine *machine)
     }
     d->pc = d->slot == 2u ? d->target : next;
     d->slot = 0;
+    d->last_ls = access;
     return 1;
 unsupported:
     return dsp_fault(machine, JW_FAULT_UNSUPPORTED_OPCODE, pc, op, 1);

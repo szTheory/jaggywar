@@ -74,12 +74,13 @@ typedef struct jw_devices {
  * kept apart from it. The multiply-accumulate sum is 40 bits: acc is its low 32
  * and the low 8 bits of acc_hi its top (p.99). mac is 1 while an IMULTN group
  * is open. mtxc and mtxa are D_MTXC and, as an offset into local RAM, D_MTXA;
- * mod is D_MOD, divctrl D_DIVCTRL and remain D_REMAIN (pp.109, 111). r is register bank 0 and bank1 the other; regpage is D_FLAGS bit 14
+ * mod is D_MOD, divctrl D_DIVCTRL and remain D_REMAIN (pp.109, 111). last_ls is
+ * 1 when the last instruction executed was a load or store (p.42). r is register bank 0 and bank1 the other; regpage is D_FLAGS bit 14
  * (pp.42-43). */
 typedef struct jw_dsp {
     uint32_t r[32], pc, flags, go, slot, target, data_org, imask, enable, latch, acc, mac;
     uint32_t bank1[32], regpage;
-    uint32_t acc_hi, mtxc, mtxa, mod, divctrl, remain;
+    uint32_t acc_hi, mtxc, mtxa, mod, divctrl, remain, last_ls;
     uint32_t ram[JW_DSP_RAM_WORDS];
 } jw_dsp;
 
