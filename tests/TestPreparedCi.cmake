@@ -111,7 +111,7 @@ permissions:
 jobs:
   macos:
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 15
     outputs:
       tested: ${{ steps.commit.outputs.sha }}
     steps:
@@ -120,7 +120,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Required portable local verification
-        timeout-minutes: 25
+        timeout-minutes: 12
         run: cmake -P cmake/Verify.cmake
       - name: Record verified commit
         id: commit
@@ -140,7 +140,7 @@ jobs:
             build/verify-*/Testing/Temporary/LastTest.log
   windows:
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 15
     outputs:
       tested: ${{ steps.commit.outputs.sha }}
     steps:
@@ -149,7 +149,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Required portable local verification
-        timeout-minutes: 40
+        timeout-minutes: 12
         run: cmake -P cmake/Verify.cmake
       - name: Record verified commit
         id: commit
@@ -465,7 +465,7 @@ foreach(row
     "platform|command|run: cmake -P cmake/Verify.cmake|run: cmake -E true"
     "platform|write-permission|contents: read|contents: write"
     "platform|pin|checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3|checkout@v6"
-    "platform|timeout|timeout-minutes: 45|timeout-minutes: 360"
+    "platform|timeout|timeout-minutes: 15|timeout-minutes: 360"
     "platform|on-pull-request|  workflow_call:\n|  pull_request:\n  workflow_call:\n"
     "platform|ignore-failure|run: cmake -P|continue-on-error: true\n        run: cmake -P"
     "platform-weekly|no-schedule|    - cron: '23 7 * * 1'|    - cron: '0 0 31 2 *'"
@@ -549,4 +549,4 @@ foreach(kind lane-disabled no-configure option-off no-build test-dropped
     message(FATAL_ERROR "prepared CI policy: weakened handoff lane accepted: ${kind}")
   endif()
 endforeach()
-jw_write_receipt("${JW_CI_TEST_DIR}/scope.txt" "Prepared portable core/guest/installed-gameplay source policy and mutations passed. Selected macOS native host/extracted artifact, GitHub YAML parser and hosted execution are unrun by this prepared workflow.")
+jw_write_receipt("${JW_CI_TEST_DIR}/scope.txt" "Prepared portable core/guest/installed-gameplay source policy and mutations passed. Selected macOS native host/extracted artifact, GitHub YAML parser and hosted execution are not exercised by this local check.")

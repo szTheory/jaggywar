@@ -13,7 +13,7 @@ permissions:
 jobs:
   macos:
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 15
     outputs:
       tested: ${{ steps.commit.outputs.sha }}
     steps:
@@ -23,7 +23,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Required portable local verification
-        timeout-minutes: 25
+        timeout-minutes: 12
         run: cmake -P cmake/Verify.cmake
       - name: Record verified commit
         id: commit
@@ -44,7 +44,7 @@ jobs:
             build/verify-*/Testing/Temporary/LastTest.log
   windows:
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 15
     outputs:
       tested: ${{ steps.commit.outputs.sha }}
     steps:
@@ -54,7 +54,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Required portable local verification
-        timeout-minutes: 40
+        timeout-minutes: 12
         run: cmake -P cmake/Verify.cmake
       - name: Record verified commit
         id: commit
