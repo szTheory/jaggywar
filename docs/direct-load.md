@@ -56,7 +56,7 @@ Validation stops at the first applicable row, before any mutation:
 10. Load alignment/range/extent; entry alignment/containment; then stack
     alignment/range: `malformed_content`.
 
-API version 1 and unknown API versions at create return `unsupported` and clear
+API versions 1, 2 and unknown values are refused at create: they return `unsupported` and clear
 the output machine pointer. An unknown configuration profile returns
 `unsupported_profile`. The caller must provide a readable span of the claimed
 length; a C library cannot discover arbitrary inaccessible pointers. Content

@@ -125,7 +125,8 @@ The selected pre-external-receiver I2S path accepts guest long writes to
 LTXD=$F1A148 (left), RTXD=$F1A14C (right), SCLK=$F1A150 (N0..255),
 SMODE=$F1A154 (0 disabled or5 internal/WS-enabled16-bit mode). Transmit values
 must fit16 bits; unimplemented widths, reads, modes and serial IRQ bits fault
-before changing state. SSTAT readback and DSP/PWM execution are unimplemented.
+before changing state. The [profile 5 DSP](native-contract.md#profile-5-dsp) does
+not drive the serial registers yet. PWM and SSTAT readback remain unimplemented.
 With a cartridge handoff only, SMODE also accepts5 with serial interrupt enable
 bits, which transmit like5; see the [native contract](native-contract.md).
 The [TRM Rev8 pp90–92](https://hillsoftware.com/files/atari/jaguar/jag_v8.pdf)
@@ -289,7 +290,7 @@ same public behavior from a relocated install and extracted local artifact.
 The 160×120 layouts below belong to profile 2. Profile 3 has its own
 [320×240 layout](#development-profile3-320240-rgb16-bitmap).
 
-Experimental API 2's development profile accepts one unscaled 160×120
+Experimental API 3's development profile accepts one unscaled 160×120
 type-0 bitmap followed by a silent
 STOP4. Both supported layouts use X/Y=0, HEIGHT=120, PITCH=1 and VMODE=7.
 

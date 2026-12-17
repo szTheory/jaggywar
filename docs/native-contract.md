@@ -1,6 +1,6 @@
 # Experimental native contract
 
-Jaggywar provides five experimental software profiles through API version 2: a
+Jaggywar provides five experimental software profiles through API version 3: a
 diagnostic fixture, two authored direct-load guest profiles at 160×120 and
 320×240, a development profile at 160×120 that adds guest-visible exceptions,
 and a time-base profile that adds exceptions and fixed synthetic raw video. All execute
@@ -11,8 +11,8 @@ evidence. No stable ABI is selected. The project is licensed under Apache-2.0. T
 states what is and is not supported.
 
 Use the installed `jaggywar/jaggywar.h` with the static `jaggywar` library.
-`jw_config` must specify `JW_API_VERSION` (2) and profile 1, 2, 3, 4 or 5.
-API version 1 and unknown versions return `JW_UNSUPPORTED` and clear the machine
+`jw_config` must specify `JW_API_VERSION` (3) and profile 1, 2, 3, 4 or 5.
+API versions 1, 2 and unknown values are refused at create: they return `JW_UNSUPPORTED` and clear the machine
 output to NULL. Config is borrowed for creation and never retained. All objects and byte spans must be live, sized
 and readable/writable as appropriate; output storage must not alias input spans,
 other output objects or machine storage. A dangling/non-object pointer is a caller
@@ -106,7 +106,7 @@ Select it by setting `jw_config.profile_id` to
 `JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_EXCEPTIONS` (4) before `jw_machine_create`.
 `jw_profile_query` returns the name `jaggywar-development-direct-load-exceptions`.
 Its arena, payload and work bounds, logical input, 160×120 video and audio are
-those of profile 2, and `JW_API_VERSION` stays 2. The profile is fixed for the
+those of profile 2, and `JW_API_VERSION` is 3 as for every profile. The profile is fixed for the
 life of an instance. The native API, `jaggywar-headless`, the guest wrapper and
 the compiled-guest recipe offer it; the SDL host, the libretro core, the
 gameplay example and the installed consumer keep creating profile 1 or 2. The
@@ -261,7 +261,7 @@ None of this is physical-CPU, bus-timing or Jaguar-board evidence.
 
 Select profile 5 with `JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM` or the headless
 `--profile 5` route. It is named
-`jaggywar-development-direct-load-tom`, keeps API version 2, and requires a
+`jaggywar-development-direct-load-tom`, uses API version 3, and requires a
 matching profile-5 JGD1 envelope. It includes profile 4's partial 68000,
 exceptions and supervisor behavior. It reports `video_available=1` and
 publishes a borrowed 160×120 row-major XRGB8888 field at the existing timing
@@ -279,7 +279,8 @@ the beam. The 19,200th clock completes a timing field and returns the beam to
 (0,0); two full timing fields take 38,400 enabled steps. The count tracks only
 committed work and cannot exceed total committed steps.
 
-Profile 5 also has the [cartridge EEPROM](#cartridge-eeprom).
+Profile 5 also has the [cartridge EEPROM](#cartridge-eeprom) and runs a small
+DSP instruction set, described under [Profile 5 DSP](#profile-5-dsp).
 
 | Register | Guest access | Profile-5 contract |
 |---|---|---|
@@ -290,9 +291,10 @@ Profile 5 also has the [cartridge EEPROM](#cartridge-eeprom).
 | INT2 `0xF000E2` | 16-bit write only | A word write sets the existing `priority_restored` bookkeeping flag; vector-64 entry clears it. Reads and other widths fault. This does not model physical interrupt arbitration or resume stalls. |
 | Display-window registers | No guest read or write | Fixed profile parameters; writes fault. HBB/HBE=144/16, HDB1/HDB2/HDE=32/32/128 output clocks; VBB/VBE=230/10 and VDB/VDE=16/224 half-lines. |
 | OLP `0xF00020` | 32-bit write, word swapped | With a handoff, while the CRY beam runs: any phrase-aligned address (TRM rev. 8 "OLP"); the list may be built afterwards. A line that then finds OLP outside RAM follows the [empty-line policy](#olp-outside-ram-on-the-handoff). Otherwise, with or without a handoff: only while video is disabled, a 16-byte aligned address with room for a 24-byte list. |
-| G_FLAGS `0xF02100`, D_FLAGS `0xF1A100` | 32-bit write of zero, with a handoff | Accepted and discarded; no processor starts and no state is kept (TRM rev. 8 pages 58 and 108). Nonzero values, other widths, reads, and writes without a handoff fault. |
-| DSP local RAM `0xF1B000`–`0xF1CFFF` | 32-bit read and write on a long boundary, with a handoff | Stored and read back; cleared by reset and load. `MOVE.L`, `MOVEA.L` and the forms that read their operand through the device bus, such as `TST.L (An)`, `ADD.L (An),Dn` and `CMP.L d16(An),Dn`, reach it. Read-modify-write forms such as `ADDQ.L` or `OR.L` to memory, `CLR.L`, `MOVEM.L` and stack accesses require RAM and fault there. Nothing executes it and no processor starts (TRM rev. 8 "Memory Map" page 98, "External CPU Access"). Other widths, unaligned addresses and access without a handoff fault. |
-| SMODE `0xF1A154` | 32-bit write only; with a handoff | Besides `0` and `5`, accepts `5` with any of the RISING, FALLING and EVERYWORD interrupt enables (`0x0D`, `0x15`, `0x1D`, `0x25`, `0x2D`, `0x35`, `0x3D`). Transmission, cadence and restart are those of `5` (TRM rev. 8 and Software Reference "SMODE"). No interrupt is delivered or recorded: the DSP does not execute and the JERRY interrupt control register `0xF10020` faults. |
+| G_FLAGS `0xF02100` | 32-bit write of zero, with a handoff | Accepted and discarded; no GPU starts and no state is kept (TRM rev. 8 page 58). Nonzero values, other widths, reads, and writes without a handoff fault. |
+| D_FLAGS `0xF1A100`, D_END `0xF1A10C`, D_PC `0xF1A110`, D_CTRL `0xF1A114` | 32-bit, with or without a handoff | DSP registers; see [Profile 5 DSP](#profile-5-dsp). |
+| DSP local RAM `0xF1B000`–`0xF1CFFF` | 32-bit read and write on a long boundary, with or without a handoff, while the DSP is stopped or running | Stored and read back; cleared by reset and load. The [DSP](#profile-5-dsp) fetches its program and data here. `MOVE.L`, `MOVEA.L` and the forms that read their operand through the device bus, such as `TST.L (An)`, `ADD.L (An),Dn` and `CMP.L d16(An),Dn`, reach it. Read-modify-write forms such as `ADDQ.L` or `OR.L` to memory, `CLR.L`, `MOVEM.L` and stack accesses require RAM and fault there (TRM rev. 8 "Memory Map" page 98, "External CPU Access"). Other widths and unaligned addresses fault. |
+| SMODE `0xF1A154` | 32-bit write only; with a handoff | Besides `0` and `5`, accepts `5` with any of the RISING, FALLING and EVERYWORD interrupt enables (`0x0D`, `0x15`, `0x1D`, `0x25`, `0x2D`, `0x35`, `0x3D`). Transmission, cadence and restart are those of `5` (TRM rev. 8 and Software Reference "SMODE"). No interrupt is delivered or recorded: DSP interrupts are not modeled and the JERRY interrupt control register `0xF10020` faults. |
 | BORD1 `0xF0002A` | 16-bit write while disabled; also while the diagnostic handoff CRY beam runs | Low byte is the border red byte; high byte is green. With a handoff installed, a 32-bit write at `0xF0002A` sets BORD1 and BORD2 together. A change while the beam runs takes effect from the next rendered line. |
 | BORD2 `0xF0002C` | Same enable rule as BORD1 | Low byte is blue; the high byte must be zero. |
 | BG `0xF00058` | 16-bit write only | Accepted while enabled or disabled. Reads remain unsupported. BGEN samples BG after a successful STOP field and uses it for the following field. |
@@ -332,7 +334,8 @@ within a field are deferred.
 
 The device order is PIT, profile-5 TOM clock and field processing, then serial
 audio, after the guest
-instruction, interrupt entry or progressing STOP idle step commits. VI pending
+instruction, interrupt entry or progressing STOP idle step commits and a running
+[DSP](#profile-5-dsp) has executed its instructions for the step. VI pending
 is committed during the TOM clock stage, after PIT, and CPU eligibility is
 sampled at the beginning of the next logical step. An enabled pending source is
 delivered at level 2 when the current IPL is below 2; entry uses vector 64 and
@@ -413,6 +416,120 @@ The STOP and bitmap fields are returned after 19,203 and 19,201 guest steps.
 plane, failure ordering and timing arithmetic. These synthetic software
 captures do not establish physical raster or hardware accuracy.
 
+## Profile 5 DSP
+
+Profile 5 runs a first, small part of the JERRY DSP. A guest writes a program
+into DSP local RAM, starts it, waits for it to stop itself and copies the
+results to main RAM. This works with or without a cartridge handoff. Profiles 1
+to 4 cannot start the DSP.
+
+| Profile 5 behavior | Before | Now |
+|---|---|---|
+| DSP local RAM and D_END | only with a handoff | with or without a handoff |
+| Zero write to D_FLAGS | only with a handoff; discarded | with or without a handoff; clears the DSP flags |
+| D_PC | could not be written | writable while the DSP is stopped |
+| D_CTRL read | faulted | returns the version and GO |
+| D_CTRL write of 1 | faulted | starts the DSP |
+| Execution | none | the instructions below |
+
+The DSP registers are written and read as 32-bit long words. Manual pages are
+those of the Atari Jaguar Technical Reference Manual, revision 8. The last
+column is what this model does; where it is narrower than the manual, that is
+emulator policy.
+
+| Register | Manual access | This emulator |
+|---|---|---|
+| D_RAM `0xF1B000`–`0xF1CFFF` | local read and write memory (pages 43 and 100) | The 68000 reads and writes long words on a long boundary, while the DSP is stopped or running. |
+| D_FLAGS `0xF1A100` | read and write (pages 108–109) | Emulator policy: the 68000 may only write 0, while the DSP is stopped; a read faults; a DSP access faults. |
+| D_END `0xF1A10C` | write only (pages 109–110) | Emulator policy: any value is accepted while the DSP is stopped and it is checked when the DSP fetches. |
+| D_PC `0xF1A110` | read and write: it may be read at any time and written while the DSP is stopped (page 110) | Emulator policy: writable while the DSP is stopped only; reads are not modeled and fault. |
+| D_CTRL `0xF1A114` | read and write (pages 110–111) | Emulator policy: a read gives `0x00002000` plus GO in bit 0; the 68000 may write 0 or 1 while the DSP is stopped and nothing while it runs; only the DSP's own store of 0 stops it; the other control bits are not modeled. |
+
+A 68000 access that the table does not allow faults the 68000 instruction and
+changes nothing but the fault record. Treating 68000 accesses to these registers
+as big-endian whatever BIG_IO in D_END says (page 109) is emulator policy.
+
+### Instructions
+
+The DSP has one bank of 32 registers of 32 bits and the Z, C and N flags. An
+instruction is a 16-bit word: the opcode in bits 15–10, a first field in bits
+9–5 and a second field in bits 4–0.
+
+| Instruction | Opcode | Effect | Flags |
+|---|---|---|---|
+| `ADD Rs,Rd` | 0 | Rd + Rs to Rd; Rs is the first field | Z, C (carry), N |
+| `ADDQ n,Rd` | 2 | Rd + n to Rd, n from 1 to 32 | Z, C (carry), N |
+| `SUBQ n,Rd` | 6 | Rd - n to Rd, n from 1 to 32 | Z, C (borrow), N |
+| `MOVEQ n,Rd` | 35 | n from 0 to 31 to Rd | unchanged |
+| `MOVEI #n,Rd` | 38 | the next two words to Rd, low word first whatever D_END says (page 110) | unchanged |
+| `LOAD (Ra),Rd` | 41 | long word at Ra to Rd; Ra is the first field | unchanged |
+| `STORE Rd,(Ra)` | 47 | Rd to the long word at Ra; Ra is the first field | unchanged |
+| `JR cc,offset` | 53 | relative jump; see below | unchanged |
+| `NOP` | 57 | nothing | unchanged |
+
+Reading an encoded 0 in `ADDQ` and `SUBQ` as 32 is an assumption. `LOAD` and
+`STORE` reach local RAM on a long boundary; the one other access is a `STORE` of
+0 to D_CTRL.
+
+The first field of `JR` is a signed offset in words, from -16 to 15, counted
+from the instruction after the `JR`. The second field is the condition: bit 0
+requires Z clear, bit 1 Z set, bit 2 the selected flag clear and bit 3 the
+selected flag set, where bit 4 selects N instead of C. Every set bit must hold,
+and 0 always jumps. The manual defines the codes 0, 1, 2, 4, 5, 6, 8, 9, 10,
+20, 21, 22, 24, 25, 26 and 31 and reserves the rest (page 41); faulting on every
+reserved code is emulator policy. The condition is evaluated at the `JR`, and
+the instruction after it, the delay slot, runs before the jump takes effect. A
+`JR` or `MOVEI` in the delay slot faults, also after a jump that is not taken;
+that, and faulting on a nonzero `MOVEI` first field or nonzero `NOP` fields, is
+emulator policy.
+
+### Starting, stopping and scheduling
+
+The DSP runs only with BIG_INSTR set in both halves of D_END; `0x00050005` sets
+it together with BIG_IO. A cartridge handoff follows the cartridge's own D_END
+write. With BIG_INSTR the word at the lower address executes first.
+
+The guest writes D_PC, then writes 1 to D_CTRL. The DSP stops when it stores 0
+to D_CTRL. It stops at once, its program counter becomes 0 and a pending jump is
+dropped; this is emulator policy. Write D_PC again before the next start.
+Registers and flags keep their values until reset or load, which zero them with
+local RAM. Hardware prefetches instructions, so a program should follow the stop
+store with two `NOP`s.
+
+While GO is set, each work step runs up to 9 DSP instructions after the 68000
+action (an instruction, an interrupt entry or an idle step) and before the
+devices. A start written in a step executes in that step, and a stopped 68000
+idles for as long as the DSP runs. The count and the order are emulator policy,
+not DSP timing, so a guest should poll GO and not count steps.
+
+There is no call to inspect DSP registers: a guest copies its results to main
+RAM, where `jw_machine_read_ram` can read them. On hardware, 68000 reads of DSP
+space depend on a bus speed setting (page 141) that this emulator does not
+model.
+
+### DSP faults
+
+A DSP fault is reported in the same record as a 68000 fault.
+`jw_state.fault_processor` is `JW_PROCESSOR_DSP`; every other fault reports
+`JW_PROCESSOR_68000`. `fault_pc` is the address of the DSP instruction, and
+`fault_opcode` is its word when `fault_opcode_valid` is set.
+
+| Cause | `fault` | `fault_address` | Opcode valid |
+|---|---|---|---|
+| BIG_INSTR missing from either half of D_END | `JW_FAULT_STATUS` | `0xF1A10C` | no |
+| Program counter odd or outside local RAM | `JW_FAULT_ADDRESS` | the program counter | no |
+| `MOVEI` data words outside local RAM | `JW_FAULT_ADDRESS` | the instruction | yes |
+| `LOAD` or `STORE` unaligned or outside local RAM, other than the stop store | `JW_FAULT_ADDRESS` | the data address | yes |
+| Unlisted instruction, reserved condition, `JR` or `MOVEI` in a delay slot, nonzero unused field | `JW_FAULT_UNSUPPORTED_OPCODE` | the instruction | yes |
+
+The call returns `JW_GUEST_FAULT`. The work step in which the fault occurs
+counts, including its 68000 action, but the devices do not tick in it. Earlier
+DSP instructions keep their effects and the faulting one changes nothing. The
+fault persists until reset or load.
+
+`tests/test_dsp.c` covers this section. It is checked against the manual and
+this model's own rules, not against hardware.
+
 ## Operation postconditions
 
 | Operation | Success | Refusal/failure |
@@ -445,8 +562,8 @@ testing retain the project owner's existing decision boundaries.
 A diagnostic scheduler step is a project-defined unit, not a CPU cycle, Jaguar
 clock, frame or wall-time interval. Each step commits an eligible IRQ entry,
 otherwise one instruction, or while stopped an idle tick when a configured TOM
-timer (`pit0 != 0`) or active video or serial-audio mode can progress, then advances
-virtual devices by one tick. Timer progress does not require its interrupt source
+timer (`pit0 != 0`), active video or serial-audio mode or a running DSP can progress,
+runs a running [profile 5 DSP](#profile-5-dsp) and then advances virtual devices by one tick. Timer progress does not require its interrupt source
 to be enabled. STOP returns WAITING only when another step is requested and there
 is no eligible interrupt and none of those devices can progress.
 Reaching the requested bound reports BUDGET. Loaded zero-work always returns NO_WORK, even at
@@ -898,12 +1015,16 @@ Selected TOM timer/interrupt, controller, OP video and serial-audio word-registe
 are additionally mapped. Profiles 2, 3 and 4 also accept a 16-bit write of any value
 to 0xF00058 (BG) and a 32-bit write of zero to 0xF02114 (G_CTRL) and 0xF1A114
 (D_CTRL). The values are discarded. Other widths and values, reads and the
-diagnostic profile fault, and no background color, GPU or DSP behavior is
-modeled. These are software mappings; no RAM mirroring, physical capacity,
+diagnostic profile fault, and no background color or GPU behavior is modeled; on
+profiles 1 to 4 no DSP behavior is either. Profile 5 accepts the BG and G_CTRL
+writes in the same way, and its D_CTRL is described under
+[Profile 5 DSP](#profile-5-dsp). These are software mappings; no RAM mirroring, physical capacity,
 retail reset or cycle accuracy is claimed.
 A failed instruction commits no PC/register/RAM write. Its fault record persists
 until reset/load. Earlier completed work remains; actual_steps, retired count,
 fault PC/opcode/address distinguish partial execution from invalid API calls.
+`fault_processor` says which processor they refer to; a
+[DSP fault](#dsp-faults) keeps the step it occurs in.
 
 Two separate pad masks declare d-pad, A/B/C, Option, Pause, 0–9, star and hash.
 Unknown bits are invalid; opposite directions remain representable. Both ports

@@ -82,7 +82,9 @@ save. The buffer is valid until the content is unloaded. This was checked with
 the project's own ABI test, not with a real frontend.
 
 The frontend log records diagnostic startup, the first actual machine frame
-delivered to the frontend, and any guest fault. A machine frame on its own
+delivered to the frontend, and any guest fault. The guest-fault line names the
+faulting processor: `processor=0` is the 68000 and `processor=1` the DSP (see
+[DSP faults](native-contract.md#dsp-faults)). A machine frame on its own
 does not qualify a commercial title. The opt-in CTest fixture uses original
 content to exercise the route. Catch remains the frontend regression in both
 builds. The source-only [cartridge smoke launcher](../playtest/run-cartridge-smoke)

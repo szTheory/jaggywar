@@ -3,7 +3,7 @@
 An Atari Jaguar emulator project with one deterministic native machine and an
 original authored catch game. A partial supervisor-mode 68000, selected
 TOM timer/interrupt/Object Processor video and JERRY serial output run the
-guest-owned rules, pixels and finite cues through experimental API 2/profile 2.
+guest-owned rules, pixels and finite cues through experimental API 3/profile 2.
 The independent public replay checks the entire declared software output; the
 selected macOS host adds bounded shown-window presentation. Full CPU/device
 coverage, physical timing/playback, retail boot and general game compatibility
