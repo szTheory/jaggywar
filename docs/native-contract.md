@@ -503,8 +503,8 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `subl`: An,Dn; Dn,Dn
 - `subql`: #imm,An; #imm,Dn
 - `swap`: Dn
-- `tstb`: Dn; (An); (An)+; d16(An)
-- `tstw`: Dn
+- `tstb`: Dn; (An); (An)+; d16(An); -(An); d8(An,Xn); abs.w; abs.l
+- `tstw`: Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.w; abs.l
 - `cmpb`: (An)+,Dn; #imm,Dn
 - `subw`: (An)+,Dn
 - `cmpw`: #imm,Dn
@@ -516,6 +516,7 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `subqb`: #q,Dn
 - `bmis`
 - `cmpmb`: (An)+,(An)+
+- `tstl`: Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.w; abs.l
 - `subb`: Dn,Dn
 - `addb`: Dn,Dn
 - `andiw`: #imm,Dn; #imm,(An); #imm,(An)+; #imm,-(An); #imm,d16(An); #imm,d8(An,Xn); #imm,abs.W; #imm,abs.L

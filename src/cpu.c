@@ -841,21 +841,20 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
         } else *address=*address_register(s,r);
         if (!jw_bus_read(m,s,*address,size,&dst)) return -1;
         jw_arithmetic_flags(s,dst,src,dst-src,jw_op_mask(size),1);
-    } else if ((op&0xfff0)==0x4a10 || (op&0xfff8)==0x4a28) {
-        uint32_t v,*a=address_register(s,r);
-        *address=*a;
-        if (mode==EA_DISP) {
-            *address=s->pc;
-            if (!mem_read_extent(m,*address,2)) return -1;
-            *address=*a+sign_extend_word(mem_read(m,*address,2));s->pc+=2;
+    } else if ((op&0xff00)==0x4a00 && (op&0x00c0)!=0x00c0) {
+        /* TST over the data alterable modes (PRM section 4 "TST"); it writes
+         * nothing, so its memory operand may be read from a device. */
+        const uint32_t size=1u<<((op>>6)&3);
+        jw_operand o;
+        uint32_t v;
+        int resolved=jw_op_resolve(m,s,mode,r,size,JW_EA_DATA_ALTERABLE,&o,address);
+        if (resolved<=0) return resolved<0 ? -1 : 0;
+        if (o.kind==JW_OPERAND_DN) v=s->d[r]&jw_op_mask(size);
+        else {
+            *address=o.address;
+            if (!jw_bus_read(m,s,o.address,size,&v)) return -1;
         }
-        if (!jw_bus_read(m,s,*address,1,&v)) return -1;
-        if (mode==EA_POST) *a+=r==7 ? 2u : 1u;
-        jw_move_flags(s,v,0x80);
-    } else if ((op&0xfff8)==0x4a00) {
-        jw_move_flags(s,s->d[r]&255,0x80);
-    } else if ((op&0xfff8)==0x4a40) {
-        jw_move_flags(s,s->d[r]&65535,0x8000);
+        jw_move_flags(s,v,(jw_op_mask(size)>>1)+1);
     } else if (group==14) {
         int done=shift_step(m,s,op,address,writes);
         if (done<=0) return done;
