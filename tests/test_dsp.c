@@ -18,7 +18,7 @@
 #define CODE_BASE UINT32_C(0x1000)
 
 typedef struct guest {
-    uint8_t bytes[32 + 512];
+    uint8_t bytes[32 + 2048];
     size_t count;
 } guest;
 
@@ -152,6 +152,7 @@ static int ram_long_is(const jw_machine *machine, uint32_t address, uint32_t exp
 #define STORE_(rd, ra) OP(47, ra, rd)
 #define JR_(condition, offset) OP(53, (offset) & 31, condition)
 #define NOP_ OP(57, 0, 0)
+#define JUMP_(condition, ra) OP(52, ra, condition)
 
 /* Flags in the order of D_FLAGS bits 0-2 (p.108). */
 #define Z 1u
@@ -464,11 +465,11 @@ static const fault_row fault_rows[] = {
     BAD_WORD(OP(38, 1, 0)),         /* 0x9820: MOVEI with reg1 set */
     BAD_DATA(LOAD_(1, 2), DATA + 2u),
     BAD_DATA(LOAD_(1, 2), 0x1000u),
-    BAD_DATA(LOAD_(1, 2), 0xf1a100u),
+    BAD_DATA(LOAD_(1, 2), 0xf1a148u),
     BAD_DATA(LOAD_(1, 2), 0xf1a114u),
     BAD_DATA(STORE_(2, 1), DATA + 2u),
     BAD_DATA(STORE_(2, 1), 0x1000u),
-    BAD_DATA(STORE_(2, 1), 0xf1a100u),
+    BAD_DATA(STORE_(2, 1), 0xf1a150u),
     BAD_DATA(STORE_(2, 1), 0xf1a114u)  /* R2 is 1: only a zero stops the DSP */
 };
 
@@ -917,6 +918,103 @@ static int earlier_profiles(void)
     return 0;
 }
 
+/* DSP code for the sound-interrupt guest, assembled here word by word. */
+typedef struct dsp_code {
+    uint16_t words[64];
+    size_t count;
+} dsp_code;
+
+static void dsp_word(dsp_code *code, uint16_t word)
+{
+    code->words[code->count++] = word;
+}
+
+static void dsp_movei(dsp_code *code, uint32_t value, unsigned rd)
+{
+    dsp_word(code, MOVEI_(rd));
+    dsp_word(code, (uint16_t)value);        /* low word first */
+    dsp_word(code, (uint16_t)(value >> 16));
+}
+
+/* The 68000 copies the code to DSP RAM, one MOVE.L per long. */
+static void emit_dsp_code(guest *g, const dsp_code *code, uint32_t address)
+{
+    for (size_t i = 0; i < code->count; i += 2) {
+        const uint32_t low = i + 1 < code->count ? code->words[i + 1] : NOP_;
+        emit_move_long(g, (uint32_t)code->words[i] << 16 | low, address + 2 * (uint32_t)i);
+    }
+}
+
+#define HANDLER (RAM + 0x10u)
+#define SOUND_MAIN (RAM + 0x100u)
+
+/* The sound interrupt's handler writes a constant pair and returns the way the
+ * manual shows: it adds 2 to the address on the stack (pp.38-39). The main
+ * program only enables the interrupt and loops. Returns the number of 68000
+ * instructions up to and including the SMODE write. */
+static uint32_t build_sound(guest *g)
+{
+    dsp_code handler = {{0}, 0}, main_code = {{0}, 0};
+
+    dsp_word(&handler, LOAD_(31, 28));
+    dsp_word(&handler, ADDQ_(2, 28));
+    dsp_word(&handler, ADDQ_(4, 31));
+    dsp_movei(&handler, 0xf1a14c, 2);
+    dsp_movei(&handler, 0xf1a148, 3);
+    dsp_movei(&handler, 0xffffe000, 4);
+    dsp_movei(&handler, 0x00001000, 5);
+    dsp_word(&handler, STORE_(4, 2));
+    dsp_word(&handler, STORE_(5, 3));
+    dsp_movei(&handler, 0xf1a100, 30);
+    dsp_movei(&handler, 0x420, 29);
+    dsp_word(&handler, JUMP_(0, 28));
+    dsp_word(&handler, STORE_(29, 30));     /* delay slot: acknowledge, unmask */
+
+    dsp_movei(&main_code, 0xf1b800, 31);
+    dsp_movei(&main_code, 0xf1a100, 10);
+    dsp_movei(&main_code, 0x420, 29);       /* enable and latch clear */
+    dsp_word(&main_code, STORE_(29, 10));
+    dsp_word(&main_code, JR_(0, -1));
+    dsp_word(&main_code, NOP_);
+
+    memset(g, 0, sizeof(*g));
+    emit_dsp_code(g, &handler, HANDLER);
+    emit_dsp_code(g, &main_code, SOUND_MAIN);
+    emit_move_long(g, 19, 0xf1a150);
+    emit_move_long(g, 0x00050005, 0xf1a10c);
+    emit_move_long(g, SOUND_MAIN, 0xf1a110);
+    emit_move_long(g, 1, 0xf1a114);
+    emit_move_long(g, 0x15, 0xf1a154);      /* transmit, interrupt on the falling edge */
+    const uint32_t instructions = (uint32_t)(g->count / 10);
+    emit(g, 0x4e72); emit(g, 0x2700);       /* STOP #$2700 */
+    return instructions;
+}
+
+/* A pair takes 1280 system clocks at SCLK 19, so pair m is complete ceil(1280m/9)
+ * steps after the SMODE write. The handler runs after pair 1, and what it writes
+ * after a pair is heard in the next one. F1A148 is the right channel. */
+static int sound_interrupt_guest(void)
+{
+    static const uint32_t after[4] = {143, 285, 427, 569};
+    static guest g;
+    jw_advance_result result;
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    const uint32_t start = build_sound(&g);
+    CHECK(machine && load(machine, &g));
+    for (unsigned m = 0; m < 4; ++m) {
+        CHECK(jw_machine_advance(machine, 1000, &no_input, &result) == JW_OK);
+        CHECK(result.stop_reason == JW_STOP_OUTPUT && result.audio.frames == 1);
+        CHECK(machine->state.total_steps == start + after[m]);
+        CHECK(result.audio.rate_numerator == 26590906 && result.audio.rate_denominator == 1280);
+        CHECK(result.audio.samples[0] == (m ? -8192 : 0));
+        CHECK(result.audio.samples[1] == (m ? 4096 : 0));
+    }
+    CHECK(!machine->state.fault && machine->dsp.go);
+    CHECK(!machine->state.interrupt_entries);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
 /* Negative controls: each runs a real check against one wrong expectation and
  * must report it. A CHECK that fails first exits without the marker. */
 static int wrong_expectation(const char *what)
@@ -969,6 +1067,7 @@ int main(int argc, char **argv)
         offset_vectors() || reserved_conditions() || slot_across_steps() ||
         stop_in_slot()) return 1;
     if (dsp_fault_rows() || slot_faults() || fault_order()) return 1;
+    if (sound_interrupt_guest()) return 1;
     if (polling_guest() || stopped_guests() || handoff_guest() || handoff_without_order() ||
         budgets_agree() ||
         interleaved_instances()) return 1;

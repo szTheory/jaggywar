@@ -233,7 +233,7 @@ static void emit_move_long(program_writer *out, uint32_t value, uint32_t address
     emit(out, words, 5);
 }
 
-/* A constant tone: left 12288, right -12288, one pair per 1280 system clocks. */
+/* A constant tone: left -12288, right 12288, one pair per 1280 system clocks. */
 static void tone_guest(program_writer *out)
 {
     emit_move_long(out, 0x3000, 0xf1a148);
@@ -309,10 +309,11 @@ static void faulting_tone_guest(program_writer *out)
 
 /* The pitch guest's PCM, worked out from its instruction steps alone. One
  * instruction is one step and 9 system clocks. The first pair's clock starts
- * after step 4, so pair m is complete at step 4 + ceil(m*P/9), where the left
- * word is read, and its right word is taken at step 4 + ceil((2m-1)*P/18).
- * Writes of 0xd000 left and 0x3000 right fall on steps 1005 and 1006 of the
- * 2005-step loop, and the opposite writes 1002 steps later. Output frame i
+ * after step 4, so pair m is complete at step 4 + ceil(m*P/9), where the
+ * 0xF1A148 word is read for the right channel, and the 0xF1A14C word, the left
+ * channel, is taken at step 4 + ceil((2m-1)*P/18). Writes of 0xd000 to
+ * 0xF1A148 and 0x3000 to 0xF1A14C fall on steps 1005 and 1006 of the 2005-step
+ * loop, and the opposite writes 1002 steps later. Output frame i
  * holds the latest pair complete by i/48000 seconds. */
 static bool pcm_matches(const int16_t *samples, size_t count, uint64_t clock,
                         uint64_t pair_clocks)
@@ -327,8 +328,8 @@ static bool pcm_matches(const int16_t *samples, size_t count, uint64_t clock,
             if (9 * end * 48000 > (uint64_t)i * clock)
                 break;
             pair = next;
-            left = end >= 1005 && (end - 1005) % 2005 < 1002 ? -12288 : 12288;
-            right = half >= 1006 && (half - 1006) % 2005 < 1002 ? 12288 : -12288;
+            right = end >= 1005 && (end - 1005) % 2005 < 1002 ? -12288 : 12288;
+            left = half >= 1006 && (half - 1006) % 2005 < 1002 ? 12288 : -12288;
         }
         if (samples[2 * i] != left || samples[2 * i + 1] != right)
             return false;
@@ -701,11 +702,11 @@ int main(int argc, char **argv)
     AUDIO_CHECK(av.timing.sample_rate == 48000.0);
     AUDIO_CHECK(capture(run, 1) && audio.last == 2130);
     AUDIO_CHECK(capture(run, 1));
-    AUDIO_CHECK(frames_are(0, audio.frames, 12288, -12288));
+    AUDIO_CHECK(frames_are(0, audio.frames, -12288, 12288));
     reset();
     AUDIO_CHECK(capture(run, 8) && audio.frames == 17036 && observed.faults == faults);
     AUDIO_CHECK(frames_are(0, 3, 0, 0));
-    AUDIO_CHECK(frames_are(3, 17036, 12288, -12288));
+    AUDIO_CHECK(frames_are(3, 17036, -12288, 12288));
 
     /* Pitch: a square wave with one pair per 1280 system clocks. */
     build_handoff(content, pitch_guest);
@@ -713,9 +714,9 @@ int main(int argc, char **argv)
     /* A 26,593,900 Hz clock would send 17034 frames, not 17036. */
     AUDIO_CHECK(capture(run, 8) && audio.frames == 17036 && observed.faults == faults);
     AUDIO_CHECK(pcm_matches(audio.samples, audio.frames, 26590906, 1280));
-    AUDIO_CHECK(frames_are(2, 3, 0, 0) && frames_are(3, 19, 12288, -12288));
-    AUDIO_CHECK(frames_are(19, 35, -12288, 12288) && frames_are(35, 51, 12288, -12288));
-    AUDIO_CHECK(frames_are(51, 68, -12288, 12288) && frames_are(68, 69, 12288, -12288));
+    AUDIO_CHECK(frames_are(2, 3, 0, 0) && frames_are(3, 19, -12288, 12288));
+    AUDIO_CHECK(frames_are(19, 35, 12288, -12288) && frames_are(35, 51, -12288, 12288));
+    AUDIO_CHECK(frames_are(51, 68, 12288, -12288) && frames_are(68, 69, -12288, 12288));
     /* The two words are taken half a pair apart. */
     AUDIO_CHECK(frames_are(181, 183, -12288, -12288));
     /* Controls: a wrong clock or a wrong period does not describe this audio. */
@@ -732,13 +733,13 @@ int main(int argc, char **argv)
     build_handoff(content, fastest_guest);
     CHECK(load_game(&game));
     AUDIO_CHECK(capture(run, 1) && audio.frames == 2130 && observed.faults == faults);
-    AUDIO_CHECK(frames_are(0, 1, 0, 0) && frames_are(1, 2130, 12288, -12288));
+    AUDIO_CHECK(frames_are(0, 1, 0, 0) && frames_are(1, 2130, -12288, 12288));
 
     /* A disabled serial clock ends in silence. */
     build_handoff(content, disable_guest);
     CHECK(load_game(&game));
     AUDIO_CHECK(capture(run, 1) && observed.faults == faults);
-    AUDIO_CHECK(frames_are(3, 19, 12288, -12288));
+    AUDIO_CHECK(frames_are(3, 19, -12288, 12288));
     AUDIO_CHECK(frames_are(19, audio.frames, 0, 0));
     AUDIO_CHECK(capture(run, 1) && observed.faults == faults);
     AUDIO_CHECK(frames_are(0, audio.frames, 0, 0));

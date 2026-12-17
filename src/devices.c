@@ -33,11 +33,14 @@ void jw_devices_reset(jw_machine *machine)
 #define JW_TOM_VI_ADDR UINT32_C(0xf0004e)
 
 /* TRM rev. 8 and SRM "SMODE". INTERNAL|WSEN runs the 16-bit transmitter, the
- * only transmission modeled. RISING, FALLING and EVERYWORD only enable
- * interrupt requests, so every accepted non-zero value transmits alike in
- * audio_tick. No serial interrupt recipient is modeled. */
+ * only transmission modeled. RISING, FALLING and EVERYWORD enable the DSP's
+ * sound interrupt request on the serial edges and leave transmission unchanged,
+ * so every accepted non-zero value transmits alike. */
 #define JW_SMODE_TRANSMIT UINT32_C(0x05)
-#define JW_SMODE_INTERRUPTS UINT32_C(0x38)
+#define JW_SMODE_RISING UINT32_C(0x08)
+#define JW_SMODE_FALLING UINT32_C(0x10)
+#define JW_SMODE_EVERYWORD UINT32_C(0x20)
+#define JW_SMODE_INTERRUPTS (JW_SMODE_RISING | JW_SMODE_FALLING | JW_SMODE_EVERYWORD)
 
 static int vi_value_valid(const jw_devices *devices,uint32_t value)
 {
@@ -78,9 +81,10 @@ int jw_devices_read(const jw_machine *machine,const jw_state *candidate,uint32_t
         *value=machine->dsp.ram[(address-JW_DSP_RAM_BASE)/4];return 1;
     }
     /* TRM rev. 8 pp.110-111 "DSP Control/Status Register": version 2 in bits
-     * 12-15 and DSPGO in bit 0. No other bit is modeled. */
+     * 12-15, the sound interrupt latch in bit 7 and DSPGO in bit 0. No other
+     * bit is modeled. */
     if(width==4 && address==JW_DSP_CTRL_ADDRESS && machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM) {
-        *value=0x2000u|machine->dsp.go;return 1;
+        *value=0x2000u|machine->dsp.latch<<7|machine->dsp.go;return 1;
     }
     if(width!=2 || (address!=0xf14000 && address!=0xf14002)) return 0;
     if(address==0xf14000 && (control&0x8000)) result=(result&0xff00)|(control&0xfe)|1u;
@@ -139,14 +143,17 @@ int jw_devices_writable(const jw_machine *machine,uint32_t address,uint32_t widt
             if(width==4 && address==0xf02100) return !value;
         }
     }
-    if(width==4 && (address==0xf1a148 || address==0xf1a14c)) {
-        uint32_t channel=address==0xf1a148 ? 0u : 1u;
-        return value<=65535 && (!machine->state.audio_mode || !machine->devices.unconsumed[channel]);
+    if(width==4 && (address==JW_LTXD_ADDRESS || address==JW_RTXD_ADDRESS)) {
+        uint32_t channel=address==JW_LTXD_ADDRESS ? 0u : 1u;
+        /* Profile 5 plays the low 16 bits, so a sign-extended sample is
+         * accepted. */
+        return (tom_profile || value<=65535) &&
+            (!machine->state.audio_mode || !machine->devices.unconsumed[channel]);
     }
     if(width==4 && address==0xf1a150)return value<=255;
     if(width==4 && address==0xf1a154)
         return value==0 || value==JW_SMODE_TRANSMIT ||
-            (tom_profile && machine->handoff && (value&~JW_SMODE_INTERRUPTS)==JW_SMODE_TRANSMIT);
+            (tom_profile && (value&~JW_SMODE_INTERRUPTS)==JW_SMODE_TRANSMIT);
     if(width==4 && address==0xf00020) {
         uint32_t pointer=(value<<16)|(value>>16);
         /* TRM rev. 8 "OLP": a phrase address the Object Processor uses when
@@ -198,16 +205,17 @@ void jw_devices_write(jw_machine *machine,jw_state *candidate,uint32_t address,u
     else if(address==0xf00054) machine->devices.tom_heq=(uint16_t)value;
     else if(address==0xf0210c) machine->devices.gpu_data_org=value;
     else if(address==JW_DSP_END_ADDRESS) machine->dsp.data_org=value;
-    else if(address==JW_DSP_FLAGS_ADDRESS) machine->dsp.flags=0;
+    else if(address==JW_DSP_FLAGS_ADDRESS) /* Only zero: the latch stays. */
+        machine->dsp.flags=machine->dsp.imask=machine->dsp.enable=0;
     else if(address==JW_DSP_PC_ADDRESS) machine->dsp.pc=value;
     else if(address==JW_DSP_CTRL_ADDRESS) machine->dsp.go=value;
     else if(address>=JW_DSP_RAM_BASE && address-JW_DSP_RAM_BASE<4u*JW_DSP_RAM_WORDS)
         machine->dsp.ram[(address-JW_DSP_RAM_BASE)/4]=value;
     else if(address>=0xf00400 && address<=0xf007fe)
         machine->devices.palette[((address-0xf00400)&0x1ff)/2]=(uint16_t)value;
-    else if(address==0xf1a148 || address==0xf1a14c) {
-        uint32_t channel=address==0xf1a148 ? 0u : 1u;
-        machine->devices.tx[channel]=value;machine->devices.unconsumed[channel]=1;
+    else if(address==JW_LTXD_ADDRESS || address==JW_RTXD_ADDRESS) {
+        uint32_t channel=address==JW_LTXD_ADDRESS ? 0u : 1u;
+        machine->devices.tx[channel]=value&0xffffu;machine->devices.unconsumed[channel]=1;
     } else if(address==0xf1a150 || address==0xf1a154) {
         if(address==0xf1a150)candidate->audio_divider=value;else candidate->audio_mode=value;
         candidate->audio_phase=0;machine->devices.audio_restart=1;
@@ -355,7 +363,14 @@ static int audio_tick(jw_machine *machine,jw_advance_result *out)
     uint32_t after=before+increment;
     if(d->audio_restart) {d->audio_restart=0;return 1;}
     if(!s->audio_mode)return 1;
-    if(before<period/2 && after>=period/2) {d->shifter[1]=d->tx[1];d->unconsumed[1]=0;}
+    /* The sound interrupt latches on the rising edge at the half period and on
+     * the falling edge at the full one, whether or not the DSP runs or takes it.
+     * EVERYWORD latching on both, with no delay after the edge, is emulator
+     * policy. */
+    if(before<period/2 && after>=period/2) {
+        d->shifter[1]=d->tx[1];d->unconsumed[1]=0;
+        if(s->audio_mode&(JW_SMODE_RISING|JW_SMODE_EVERYWORD)) machine->dsp.latch=1;
+    }
     if(after>=period) {
         size_t frame=out->audio.frames;
         const uint32_t numerator=system_clocked ? JW_NTSC_SYSTEM_CLOCK_HZ : 48000u;
@@ -365,7 +380,13 @@ static int audio_tick(jw_machine *machine,jw_advance_result *out)
             s->fault_opcode=s->fault_opcode_valid=0;return 0;
         }
         after-=period; /* The remainder carries into the next pair. */
-        d->samples[2*frame]=signed_word(d->tx[0]);d->samples[2*frame+1]=signed_word(d->shifter[1]);
+        if(s->audio_mode&(JW_SMODE_FALLING|JW_SMODE_EVERYWORD)) machine->dsp.latch=1;
+        /* TRM rev. 8 p.92 labels LTXD the left transmit word of the I2S
+         * interface, and the amended Software Reference V10 (printed p.79) says
+         * the console's DAC outputs are swapped. Profile 5 plays the DAC
+         * outputs, so LTXD is on the right; not checked on hardware. */
+        d->samples[2*frame+(system_clocked?1:0)]=signed_word(d->tx[0]);
+        d->samples[2*frame+(system_clocked?0:1)]=signed_word(d->shifter[1]);
         d->periods[frame]=(period+after)/increment;d->shifter[0]=d->tx[0];d->unconsumed[0]=0;
         if(!frame) {
             out->audio.samples=d->samples;out->audio.frame_periods=d->periods;

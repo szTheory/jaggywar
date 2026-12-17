@@ -7,11 +7,15 @@
 
 /* BIG_INSTR in both halves of D_END (pp.109-110). */
 #define JW_DSP_BIG_INSTR UINT32_C(0x00040004)
+/* Where the sound (I2S) interrupt, source 1, enters (pp.38-39). */
+#define JW_DSP_SOUND_VECTOR (JW_DSP_RAM_BASE + UINT32_C(0x10))
 
 enum { DSP_Z = 1, DSP_C = 2, DSP_N = 4 };
+/* The other D_FLAGS bits that are modeled (pp.108-109). */
+enum { DSP_IMASK = 8, DSP_ENABLE = 32, DSP_CLEAR_LATCH = 0x400 };
 enum {
     OP_ADD = 0, OP_ADDQ = 2, OP_SUBQ = 6, OP_MOVEQ = 35, OP_MOVEI = 38,
-    OP_LOAD = 41, OP_STORE = 47, OP_JR = 53, OP_NOP = 57
+    OP_LOAD = 41, OP_STORE = 47, OP_JUMP = 52, OP_JR = 53, OP_NOP = 57
 };
 /* The condition codes the manual defines; it reserves the others (p.41). */
 #define JW_DSP_CONDITIONS UINT32_C(0x87700777)
@@ -56,6 +60,35 @@ static int condition_holds(uint32_t condition, uint32_t flags)
         !((condition & 4u) && selected) && !((condition & 8u) && !selected);
 }
 
+/* IMASK can only be cleared here, and only a set clear bit drops the latch. The
+ * manual warns that a flags write takes effect late in the pipeline; applying
+ * it at once is emulator policy. */
+static void write_flags(jw_dsp *d, uint32_t value)
+{
+    d->flags = value & (DSP_Z | DSP_C | DSP_N);
+    if (!(value & DSP_IMASK)) d->imask = 0;
+    d->enable = value & DSP_ENABLE ? 1u : 0u;
+    if (value & DSP_CLEAR_LATCH) d->latch = 0;
+}
+
+/* Interrupt entry (pp.38-39): push the last executed address, set IMASK and
+ * jump to the vector. pc - 2 is that address in sequence and after MOVEI. After
+ * a taken jump it is the target minus 2, which is emulator policy, chosen so
+ * that the handler's add of 2 returns to the target. The manuals say the
+ * interrupt corrupts R30, so no handler may rely on it; leaving it unchanged is
+ * emulator policy. */
+static int enter_interrupt(jw_machine *machine)
+{
+    jw_dsp *d = &machine->dsp;
+    const uint32_t stack = d->r[31] - 4u;
+    if (!local(stack, 4)) return dsp_fault(machine, JW_FAULT_ADDRESS, stack, 0, 0);
+    d->ram[(stack - JW_DSP_RAM_BASE) / 4u] = d->pc - 2u;
+    d->r[31] = stack;
+    d->imask = 1;
+    d->pc = JW_DSP_SOUND_VECTOR;
+    return 1;
+}
+
 static int dsp_step(jw_machine *machine)
 {
     jw_dsp *d = &machine->dsp;
@@ -64,14 +97,16 @@ static int dsp_step(jw_machine *machine)
 
     if ((d->data_org & JW_DSP_BIG_INSTR) != JW_DSP_BIG_INSTR)
         return dsp_fault(machine, JW_FAULT_STATUS, JW_DSP_END_ADDRESS, 0, 0);
+    /* Taken between instructions, never before a pending delay slot. */
+    if (d->latch && d->enable && !d->imask && !d->slot) return enter_interrupt(machine);
     if (!local(pc, 2)) return dsp_fault(machine, JW_FAULT_ADDRESS, pc, 0, 0);
     op = word_at(d, pc);
     opcode = op >> 10; reg1 = (op >> 5) & 31u; reg2 = op & 31u;
     next = pc + 2u;
     /* The manual forbids a jump after a jump, and MOVEI after a jump
-     * (pp.39-40). Refusing both after a JR that was not taken too is emulator
+     * (pp.39-40). Refusing both after a jump that was not taken too is emulator
      * policy. */
-    if (d->slot && (opcode == OP_JR || opcode == OP_MOVEI)) goto unsupported;
+    if (d->slot && (opcode == OP_JR || opcode == OP_JUMP || opcode == OP_MOVEI)) goto unsupported;
 
     switch (opcode) {
     case OP_ADD:
@@ -102,8 +137,10 @@ static int dsp_step(jw_machine *machine)
         break;
     case OP_LOAD:
         address = d->r[reg1];
-        if (!local(address, 4)) goto bad_address;
-        d->r[reg2] = d->ram[(address - JW_DSP_RAM_BASE) / 4u];
+        if (local(address, 4)) d->r[reg2] = d->ram[(address - JW_DSP_RAM_BASE) / 4u];
+        else if (address == JW_DSP_FLAGS_ADDRESS) /* The clear bit reads 0. */
+            d->r[reg2] = d->flags | (d->imask ? DSP_IMASK : 0u) | (d->enable ? DSP_ENABLE : 0u);
+        else goto bad_address;
         break;
     case OP_STORE: /* reg1 holds the address, reg2 the data. */
         address = d->r[reg1];
@@ -114,13 +151,23 @@ static int dsp_step(jw_machine *machine)
              * hardware the counter is corrupted (p.110). */
             d->go = d->pc = d->slot = d->target = 0;
             return 1;
-        } else goto bad_address;
+        } else if (address == JW_DSP_FLAGS_ADDRESS) {
+            /* Refusing the other interrupt sources and REGPAGE is emulator
+             * policy. */
+            if (d->r[reg2] & ~JW_DSP_FLAGS_MASK) goto bad_address;
+            write_flags(d, d->r[reg2]);
+        } else if ((address == JW_LTXD_ADDRESS || address == JW_RTXD_ADDRESS) &&
+                   jw_devices_writable(machine, address, 4, d->r[reg2]))
+            jw_devices_write(machine, &machine->state, address, 4, d->r[reg2]);
+        else goto bad_address;
         break;
-    case OP_JR: {
+    case OP_JR:
+    case OP_JUMP: {
         if (!(JW_DSP_CONDITIONS >> reg2 & 1u)) goto unsupported;
-        /* A signed word offset from the next instruction. The instruction
-         * after the JR runs before the branch takes effect (pp.39-40). */
-        d->target = next + 2u * reg1 - (reg1 & 16u ? 64u : 0u);
+        /* JR takes a signed word offset from the next instruction, JUMP the
+         * address in a register. The instruction after either runs before the
+         * branch takes effect (pp.39-40). */
+        d->target = opcode == OP_JUMP ? d->r[reg1] : next + 2u * reg1 - (reg1 & 16u ? 64u : 0u);
         d->slot = condition_holds(reg2, d->flags) ? 2u : 1u;
         d->pc = next;
         return 1;
