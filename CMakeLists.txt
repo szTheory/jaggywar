@@ -1293,13 +1293,14 @@ install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/doc/jaggywar COMP
 install(DIRECTORY docs/ DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/doc/jaggywar COMPONENT Core
   FILES_MATCHING PATTERN "*.md" PATTERN "native-play.md" EXCLUDE PATTERN "libretro.md" EXCLUDE)
 
-# The timeouts above are set for uninstrumented builds.
+# The timeouts above are for uninstrumented builds; jw_cpu_support_set has taken
+# 75 s instrumented against its 60 s.
 if(BUILD_TESTING AND JW_ENABLE_SANITIZERS)
   get_property(tests DIRECTORY PROPERTY TESTS)
   foreach(test IN LISTS tests)
     get_test_property(${test} TIMEOUT seconds)
     if(seconds)
-      math(EXPR seconds "${seconds}*5")
+      math(EXPR seconds "${seconds}*3")
       set_tests_properties(${test} PROPERTIES TIMEOUT ${seconds})
     endif()
   endforeach()
