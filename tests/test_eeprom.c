@@ -692,7 +692,7 @@ static void divide_by_the_strobe(void)
 }
 
 /* Loads that must be refused keep the cells and the rest of the machine. */
-static void direct_image(uint8_t *image, uint16_t op, uint32_t address);
+static void direct_image(uint8_t *image, uint32_t profile, uint16_t op, uint32_t address);
 
 static void refused_loads(void)
 {
@@ -718,7 +718,7 @@ static void refused_loads(void)
     {
         /* Refused by the last admission check: no initial stack. */
         uint8_t last[32 + 8];
-        direct_image(last, 0x4e71, 0);
+        direct_image(last, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM, 0x4e71, 0);
         store_be(last + 20, 4, 0);
         CHECK_ROW("EE-L1", jw_machine_load(machine, last, sizeof(last)) == JW_MALFORMED_CONTENT);
     }
@@ -727,12 +727,12 @@ static void refused_loads(void)
     free(before);
 }
 
-static void direct_image(uint8_t *image, uint16_t op, uint32_t address)
+static void direct_image(uint8_t *image, uint32_t profile, uint16_t op, uint32_t address)
 {
     memcpy(image, "JGD1", 4);
     store_be(image + 4, 2, 1);
     store_be(image + 6, 2, 32);
-    store_be(image + 8, 4, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    store_be(image + 8, 4, profile);
     store_be(image + 12, 4, 0x1000);
     store_be(image + 16, 4, 0x1000);
     store_be(image + 20, 4, 0x2000);
@@ -743,13 +743,42 @@ static void direct_image(uint8_t *image, uint16_t op, uint32_t address)
     store_be(image + 38, 2, 0x4e71);
 }
 
-/* Contents across load and reset, and machines without a cartridge. */
+/* Profiles 1 to 4 have no EEPROM: both strobes fault and DO is the pull-up. */
+static void other_profiles(void)
+{
+    static const uint32_t addresses[] = {0xf14800, 0xf15000, 0xf14000};
+    const jw_input input = {{0, 0}};
+    uint32_t profile;
+    unsigned i;
+
+    for (profile = JW_PROFILE_DIAGNOSTIC_NTSC; profile < JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM; ++profile) {
+        const jw_config config = {JW_API_VERSION, profile};
+        jw_machine *other;
+        CHECK(jw_machine_create(&config, &other) == JW_OK);
+        for (i = 0; i < 3; ++i) {
+            uint8_t image[32 + 8];
+            jw_advance_result result;
+            jw_state state;
+            direct_image(image, profile, 0x3039, addresses[i]);              /* MOVE.W abs.L,D0 */
+            CHECK(jw_machine_load(other, image, sizeof(image)) == JW_OK);
+            (void)jw_machine_advance(other, 1, &input, &result);
+            CHECK(jw_machine_inspect(other, &state) == JW_OK);
+            if (addresses[i] == 0xf14000)
+                CHECK_ROW("EE-W6", state.fault == JW_FAULT_NONE && (state.d[0] & 1u) == 1);
+            else
+                CHECK_ROW("EE-W6", state.fault == JW_FAULT_ADDRESS && state.fault_address == addresses[i]);
+        }
+        jw_machine_destroy(other);
+    }
+}
+
+/* Contents across load and reset, on handoff and direct-loaded machines. */
 static void lifecycle(void)
 {
     uint8_t image[32 + 8];
     const jw_input input = {{0, 0}};
     jw_advance_result result;
-    unsigned before, idle, i;
+    unsigned before, i;
     size_t programmed;
     uint32_t value = 0;
     jw_state state;
@@ -775,24 +804,16 @@ static void lifecycle(void)
     load();
     CHECK_ROW("EE-L1", all_cells(0xffff));
 
-    /* A direct load after a write erases the cells; touching a strobe faults. */
-    for (idle = 0; idle < 2; ++idle) {
-        const uint32_t address = idle ? 0xf15000 : 0xf14800;
-        load();
-        run_to(programmed);
-        CHECK(machine->eeprom_cells[5] == 0xa5c3);
-        direct_image(image, 0x4a79, address);
-        CHECK(jw_machine_load(machine, image, sizeof(image)) == JW_OK);
-        CHECK_ROW("EE-L1", all_cells(0xffff));
-        CHECK_ROW("EE-W6", jw_machine_advance(machine, 1, &input, &result) == JW_GUEST_FAULT);
-        CHECK(jw_machine_inspect(machine, &state) == JW_OK);
-        CHECK_ROW("EE-W6", state.fault == JW_FAULT_ADDRESS && state.fault_address == address);
-    }
-    direct_image(image, 0x3039, 0xf14000);
+    /* A direct load after a write erases the cells and keeps the chip. */
+    load();
+    run_to(programmed);
+    CHECK(machine->eeprom_cells[5] == 0xa5c3);
+    direct_image(image, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM, 0x4a79, 0xf15000);
     CHECK(jw_machine_load(machine, image, sizeof(image)) == JW_OK);
+    CHECK_ROW("EE-L1", all_cells(0xffff));
     CHECK(jw_machine_advance(machine, 1, &input, &result) == JW_OK);
     CHECK(jw_machine_inspect(machine, &state) == JW_OK);
-    CHECK_ROW("EE-W6", (state.d[0] & 1u) == 1);
+    CHECK_ROW("EE-W6", state.fault == JW_FAULT_NONE && state.retired_instructions == 1);
 }
 
 /* What a guest sees after reset, when the run before it left writing enabled
@@ -987,6 +1008,7 @@ int main(int argc, char **argv)
     refused_accesses();
     divide_by_the_strobe();
     lifecycle();
+    other_profiles();
     reset_during_busy();
     replay();
     jw_machine_destroy(machine);

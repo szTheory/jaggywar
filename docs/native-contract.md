@@ -276,6 +276,8 @@ the beam. The 19,200th clock completes a timing field and returns the beam to
 (0,0); two full timing fields take 38,400 enabled steps. The count tracks only
 committed work and cannot exceed total committed steps.
 
+Profile 5 also has the [cartridge EEPROM](#cartridge-eeprom).
+
 | Register | Guest access | Profile-5 contract |
 |---|---|---|
 | VMODE `0xF00028` | 16-bit write only | `0` disables; `7` enables the fixed RGB16 mode; `0x87` enables the same mode with BGEN. Repeating the current enabled value preserves the beam. Changing between `7` and `0x87` requires disabling first. Other values and widths fault before commit. |
@@ -994,8 +996,9 @@ returns the same unsupported behavior for otherwise valid optional operations.
 
 ## Cartridge EEPROM
 
-The behavior below is reachable only on a machine loaded with a cartridge
-handoff, the internal diagnostic path. Every other machine has no EEPROM. The
+Every profile 5 (`JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM`) machine has the
+EEPROM, whether it was loaded from a JGD1 image or from a cartridge handoff, the
+internal diagnostic path. Profiles 1 to 4 have none. The
 part identity (NM93C13/C14) and the console wiring come from the public notes
 named under the table, not from an inspection of a board. Busy lasts a fixed
 number of software ticks and makes no hardware timing claim. The 128 bytes
@@ -1013,7 +1016,7 @@ output.
 | EE-W3 | A word read or write of `$F15000` is a pulse; the read returns 0. | M, T; the value 0 follows M, kept as policy |
 | EE-W4 | Bit 0 of a word read of `$F14000` is DO, and 1 also means ready, whatever the joystick output enable holds. | J, M, T; independence of the enable is policy |
 | EE-W5 | A byte or longword access to a strobe, or any access to another address in `$F14800`-`$F15FFF`, is a fault. | Policy |
-| EE-W6 | Without a handoff, accesses to `$F14800` and `$F15000` fault and bit 0 of `$F14000` reads 1. | Policy |
+| EE-W6 | Only profile 5 machines have the EEPROM, direct-loaded or handoff-loaded. On profiles 1 to 4, accesses to `$F14800` and `$F15000` fault and bit 0 of `$F14000` reads 1. | Policy |
 | EE-W7 | Only these accesses reach a strobe: a MOVE to memory, the memory source of MOVE and of the `<ea>`-to-register forms (MOVE to CCR or SR and CHK included), and the operand of TST or CMPI. Any other form that accesses memory requires RAM and faults on a strobe, among them CLR, Scc, MOVE from SR, MOVEM and the read-modify-write forms. | Policy |
 | EE-C1 | The memory is 64 words of 16 bits. | D |
 | EE-C2 | A command is a start bit of 1, two opcode bits and six address bits, most significant first. | D |
@@ -1112,8 +1115,8 @@ commit only with actual work. Faulting instructions, zero-work and refused calls
 do not latch them. Reset/replacement clears private row/output and input latches.
 All21 standard controls on both ports use the independently checked active-low
 matrix in the [A/V diagnostic contract](av-diagnostic.md#standard-digital-matrix).
-Bit 0 of `$F14000` is a fixed pull-up on direct-load machines and the
-[EEPROM](#cartridge-eeprom) data output on handoff machines.
+Bit 0 of `$F14000` is a fixed pull-up on profiles 1 to 4 and the
+[EEPROM](#cartridge-eeprom) data output on profile 5.
 Host mapping, physical timing and accessories remain unqualified.
 
 

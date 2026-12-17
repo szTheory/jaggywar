@@ -2,14 +2,18 @@
 #include "cpu_operand.h"
 
 #ifndef JW_TEST_FLAT_BUS
-/* The cartridge EEPROM strobes, present only with a cartridge handoff: a word
- * access to one is a serial clock, to the other a chip-select pulse. */
+/* The cartridge EEPROM strobes, present on every machine of the TOM
+ * development profile: a word access to one is a serial clock, to the other a
+ * chip-select pulse. */
 #define JW_EEPROM_CLOCK UINT32_C(0xf14800)
 #define JW_EEPROM_SELECT UINT32_C(0xf15000)
 #define JW_EEPROM_END UINT32_C(0xf16000)
 
+static int has_eeprom(const jw_machine *machine)
+{ return machine->profile_id == JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM; }
+
 static int eeprom_address(const jw_machine *machine, uint32_t address)
-{ return machine->handoff && address >= JW_EEPROM_CLOCK && address < JW_EEPROM_END; }
+{ return has_eeprom(machine) && address >= JW_EEPROM_CLOCK && address < JW_EEPROM_END; }
 
 static jw_eeprom *staged_eeprom(const jw_machine *machine, jw_writes *writes)
 {
@@ -57,7 +61,7 @@ int jw_bus_read(const jw_machine *machine, const jw_state *candidate, jw_writes 
     }
     if (!jw_devices_read(machine, candidate, address, width, value)) return 0;
     /* A cartridge's EEPROM drives bit 0 of this word. */
-    if (machine->handoff && address == 0xf14000)
+    if (has_eeprom(machine) && address == 0xf14000)
         *value = (*value & ~UINT32_C(1)) |
             jw_eeprom_do(writes->eeprom_used ? &writes->eeprom : &machine->devices.eeprom);
     return 1;
