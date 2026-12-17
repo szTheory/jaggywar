@@ -109,8 +109,11 @@ int jw_devices_writable(const jw_machine *machine,uint32_t address,uint32_t widt
     if(width==4 && address==0xf1a154)return value==0 || value==5;
     if(width==4 && address==0xf00020) {
         uint32_t pointer=(value<<16)|(value>>16);
+        /* TRM rev. 8 "OLP": a phrase address the Object Processor uses when
+         * it fetches, so the CRY beam checks the extent there. A guest may set
+         * it before it has built the list. */
         if(machine->handoff && machine->state.video_mode==JW_TOM_CRY_MODE)
-            return !(pointer&7) && pointer<=JW_ARENA_BYTES-8;
+            return !(pointer&7);
         return !machine->state.video_mode && !(pointer&15) && pointer<=JW_ARENA_BYTES-24;
     }
     /* Accepted and discarded by the development profiles: the compiled

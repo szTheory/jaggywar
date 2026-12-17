@@ -127,6 +127,34 @@ int main(void)
     CHECK(!jw_devices_writable(machine, 0xf0002a, 2, 0));
     CHECK(!jw_devices_writable(machine, 0xf0002c, 2, 0));
     machine->handoff = &installed_handoff;
+
+    /* OLP set before its list is built (TRM rev. 8 "OLP"): the register holds
+     * any phrase-aligned address, word swapped on the bus, and the Object
+     * Processor uses it only when it fetches. */
+    machine->state.video_mode = JW_TOM_CRY_MODE;
+    CHECK(jw_devices_writable(machine, 0xf00020, 4, 0x00080090));
+    store_be(machine->ram + code, 2, 0x23c0);
+    store_be(machine->ram + code + 2, 4, 0x00f00020);
+    machine->state.d[0] = 0x00080090;
+    machine->state.pc = code;
+    CHECK(jw_machine_advance(machine, 1, &input, &result) == JW_OK &&
+          result.retired_instructions == 1);
+    CHECK(machine->state.video_olp == 0x00900008);
+    /* A fetch from there still faults and draws nothing. */
+    CHECK(!jw_cry_scanline(machine, 8, 2, 2));
+    CHECK(machine->state.fault == JW_FAULT_DEVICE && machine->state.fault_address == 0x00900008);
+    machine->state.fault = 0;
+    /* Unaligned pointers and partial writes stay refused. */
+    CHECK(!jw_devices_writable(machine, 0xf00020, 4, 0x00040090));
+    CHECK(!jw_devices_writable(machine, 0xf00020, 4, 0x10040000));
+    CHECK(!jw_devices_writable(machine, 0xf00020, 2, 0x1000));
+    machine->handoff = NULL;
+    CHECK(!jw_devices_writable(machine, 0xf00020, 4, 0x00080090));
+    machine->handoff = &installed_handoff;
+    machine->state.video_mode = 0;
+    CHECK(!jw_devices_writable(machine, 0xf00020, 4, 0x00080090));
+    machine->state.video_mode = JW_TOM_CRY_MODE;
+
     machine->profile_id = JW_PROFILE_DEVELOPMENT_DIRECT_LOAD;
     CHECK(!jw_devices_writable(machine, 0xf0002a, 4, 0));
 
