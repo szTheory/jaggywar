@@ -91,9 +91,15 @@ synthetic contract. On profiles 2, 3 and 4 a 16-bit write to the background
 register and 32-bit zero writes to the GPU and DSP control registers are
 accepted and discarded. Profile 5, with or without a handoff, also runs a first
 [DSP route](native-contract.md#profile-5-dsp): the guest loads a program into
-DSP local RAM, starts it and reads its results. The DSP instructions are ADD,
-ADDQ, SUBQ, BSET, BCLR, IMULTN, IMACN, RESMAC, MOVEQ, MOVEI, LOAD, STORE,
-JUMP, JR and NOP. A DSP program can also take the
+DSP local RAM, starts it and reads its results. The DSP instruction set is
+there by family: add, subtract, negate, compare and their quick and modulo
+forms; logic and bit operations; shifts and rotates; multiply,
+multiply-accumulate, matrix multiply (MMULT), divide and saturation; moves,
+including between the two register banks, MOVEI and MOVE PC; MTOI, NORMI and
+MIRROR; every byte, word and long load and store form; jumps and NOP. The DSP
+reads and writes main DRAM and, with a handoff, reads the cartridge. Cases the
+manuals leave open follow [written choices](native-contract.md#open-cases-and-how-they-are-settled)
+or fault. A DSP program can also take the
 [sound interrupt](native-contract.md#sound-interrupt) and produce the serial
 audio itself. Profile 5 plays `0xF1A14C` on the left and `0xF1A148` on the
 right, a reading of the manuals that is not checked on hardware. Profile 5 serial
@@ -101,9 +107,8 @@ audio follows the NTSC system clock of 26,590,906 Hz, a secondary-source value;
 profiles 1 to 4 keep the software rate. See the
 [profile 5 serial clock](av-diagnostic.md#profile-5-serial-clock).
 
-**Not supported:** GPU and blitter behavior, DSP instructions outside the listed
-set, DSP interrupt sources other than the sound interrupt, DSP timers, DSP
-timing, interrupt arbitration or bus stalls, background color outside the profile-5 BGEN fill, and
+**Not supported:** GPU and blitter behavior, DSP interrupt sources other than
+the sound interrupt, DSP timers, the DSP wave table ROM, DSP timing, interrupt arbitration or bus stalls, background color outside the profile-5 BGEN fill, and
 physical audio or video accuracy. Profile 5's one-value STOP fill does not model the general
 background generator. Its programmed VI values and field rollover are software
 clock checks, not physical raster qualification; see the [profile-5 contract](native-contract.md#profile-5-tom-time-base).

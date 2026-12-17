@@ -29,8 +29,9 @@ enum {
 #define JW_DSP_RAM_BASE UINT32_C(0xf1b000)
 #define JW_DSP_RAM_WORDS UINT32_C(2048)
 /* The D_FLAGS bits the emulator accepts in a write: Z, C, N, IMASK, the sound
- * interrupt enable (5) and its latch clear (10) (TRM rev. 8 pp.108-109). */
-#define JW_DSP_FLAGS_MASK UINT32_C(0x042f)
+ * interrupt enable (5), its latch clear (10) and REGPAGE (14) (TRM rev. 8
+ * pp.108-109). */
+#define JW_DSP_FLAGS_MASK UINT32_C(0x442f)
 /* The serial transmit words. TRM rev. 8 p.92 calls them left and right. */
 #define JW_LTXD_ADDRESS UINT32_C(0xf1a148)
 #define JW_RTXD_ADDRESS UINT32_C(0xf1a14c)
@@ -69,12 +70,19 @@ typedef struct jw_devices {
  * holds Z in bit 0, C in bit 1 and N in bit 2 (TRM rev. 8 p.108). slot is 1
  * after a jump that was not taken, 2 after a taken one and 0 otherwise. imask,
  * enable and latch are 0 or 1: the interrupt mask, the sound interrupt enable
- * and its pending latch (pp.108-111). ALU results overwrite flags, so these are
- * kept apart from it. acc is the multiply-accumulate sum; only its low 32 bits
- * can be read, so 32 are kept (emulator policy). mac is 1 while an IMULTN group
- * is open. */
+ * and its pending latch (pp.108-111). ALU results overwrite flags, so these
+ * are kept apart from it. The multiply-accumulate sum is 40 bits: acc is its
+ * low 32 and the low 8 bits of acc_hi its top (p.99). mac is 1 while an IMULTN
+ * group is open. mtxc and mtxa are D_MTXC and, as an offset into local RAM,
+ * D_MTXA; mod is D_MOD, divctrl D_DIVCTRL and remain D_REMAIN (pp.109, 111).
+ * last_ls is 1 when the last instruction executed was a load or store outside
+ * a delay slot and no interrupt entry has followed it (p.42; the exceptions
+ * are emulator policy). r is register bank 0 and bank1 the other; regpage is
+ * D_FLAGS bit 14 (pp.42-43). */
 typedef struct jw_dsp {
     uint32_t r[32], pc, flags, go, slot, target, data_org, imask, enable, latch, acc, mac;
+    uint32_t bank1[32], regpage;
+    uint32_t acc_hi, mtxc, mtxa, mod, divctrl, remain, last_ls;
     uint32_t ram[JW_DSP_RAM_WORDS];
 } jw_dsp;
 

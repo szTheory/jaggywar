@@ -279,8 +279,8 @@ the beam. The 19,200th clock completes a timing field and returns the beam to
 (0,0); two full timing fields take 38,400 enabled steps. The count tracks only
 committed work and cannot exceed total committed steps.
 
-Profile 5 also has the [cartridge EEPROM](#cartridge-eeprom) and runs a small
-DSP instruction set, described under [Profile 5 DSP](#profile-5-dsp).
+Profile 5 also has the [cartridge EEPROM](#cartridge-eeprom) and runs the DSP
+instruction set, described under [Profile 5 DSP](#profile-5-dsp).
 
 | Register | Guest access | Profile-5 contract |
 |---|---|---|
@@ -419,7 +419,7 @@ captures do not establish physical raster or hardware accuracy.
 
 ## Profile 5 DSP
 
-Profile 5 runs a first, small part of the JERRY DSP. A guest writes a program
+Profile 5 runs the JERRY DSP instruction set. A guest writes a program
 into DSP local RAM and starts it. The program may stop itself after leaving
 results for the guest to copy to main RAM, or keep running and produce sound
 from the [sound interrupt](#sound-interrupt). This works with or without a cartridge handoff. Profiles 1
@@ -445,6 +445,11 @@ to 4 keep the earlier channel order and transmit width.
 | DSP access to D_FLAGS and the transmit registers | faulted | as below |
 | D_CTRL bit 7 | read 0 | reads the sound interrupt latch |
 
+Within API 3, DSP instructions, DSP accesses to main RAM and the cartridge and
+DSP registers that used to fault now execute. `BSET`, `BCLR` and `IMULTN` no
+longer always clear C, and the accumulator grew from 32 to 40 bits.
+`JW_API_VERSION` and the public headers are unchanged.
+
 The DSP registers are written and read as 32-bit long words. Manual pages are
 those of the Atari Jaguar Technical Reference Manual, revision 8. The last
 column is what this model does; where it is narrower than the manual, that is
@@ -453,7 +458,7 @@ emulator policy.
 | Register | Manual access | This emulator |
 |---|---|---|
 | D_RAM `0xF1B000`–`0xF1CFFF` | local read and write memory (pages 43 and 100) | The 68000 reads and writes long words on a long boundary, while the DSP is stopped or running. |
-| D_FLAGS `0xF1A100` | read and write (pages 108–109) | The DSP loads and stores Z, C, N (bits 0 to 2), IMASK (bit 3), the sound interrupt enable (bit 5) and the sound latch clear (bit 10, which reads 0). A store can clear IMASK but not set it. Emulator policy: a store with any other bit, REGPAGE and the other interrupt sources among them, faults; the 68000 may only write 0, while the DSP is stopped, which clears the flags, IMASK and the enable and keeps the latch; a 68000 read faults. |
+| D_FLAGS `0xF1A100` | read and write (pages 108–109) | The DSP loads and stores Z, C, N (bits 0 to 2), IMASK (bit 3), the sound interrupt enable (bit 5), the sound latch clear (bit 10, which reads 0) and REGPAGE (bit 14). A store can clear IMASK but not set it. Emulator policy: a store with any other bit, the other interrupt sources and DMAEN among them, faults; the 68000 may only write 0, while the DSP is stopped, which clears the flags, IMASK, the enable and REGPAGE and keeps the latch; a 68000 read faults. |
 | D_END `0xF1A10C` | write only (pages 109–110) | Emulator policy: any value is accepted while the DSP is stopped and it is checked when the DSP fetches. |
 | D_PC `0xF1A110` | read and write: it may be read at any time and written while the DSP is stopped (page 110) | Emulator policy: writable while the DSP is stopped only; reads are not modeled and fault. |
 | D_CTRL `0xF1A114` | read and write (pages 110–111) | Emulator policy: a read gives `0x00002000` plus GO in bit 0 and the sound interrupt latch in bit 7; the 68000 may write 0 or 1 while the DSP is stopped and nothing while it runs; only the DSP's own store of 0 stops it; the other control bits are not modeled. |
@@ -462,39 +467,127 @@ A 68000 access that the table does not allow faults the 68000 instruction and
 changes nothing but the fault record. Treating 68000 accesses to these registers
 as big-endian whatever BIG_IO in D_END says (page 109) is emulator policy.
 
+The DSP alone reaches the following registers, with long loads and stores; a
+68000 access to any of them faults.
+
+| Register | DSP access | Effect |
+|---|---|---|
+| D_MTXC `0xF1A104` | store | `MMULT` width in bits 0–3; bit 4 reads the RAM matrix down a column (page 109). Emulator policy: a value with any other bit is refused. |
+| D_MTXA `0xF1A108` | store | Local RAM address of the RAM matrix (page 109). Emulator policy: a long-aligned offset below `0x1000`, bare or with `0xF1B000` added, is accepted; anything else is refused. |
+| D_MOD `0xF1A118` | store | Bits set here keep their value in `ADDQMOD` and `SUBQMOD` (page 111). |
+| D_DIVCTRL `0xF1A11C` | store | 0 divides integers, 1 divides in 16.16. Emulator policy: other values are refused. |
+| D_REMAIN `0xF1A11C` | load | Remainder of the last `DIV`. |
+| D_MACHI `0xF1A120` | load | Bits 39–32 of the accumulator, sign-extended (page 111). |
+
+### Memory the DSP reaches
+
+| Target | DSP loads and stores |
+|---|---|
+| Local RAM `0xF1B000`–`0xF1CFFF` | `LOADB`, `LOADW`, `LOAD` and the matching stores; each moves 32 bits (pages 103 and 107). Emulator policy: on a long boundary only. |
+| Main DRAM `0x000000`–`0x1FFFFF` | Read and write bytes, words on an even address and longs on a long boundary; byte and word loads are zero-extended. No mirrors. |
+| Cartridge `0x800000`–`0x9FFFFF`, with a handoff | The same loads; a store faults. |
+| D_FLAGS | Long load and store. |
+| The registers above | Long, in the listed direction. |
+| Transmit `0xF1A148`, `0xF1A14C` | Long store. |
+| D_CTRL | Long store of 0, which stops the DSP. |
+
+Everything else, the wave table ROM, TOM, the joystick ports and every other
+JERRY register among them, faults.
+
 ### Instructions
 
-The DSP has one bank of 32 registers of 32 bits and the Z, C and N flags. An
-instruction is a 16-bit word: the opcode in bits 15–10, a first field in bits
-9–5 and a second field in bits 4–0.
+The DSP has two banks of 32 registers of 32 bits, the Z, C and N flags and a
+40-bit accumulator. REGPAGE selects the bank an instruction uses, and IMASK
+forces bank 0 (pages 42–43 and 109). An instruction is a 16-bit word: the opcode
+in bits 15–10, a first field in bits 9–5 and a second field in bits 4–0 (page
+100). `Rs` and `Ra` are named by the first field, `Rd` by the second; `n` is the
+first field read as a number. Z and N come from the 32-bit result unless stated.
+In the last column TRM is the Technical Reference Manual revision 8 and V10 the
+[amended Software Reference V10](https://www.mirari.fr/f3rV?_template=ti-fr); "emulator policy" means the manuals do not settle
+it, and the [behavior table](#open-cases-and-how-they-are-settled) says what
+this model does.
 
-| Instruction | Opcode | Effect | Flags |
-|---|---|---|---|
-| `ADD Rs,Rd` | 0 | Rd + Rs to Rd; Rs is the first field | Z, C (carry), N |
-| `ADDQ n,Rd` | 2 | Rd + n to Rd, n from 1 to 32 | Z, C (carry), N |
-| `SUBQ n,Rd` | 6 | Rd - n to Rd, n from 1 to 32 | Z, C (borrow), N |
-| `BSET n,Rd` | 14 | sets bit n (0 to 31, the first field) of Rd | Z, N; C cleared |
-| `BCLR n,Rd` | 15 | clears bit n of Rd | Z, N; C cleared |
-| `IMULTN Rs,Rd` | 18 | signed product of the low 16 bits of Rs and Rd to the accumulator; Rd unchanged | Z, N of the product; C cleared |
-| `RESMAC Rd` | 19 | accumulator to Rd | unchanged |
-| `IMACN Rs,Rd` | 20 | adds the signed product of the low 16 bits to the accumulator | unchanged |
-| `MOVEQ n,Rd` | 35 | n from 0 to 31 to Rd | unchanged |
-| `MOVEI #n,Rd` | 38 | the next two words to Rd, low word first whatever D_END says (page 110) | unchanged |
-| `LOAD (Ra),Rd` | 41 | long word at Ra to Rd; Ra is the first field | unchanged |
-| `STORE Rd,(Ra)` | 47 | Rd to the long word at Ra; Ra is the first field | unchanged |
-| `JUMP cc,(Ra)` | 52 | jump to the address in Ra; see below | unchanged |
-| `JR cc,offset` | 53 | relative jump; see below | unchanged |
-| `NOP` | 57 | nothing | unchanged |
-
-Reading an encoded 0 in `ADDQ` and `SUBQ` as 32 is an assumption. `LOAD`
-reaches local RAM on a long boundary and D_FLAGS. `STORE` reaches local RAM,
-D_FLAGS, the two transmit registers and, to stop the DSP with a 0, D_CTRL.
+| Opcode | Syntax | Effect | Flags | Source |
+|---|---|---|---|---|
+| 0 | `ADD Rs,Rd` | Rd + Rs | Z, N, C carry | TRM 100 |
+| 1 | `ADDC Rs,Rd` | Rd + Rs + C | Z, N, C carry | TRM 100 |
+| 2 | `ADDQ n,Rd` | Rd + n, n from 1 to 32 | Z, N, C carry | TRM 101 |
+| 3 | `ADDQT n,Rd` | as `ADDQ` | unchanged | TRM 101 |
+| 4 | `SUB Rs,Rd` | Rd - Rs | Z, N, C borrow | TRM 107 |
+| 5 | `SUBC Rs,Rd` | Rd - Rs - C | Z, N, C borrow | TRM 108 |
+| 6 | `SUBQ n,Rd` | Rd - n, n from 1 to 32 | Z, N, C borrow | TRM 108 |
+| 7 | `SUBQT n,Rd` | as `SUBQ` | unchanged | TRM 108 |
+| 8 | `NEG Rd` | 0 - Rd | Z, N, C borrow | TRM 105 |
+| 9 | `AND Rs,Rd` | Rd and Rs | Z, N, C | TRM 101; C V10 91 |
+| 10 | `OR Rs,Rd` | Rd or Rs | Z, N, C | TRM 105; C V10 98 |
+| 11 | `XOR Rs,Rd` | Rd xor Rs | Z, N, C | TRM 108; C V10 104 |
+| 12 | `NOT Rd` | complement of Rd | Z, N, C | TRM 105; C V10 98 |
+| 13 | `BTST n,Rd` | tests bit n (0 to 31); Rd unchanged | Z (bit clear), N, C | TRM 101; N, C V10 92 |
+| 14 | `BSET n,Rd` | sets bit n | Z, N, C | TRM 101; C V10 92 |
+| 15 | `BCLR n,Rd` | clears bit n | Z, N, C | TRM 101; C V10 91 |
+| 16 | `MULT Rs,Rd` | unsigned product of the low 16 bits | Z, N, C | TRM 105; C V10 97 |
+| 17 | `IMULT Rs,Rd` | signed product of the low 16 bits | Z, N, C | TRM 102; C V10 93 |
+| 18 | `IMULTN Rs,Rd` | signed product to the accumulator; Rd unchanged; opens a group | Z, N, C | TRM 102; C V10 93 |
+| 19 | `RESMAC Rd` | low 32 bits of the accumulator to Rd; closes the group | unchanged | TRM 105 |
+| 20 | `IMACN Rs,Rd` | adds the signed product to the accumulator | unchanged | TRM 102 |
+| 21 | `DIV Rs,Rd` | unsigned Rd / Rs; remainder to D_REMAIN | unchanged | TRM 42, 102 |
+| 22 | `ABS Rd` | magnitude of Rd; `0x80000000` stays | Z, N, C (operand was negative) | TRM 44, 100 |
+| 23 | `SH Rs,Rd` | logical shift by the signed count in Rs, positive to the right | Z, N, C (bit 0 going right, bit 31 going left) | TRM 106 |
+| 24 | `SHLQ n,Rd` | left by n from 1 to 32; the field holds 32 - n | Z, N, C (old bit 31) | TRM 107 |
+| 25 | `SHRQ n,Rd` | logical right by n | Z, N, C (old bit 0) | TRM 107 |
+| 26 | `SHA Rs,Rd` | as `SH`, arithmetic going right | as `SH` | TRM 106 |
+| 27 | `SHARQ n,Rd` | arithmetic right by n | Z, N, C (old bit 0) | TRM 106 |
+| 28 | `ROR Rs,Rd` | rotate right by the low 5 bits of Rs | Z, N, C (old bit 31) | TRM 106 |
+| 29 | `RORQ n,Rd` | rotate right by n | Z, N, C (old bit 31) | TRM 106 |
+| 30 | `CMP Rs,Rd` | Rd - Rs; Rd unchanged | Z, N, C borrow | TRM 102 |
+| 31 | `CMPQ n,Rd` | Rd - n, n from -16 to 15; Rd unchanged | Z, N, C borrow | TRM 102 |
+| 32 | `SUBQMOD n,Rd` | Rd - n under D_MOD | Z, N, C borrow before the mask | TRM 99, 108 |
+| 33 | `SAT16S Rd` | clamps signed Rd to -32768..32767 | Z, N cleared, C cleared | TRM 106; C emulator policy |
+| 34 | `MOVE Rs,Rd` | Rs to Rd | unchanged | TRM 104 |
+| 35 | `MOVEQ n,Rd` | n from 0 to 31 | unchanged | TRM 104 |
+| 36 | `MOVETA Rs,Rd` | Rs to Rd of the other bank | unchanged | TRM 104 |
+| 37 | `MOVEFA Rs,Rd` | Rs of the other bank to Rd | unchanged | TRM 104 |
+| 38 | `MOVEI #n,Rd` | the next two words, low word first whatever D_END says | unchanged | TRM 104, 110 |
+| 39 | `LOADB (Ra),Rd` | byte at Ra | unchanged | TRM 103 |
+| 40 | `LOADW (Ra),Rd` | word at Ra | unchanged | TRM 103 |
+| 41 | `LOAD (Ra),Rd` | long at Ra | unchanged | TRM 103 |
+| 42 | `SAT32S Rd` | the accumulator's top 8 bits above Rd, clamped to signed 32 bits | Z, N, C cleared | TRM 99, 106; C emulator policy |
+| 43 | `LOAD (R14+n),Rd` | long at R14 + 4n | unchanged | TRM 103 |
+| 44 | `LOAD (R15+n),Rd` | long at R15 + 4n | unchanged | TRM 103 |
+| 45 | `STOREB Rd,(Ra)` | low byte of Rd to Ra | unchanged | TRM 107 |
+| 46 | `STOREW Rd,(Ra)` | low word of Rd to Ra | unchanged | TRM 107 |
+| 47 | `STORE Rd,(Ra)` | Rd to the long at Ra | unchanged | TRM 107 |
+| 48 | `MIRROR Rd` | reverses the bits | Z, N, C cleared | TRM 104; C emulator policy |
+| 49 | `STORE Rd,(R14+n)` | Rd to R14 + 4n; n is the first field | unchanged | TRM 107 |
+| 50 | `STORE Rd,(R15+n)` | Rd to R15 + 4n | unchanged | TRM 107 |
+| 51 | `MOVE PC,Rd` | address of this instruction | unchanged | TRM 104 |
+| 52 | `JUMP cc,(Ra)` | jump to the address in Ra | unchanged | TRM 39–41, 103 |
+| 53 | `JR cc,offset` | relative jump | unchanged | TRM 39–41, 103 |
+| 54 | `MMULT Rs,Rd` | multiplies a row or column, see below | Z, N, C | TRM 42, 104, 109; C emulator policy |
+| 55 | `MTOI Rs,Rd` | mantissa and sign of a single-precision value as an integer | Z, N, C | TRM 104; value emulator policy; C V10 97 |
+| 56 | `NORMI Rs,Rd` | normalization shift count for Rs | Z, N, C | TRM 105; value emulator policy; C V10 98 |
+| 57 | `NOP` | nothing | unchanged | TRM 105 |
+| 58 | `LOAD (R14+Rs),Rd` | long at R14 + Rs | unchanged | TRM 103 |
+| 59 | `LOAD (R15+Rs),Rd` | long at R15 + Rs | unchanged | TRM 103 |
+| 60 | `STORE Rd,(R14+Rs)` | Rd to R14 + Rs; Rs is the first field | unchanged | TRM 107 |
+| 61 | `STORE Rd,(R15+Rs)` | Rd to R15 + Rs | unchanged | TRM 107 |
+| 62 | none | faults | unchanged | emulator policy |
+| 63 | `ADDQMOD n,Rd` | Rd + n under D_MOD | Z, N, C carry before the mask | TRM 99, 101 |
 
 `IMULTN` opens a multiply-accumulate group. `IMACN` may follow any number of
 times and `RESMAC` closes it (TRM rev. 8 page 40). Each of the first two is
 atomic with the instruction after it, so no interrupt is taken until the group
-is closed, also when the group crosses a work step. The accumulator keeps 32
-bits.
+is closed, also when the group crosses a work step.
+
+`MMULT` runs that sequence as one instruction over 3 to 15 element pairs, the
+width in D_MTXC (pages 42 and 109). One row is in bank 1, two signed 16-bit
+elements to a register from `Rs` upward, whatever REGPAGE says. The other is in
+local RAM from D_MTXA; the step is one location, or with D_MTXC bit 4 the width,
+to read a column (what a location holds is under the open cases below). The sum stays in the accumulator and its low
+32 bits go to `Rd` in the active bank. `MMULT` may not follow a load or store
+(page 42). Emulator policy: a load or store in a jump delay slot does not count,
+and an interrupt entry clears the condition, so that an interrupt cannot make an
+`MMULT` fault.
 
 The first field of `JR` is a signed offset in words, from -16 to 15, counted
 from the instruction after the `JR`. The second field is the condition: bit 0
@@ -505,9 +598,50 @@ executes. The manual defines the codes 0, 1, 2, 4, 5, 6, 8, 9, 10,
 20, 21, 22, 24, 25, 26 and 31 and reserves the rest (page 41); faulting on every
 reserved code is emulator policy. The condition is evaluated at the jump, and
 the instruction after it, the delay slot, runs before the jump takes effect. A
-`JR`, `JUMP`, `MOVEI` or `IMULTN` in the delay slot faults, also after a jump that is not
-taken; that, and faulting on a nonzero `MOVEI` or `RESMAC` first field or
-nonzero `NOP` fields, is emulator policy.
+`JR`, `JUMP`, `MOVEI`, `IMULTN`, `MOVE PC` or `MMULT` in the delay slot faults,
+also after a jump that is not taken; that is emulator policy.
+
+### Open cases and how they are settled
+
+The manuals leave these open or disagree about them. None of the choices is
+checked on hardware, and a program meant for hardware should not rely on any of
+them. "V10" rows follow the amended Software Reference where the Technical
+Reference Manual leaves a flag undefined.
+
+| Case | This model |
+|---|---|
+| C of `AND`, `OR`, `XOR` | V10: bit 31 of both operands set. |
+| C of `NOT` | V10: set unless the operand was 0. |
+| N and C of `BTST`, C of `BSET` | V10 prints a mask of bit n and bit 31 of the destination; this emulator's reading of that expression is bit 31 of both, so they are set only for n = 31 with bit 31 set. |
+| C of `BCLR` | V10: bit 31 of the old value. |
+| C of `MULT` | V10: set when the result is not 0. |
+| C of `IMULT`, `IMULTN` | V10: bit 31 of the old Rd. |
+| C of `MTOI` | V10: set when the result is negative. |
+| C of `NORMI` | V10: set when Rs is below `0x10`; V10 itself doubts this carry. |
+| C of `MIRROR`, `SAT16S`, `SAT32S` | Neither manual states one. Policy: cleared. |
+| Quick field 0 in `ADDQ`, `ADDQT`, `SUBQ`, `SUBQT`, `ADDQMOD`, `SUBQMOD`, `SHRQ`, `SHARQ`, `RORQ` and the offset forms | Policy: 32. |
+| `SH` or `SHA` with a count of 0 | Policy: the value stays and C is its bit 0, as going right. |
+| `SHA` and `SHARQ` right by 32 or more | Policy: every bit becomes the sign. |
+| Accumulator after `MULT`, `IMULT` | Policy: unchanged. |
+| `SAT32S` and the accumulator | Policy: unchanged. |
+| `DIV` timing and remainder | Policy: it completes at once. D_REMAIN is the true remainder, in integer and 16.16 division alike. |
+| `DIV` offset bit | The DSP page of the Technical Reference Manual prints bit 1, its GPU page and V10 bit 0. Policy: bit 0, and bit 1 is refused. |
+| Divide by zero, or a 16.16 quotient over 32 bits | Fault. |
+| `MMULT` packing and RAM layout | Policy: element k is in register `Rs` + k / 2, even k in the low half; a RAM element is the signed low half of its long. |
+| `MMULT` carry | Policy: the carry of the last 32-bit addition. |
+| D_MTXA forms | Policy: the bare offset or the full local address, long-aligned and in the low 4K. |
+| `MMULT` with a width below 3, registers past R31, in a delay slot, inside a group, after a load or store, or an element past the low 4K | Fault. |
+| `MMULT` after a load or store in a jump delay slot, a return jump's store among them | Policy: it runs, whether the jump was taken or not. |
+| `MMULT` after a D_CTRL stop or an interrupt entry | Policy: both clear the load/store condition, so a handler may start with `MMULT`, and an `MMULT` also runs when an interrupt was taken after a load or store just before it. |
+| Value of `MTOI` | Policy: the 23 mantissa bits with the implicit bit, negated when the sign is set. |
+| Value of `NORMI` | Policy: the position of the highest set bit minus 23. `NORMI` of 0 faults. |
+| Byte or word access to local RAM | Policy: it needs a long boundary and moves 32 bits; off a long boundary it faults. |
+| Byte or word access to a register, any access to the wave table ROM | Fault. |
+| D_FLAGS REGPAGE read while IMASK is set | Policy: the stored bit, although bank 0 is in use. |
+| `MOVE PC` in a delay slot, nonzero unused field | Fault. |
+| Registers, flags, accumulator and the registers above at reset | Policy: zero. |
+| Write hazards, pipeline stalls and the divider errata | Policy: not modeled. Flag and bank changes apply with the next instruction. |
+| Instruction timing | Policy: 9 instructions per work step, `MMULT` counting as one. |
 
 ### Starting, stopping and scheduling
 
@@ -551,7 +685,8 @@ bad R31 faults with nothing changed.
 A handler loads D_FLAGS before it changes a flag, adds 2 to the stored address,
 and stores D_FLAGS with bit 3 clear and bit 10 set to clear IMASK and the latch
 and to restore Z, C and N. It may do that store in the delay slot of its return
-jump. There is one register bank, so a handler keeps its own registers. A DSP
+jump. Entry forces bank 0, so a handler works in that bank and uses its R31;
+code running with REGPAGE set keeps its registers. A DSP
 that stops itself inside a handler keeps IMASK set until a zero write to
 D_FLAGS, a D_FLAGS store with bit 3 clear by a restarted program, reset or load.
 `interrupt_entries` counts 68000 entries only.
@@ -585,9 +720,6 @@ should not rely on any of them.
 - After a taken jump the stored address is the target minus 2. The manuals do not
   state it.
 - R30 is left unchanged. The manuals say the interrupt corrupts it.
-- C is cleared by `BSET`, `BCLR` and `IMULTN`, where the manual leaves it
-  undefined.
-- The accumulator is 32 bits wide.
 - `RESMAC` is accepted directly after `IMULTN`. TRM rev. 8 page 40 allows it and
   the [amended Software Reference V10](https://www.mirari.fr/f3rV?_template=ti-fr) (page 48) allows only `IMACN` there, so a program meant for
   hardware should put an `IMACN` before `RESMAC`.
@@ -595,6 +727,9 @@ should not rely on any of them.
 - `IMULTN` in a delay slot faults, so a group cannot continue at a jump target.
 - Writing over a transmit word that has not been taken faults.
 - D_FLAGS bits other than those listed above are refused.
+
+The [behavior table](#open-cases-and-how-they-are-settled) covers the
+instruction cases.
 
 ### DSP faults
 
@@ -609,11 +744,18 @@ interrupt entry, `fault_pc` is the instruction that would have run next.
 | BIG_INSTR missing from either half of D_END | `JW_FAULT_STATUS` | `0xF1A10C` | no |
 | Program counter odd or outside local RAM | `JW_FAULT_ADDRESS` | the program counter | no |
 | `MOVEI` data words outside local RAM | `JW_FAULT_ADDRESS` | the instruction | yes |
-| `LOAD` or `STORE` unaligned or reaching an address not listed above for it | `JW_FAULT_ADDRESS` | the data address | yes |
+| A load or store unaligned or reaching an address not listed above for it | `JW_FAULT_ADDRESS` | the data address | yes |
+| Store to the cartridge | `JW_FAULT_ADDRESS` | the data address | yes |
+| Refused D_MTXC, D_MTXA or D_DIVCTRL value, or a nonzero D_CTRL store | `JW_FAULT_ADDRESS` | the register | yes |
 | D_FLAGS store with a bit that is not accepted | `JW_FAULT_ADDRESS` | `0xF1A100` | yes |
 | Transmit store over a word not yet taken | `JW_FAULT_ADDRESS` | the transmit register | yes |
 | Interrupt entry with R31 - 4 unaligned or outside local RAM | `JW_FAULT_ADDRESS` | R31 - 4 | no |
-| Unlisted instruction, reserved condition, `JR`, `JUMP`, `MOVEI` or `IMULTN` in a delay slot, nonzero unused field | `JW_FAULT_UNSUPPORTED_OPCODE` | the instruction | yes |
+| `DIV` by zero | `JW_FAULT_DIVIDE_BY_ZERO` | the instruction | yes |
+| 16.16 quotient over 32 bits | `JW_FAULT_UNSUPPORTED_OPCODE` | the instruction | yes |
+| Opcode 62, reserved condition, nonzero unused field, `NORMI` of 0 | `JW_FAULT_UNSUPPORTED_OPCODE` | the instruction | yes |
+| `JR`, `JUMP`, `MOVEI`, `IMULTN`, `MOVE PC` or `MMULT` in a delay slot | `JW_FAULT_UNSUPPORTED_OPCODE` | the instruction | yes |
+| `MMULT` width below 3, registers past R31, or after a load or store that [counts](#open-cases-and-how-they-are-settled) | `JW_FAULT_UNSUPPORTED_OPCODE` | the instruction | yes |
+| `MMULT` element past the low 4K of local RAM | `JW_FAULT_ADDRESS` | the first such element | yes |
 | Broken multiply-accumulate group, or `IMACN` or `RESMAC` outside one | `JW_FAULT_UNSUPPORTED_OPCODE` | the instruction | yes |
 
 The call returns `JW_GUEST_FAULT`. The work step in which the fault occurs
@@ -621,8 +763,8 @@ counts, including its 68000 action, but the devices do not tick in it. Earlier
 DSP instructions keep their effects and the faulting one changes nothing. The
 fault persists until reset or load.
 
-`tests/test_dsp.c` covers this section. It is checked against the manual and
-this model's own rules, not against hardware.
+`tests/test_dsp.c` and `tests/test_dsp_ops.c` cover this section. They are
+checked against the manuals and this model's own rules, not against hardware.
 
 ## Operation postconditions
 
