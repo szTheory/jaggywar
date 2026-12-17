@@ -277,7 +277,7 @@ static int make_vi_guest(uint16_t compare,int delivery,uint16_t user_sr,uint8_t 
     words[n++]=0x33fc;words[n++]=0x0101;words[n++]=0x00f0;words[n++]=0x00e0; /* ack VI, keep enabled */
     words[n++]=0x33fc;words[n++]=0x0000;words[n++]=0x00f0;words[n++]=0x00e2; /* INT2 write */
     words[n++]=0x4e73; /* RTE */
-    for(i=0;i<n;++i)put16(payload+VI_HANDLER-0x1000+2*i,words[i]);
+    for(i=0;i<n;++i)put16(payload+(VI_HANDLER-0x1000)+2*i,words[i]);
     return make_envelope(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM,sizeof(payload),payload,image,image_size);
 }
 static int read_word(jw_machine *m,uint32_t address,uint16_t *value)

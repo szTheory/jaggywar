@@ -286,6 +286,139 @@ static int validate(jw_machine *m, uint32_t pad, observation *o)
     return 1;
 }
 
+/* Cartridge save guests for profile 5: straight-line JGD1 programs, one
+ * instruction per EEPROM action. A word access to $F15000 is a chip-select
+ * pulse, one to $F14800 is a serial clock, and bit 0 of $F14000 is the chip's
+ * data output. */
+typedef struct guest_image {
+    uint8_t bytes[JW_MAX_CONTENT_BYTES];
+    size_t count; /* payload bytes */
+} guest_image;
+
+static void put_be(uint8_t *out, size_t width, uint32_t value)
+{
+    while(width--) { out[width]=(uint8_t)value; value>>=8; }
+}
+
+static void emit(guest_image *g, uint16_t word)
+{
+    put_be(g->bytes+32+g->count,2,word); g->count+=2;
+}
+
+/* One opcode with an absolute long operand. */
+static void emit_absolute(guest_image *g, uint16_t op, uint32_t address)
+{
+    emit(g,op); emit(g,(uint16_t)(address>>16)); emit(g,(uint16_t)address);
+}
+
+/* MOVE.W #value,abs.L for each bit, most significant first. */
+static void emit_bits(guest_image *g, uint32_t bits, unsigned count)
+{
+    while(count--) {
+        emit(g,0x33fc); emit(g,(uint16_t)(bits>>count&1u)); emit(g,0x00f1); emit(g,0x4800);
+    }
+}
+
+/* A chip-select pulse, then start bit, opcode and address. */
+static void emit_command(guest_image *g, uint32_t command)
+{
+    emit_absolute(g,0x4a79,0xf15000); emit_bits(g,command,9);
+}
+
+/* Data output into D3 bit 0, then D3 to RAM. */
+static void emit_status(guest_image *g, uint32_t address)
+{
+    emit_absolute(g,0x3639,0xf14000); emit(g,0x0243); emit(g,1); emit_absolute(g,0x33c3,address);
+}
+
+static void emit_write(guest_image *g, uint32_t address, uint16_t word)
+{
+    unsigned i;
+    emit_command(g,0x140u|address); emit_bits(g,word,16);
+    emit_absolute(g,0x4a79,0xf15000);
+    emit_status(g,0x4004); /* busy */
+    for(i=0;i<1100;i++) emit(g,0x4e71);
+    emit_status(g,0x4006); /* ready */
+}
+
+/* Sixteen clocks, each sampled into D0 and shifted into Dn (1 or 2). */
+static void emit_read(guest_image *g, uint32_t address, unsigned n)
+{
+    unsigned i;
+    emit_command(g,0x180u|address);
+    for(i=0;i<16;i++) {
+        emit_absolute(g,0x4a79,0xf14800);
+        emit_absolute(g,0x3039,0xf14000);
+        emit(g,0x0240); emit(g,1);                 /* ANDI.W #1,D0 */
+        emit(g,n==1 ? 0xd241 : 0xd442);            /* ADD.W Dn,Dn */
+        emit(g,n==1 ? 0x8240 : 0x8440);            /* OR.W D0,Dn */
+    }
+}
+
+static void finish_image(guest_image *g)
+{
+    emit(g,0x4e72); emit(g,0x2700);                /* STOP */
+    memcpy(g->bytes,"JGD1",4); put_be(g->bytes+4,2,1); put_be(g->bytes+6,2,32);
+    put_be(g->bytes+8,4,JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    put_be(g->bytes+12,4,0x1000); put_be(g->bytes+16,4,0x1000); put_be(g->bytes+20,4,0x200000);
+    put_be(g->bytes+24,4,(uint32_t)g->count); put_be(g->bytes+28,4,0);
+}
+
+static int run_guest(jw_machine *m, uint32_t address, const uint8_t expected[4])
+{
+    jw_input input={{0,0}}; jw_advance_result r; uint8_t stored[4]; size_t copied=0;
+    REQUIRE(jw_machine_advance(m,JW_MAX_WORK_STEPS,&input,&r)==JW_OK && r.stop_reason==JW_STOP_WAITING);
+    REQUIRE(jw_machine_read_ram(m,address,stored,4,&copied)==JW_OK && copied==4);
+    REQUIRE(!memcmp(stored,expected,4));
+    return 1;
+}
+
+/* A save written by one machine is what a guest reads on another. Reset keeps
+ * both a guest-written and an imported save. */
+static int save_round_trip(void)
+{
+    static const uint8_t busy_ready[4]={0,0,0,1};
+    static const uint8_t erased[4]={0xff,0xff,0xff,0xff};
+    static const uint8_t written_words[4]={0x12,0x34,0xa5,0xc3};
+    static guest_image writer, reader;
+    const jw_config c={JW_API_VERSION,JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM};
+    uint8_t save[JW_CARTRIDGE_SAVE_BYTES]={0}, kept[JW_CARTRIDGE_SAVE_BYTES]={0};
+    jw_profile p; jw_machine *m=NULL; size_t n=99,i;
+
+    REQUIRE(jw_profile_query(c.profile_id,&p)==JW_OK && p.media_available==1);
+    emit_command(&writer,0x130u);                  /* EWEN */
+    emit_write(&writer,0,0x1234); emit_write(&writer,63,0xa5c3);
+    finish_image(&writer);
+    emit_read(&reader,0,1); emit_read(&reader,63,2);
+    emit_absolute(&reader,0x33c1,0x4000); emit_absolute(&reader,0x33c2,0x4002);
+    finish_image(&reader);
+
+    REQUIRE(jw_machine_create(&c,&m)==JW_OK);
+    REQUIRE(jw_machine_media_export(m,JW_MEDIA_CARTRIDGE_SAVE,save,sizeof(save),&n)==JW_NOT_READY && !n);
+    REQUIRE(jw_machine_media_import(m,JW_MEDIA_CARTRIDGE_SAVE,save,sizeof(save))==JW_NOT_READY);
+    /* Without an import a guest reads erased words. */
+    REQUIRE(jw_machine_load(m,reader.bytes,32+reader.count)==JW_OK);
+    REQUIRE(run_guest(m,0x4000,erased));
+    REQUIRE(jw_machine_load(m,writer.bytes,32+writer.count)==JW_OK);
+    REQUIRE(run_guest(m,0x4004,busy_ready));
+    REQUIRE(jw_machine_media_export(m,JW_MEDIA_CARTRIDGE_SAVE,save,sizeof(save),&n)==JW_OK && n==sizeof(save));
+    REQUIRE(jw_machine_reset(m)==JW_OK);
+    REQUIRE(jw_machine_media_export(m,JW_MEDIA_CARTRIDGE_SAVE,kept,sizeof(kept),&n)==JW_OK &&
+            !memcmp(kept,save,sizeof(save)));
+    jw_machine_destroy(m); m=NULL;
+    REQUIRE(save[0]==0x12 && save[1]==0x34 && save[126]==0xa5 && save[127]==0xc3);
+    for(i=2;i<126;i++) REQUIRE(save[i]==0xff);
+
+    REQUIRE(jw_machine_create(&c,&m)==JW_OK);
+    REQUIRE(jw_machine_load(m,reader.bytes,32+reader.count)==JW_OK);
+    REQUIRE(jw_machine_media_import(m,JW_MEDIA_CARTRIDGE_SAVE,save,sizeof(save))==JW_OK);
+    REQUIRE(run_guest(m,0x4000,written_words));
+    REQUIRE(jw_machine_reset(m)==JW_OK);
+    REQUIRE(run_guest(m,0x4000,written_words));
+    jw_machine_destroy(m);
+    return 1;
+}
+
 static size_t state_values(const jw_state *s, uint64_t *v)
 {
     v[0]=s->content;
@@ -416,6 +549,7 @@ int main(int argc, char **argv)
     if(argc!=2 && (argc!=3 || strcmp(argv[2],"--benchmark"))) { fprintf(stderr,"usage: jaggywar-installed-client IMAGE [--benchmark]\n"); return 2; }
     if(!read_image(argv[1],bytes,&size)) return 3;
     if(jw_profile_query(1,&p)!=JW_OK || strcmp(p.name,"jaggywar-diagnostic-ntsc") || !p.execution_available || !p.input_available || !p.video_available || !p.audio_available || p.media_available || p.snapshots_available) return 4;
+    if(!save_round_trip()) return 7;
     if(jw_machine_create(&c,&m)!=JW_OK) return 4;
     if(jw_machine_load(m,bytes,size)!=JW_OK) { fprintf(stderr,"semantic: content refused\n"); goto done; }
     for(i=0;i<5;i++) {

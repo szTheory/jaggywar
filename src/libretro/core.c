@@ -56,6 +56,8 @@ typedef struct jw_libretro_core {
     bool video_ready;
     bool video_pending;
     bool first_frame_logged;
+    /* The save memory lent to the frontend, in the native export layout. */
+    uint8_t save[JW_CARTRIDGE_SAVE_BYTES];
 #endif
 } jw_libretro_core;
 
@@ -496,13 +498,34 @@ static void log_video_checkpoint(void)
 }
 #endif
 
+/* Run one frame. The frontend may rewrite the save memory between frames, so a
+ * handoff takes it before the run. */
+static bool run_machine(void)
+{
+#ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+    if (core.cartridge_handoff) {
+        size_t written;
+        bool ran;
+        /* A refused import leaves the cells stale: keep the frontend's bytes. */
+        if (jw_machine_media_import(core.machine, JW_MEDIA_CARTRIDGE_SAVE,
+                core.save, sizeof(core.save)) != JW_OK)
+            return false;
+        ran = process_run();
+        /* Also after a failed run, which keeps what the guest wrote first. */
+        return jw_machine_media_export(core.machine, JW_MEDIA_CARTRIDGE_SAVE,
+                   core.save, sizeof(core.save), &written) == JW_OK && ran;
+    }
+#endif
+    return process_run();
+}
+
 RETRO_API void retro_run(void)
 {
     if (!core.loaded)
         return;
     if (core.input_poll)
         core.input_poll();
-    if (!core.runtime_fault && !process_run())
+    if (!core.runtime_fault && !run_machine())
         fail_run("guest stopped, faulted, or exceeded an output bound");
     refresh_video();
 #ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
@@ -586,6 +609,13 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game)
     else
 #endif
         status = jw_machine_load(core.machine, game->data, game->size);
+#ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+    if (status == JW_OK && cartridge_handoff) {
+        size_t written;
+        status = jw_machine_media_export(core.machine, JW_MEDIA_CARTRIDGE_SAVE,
+                                         core.save, sizeof(core.save), &written);
+    }
+#endif
     if (status != JW_OK) {
         report_error(jw_status_string(status));
         destroy_machine();
@@ -627,12 +657,16 @@ RETRO_API unsigned retro_get_region(void)
 
 RETRO_API void *retro_get_memory_data(unsigned id)
 {
+#ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+    if (id == RETRO_MEMORY_SAVE_RAM && core.loaded && core.cartridge_handoff)
+        return core.save;
+#else
     (void)id;
+#endif
     return NULL;
 }
 
 RETRO_API size_t retro_get_memory_size(unsigned id)
 {
-    (void)id;
-    return 0;
+    return retro_get_memory_data(id) ? JW_CARTRIDGE_SAVE_BYTES : 0;
 }

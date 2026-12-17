@@ -22,6 +22,8 @@ extern "C" {
 #define JW_MAX_WORK_STEPS UINT32_C(1000000)
 #define JW_MAX_AUDIO_FRAMES UINT32_C(15626)
 #define JW_PAD_MASK UINT32_C(0x001fffff)
+/* Exact size of a JW_MEDIA_CARTRIDGE_SAVE image. */
+#define JW_CARTRIDGE_SAVE_BYTES UINT32_C(128)
 
 typedef enum jw_button {
     JW_PAD_UP = 1u << 0, JW_PAD_DOWN = 1u << 1,
@@ -153,7 +155,7 @@ typedef struct jw_advance_result {
     jw_video video;
     jw_audio audio;
 } jw_advance_result;
-typedef enum jw_media_kind { JW_MEDIA_CARTRIDGE = 1 } jw_media_kind;
+typedef enum jw_media_kind { JW_MEDIA_CARTRIDGE = 1, JW_MEDIA_CARTRIDGE_SAVE = 2 } jw_media_kind;
 
 /* Experimental source API, no stable ABI. Owner serializes all instance calls.
  * All pointers must denote live correctly sized objects. Writable output objects
@@ -176,10 +178,15 @@ jw_status jw_machine_read_ram(const jw_machine *machine, uint32_t address, uint8
  * Borrow until next committed step (including partial fault), reset, accepted
  * load or destruction. Zero/refused calls leave stored buffers unchanged. */
 jw_status jw_machine_advance(jw_machine *machine, uint32_t steps, const jw_input *input, jw_advance_result *out);
-/* Unsupported media: profile/content/media-kind identity is distinct from
- * versioned whole-machine snapshot identity. No identity/format is accepted yet.
- * Import spans borrowed for call only. Export storage caller-owned; *written=0
- * on refusal and destination unchanged. NULL span requires zero size/capacity. */
+/* Persistent media, distinct from versioned whole-machine snapshots.
+ * JW_MEDIA_CARTRIDGE_SAVE is the 128-byte cartridge EEPROM of a
+ * JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM machine: 64 words, high byte first,
+ * with no header and no content identity. Export and import need loaded content
+ * (JW_NOT_READY otherwise) and each accepted load erases the words. The
+ * cartridge-content kind JW_MEDIA_CARTRIDGE stays unsupported, as do
+ * snapshots. Import spans borrowed for call only. Export storage caller-owned;
+ * *written=0 on refusal and destination unchanged. NULL span requires zero
+ * size/capacity. */
 jw_status jw_machine_media_import(jw_machine *machine, jw_media_kind kind, const uint8_t *bytes, size_t size);
 jw_status jw_machine_media_export(const jw_machine *machine, jw_media_kind kind, uint8_t *bytes, size_t capacity, size_t *written);
 jw_status jw_machine_snapshot_import(jw_machine *machine, const uint8_t *bytes, size_t size);

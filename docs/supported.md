@@ -39,12 +39,21 @@ name, not evidence. Steps and ticks are software units.
 
 ## Cartridge and EEPROM
 
-**Supported:** nothing. A cartridge-kind span given to `jw_machine_media_import`
-returns `JW_UNSUPPORTED`; media export and snapshot import or export also return
-unsupported, and nothing is written.
+**Supported:** the 128-byte serial EEPROM on every profile 5 machine, loaded
+directly or through the diagnostic cartridge handoff. A guest there can read,
+write and erase it, with write enable and disable and busy and ready counted in
+software ticks. The behavior, its sources and the choices made where they are
+silent are tabled in the [native contract](native-contract.md#cartridge-eeprom).
+The native API exports and imports the 128 bytes through `jaggywar.h` as
+`JW_MEDIA_CARTRIDGE_SAVE`; both calls need loaded content. The
+[libretro core](libretro.md#diagnostic-cartridge-handoff) offers them as save RAM
+for handoff content only.
 
-**Not supported:** cartridge ROM mapping or boot, EEPROM, any persistent save
-and snapshots.
+**Not supported:** EEPROM on profiles 1 to 4, snapshots, cartridge decoding or
+boot and hardware timing. The part identity was not checked against a board, and
+save RAM was not tried in a real frontend. The cartridge-content media kind
+`JW_MEDIA_CARTRIDGE` returns `JW_UNSUPPORTED` from both calls, as do snapshot
+import and export, and nothing is written.
 
 ## Controls
 
@@ -78,7 +87,8 @@ enable and acknowledgment, and level-2 delivery through vector 64. Its fixed
 STOP-window and opaque RGB16 field output remain bounded to the documented
 synthetic contract. On profiles 2, 3 and 4 a 16-bit write to the background
 register and 32-bit zero writes to the GPU and DSP control registers are
-accepted and discarded.
+accepted and discarded. With a handoff, profile 5 stores long words written to
+DSP local RAM and reads them back; nothing executes them.
 
 **Not supported:** GPU, DSP and blitter behavior, interrupt arbitration or bus
 stalls, background color outside the profile-5 BGEN fill, and physical audio or
@@ -91,21 +101,21 @@ clock checks, not physical raster qualification; see the [profile-5 contract](na
 The CPU is partial.
 
 <!-- jw:cpu-summary:begin -->
-The partial CPU decoder accepts 26,335 of the 65,536 opcode words on profiles 2 and 3 (26,332 legal and 3 privileged), 2,733 on profile 1 and 26,896 on profile 4 (26,822 legal and 74 privileged), which is 561 more than profiles 2 and 3.
-The Programmer's Reference Manual defines 19,480 further legal or privileged words for the plain MC68000 that profiles 2 and 3 do not accept; they are unimplemented and fault there, and profile 4 implements 561 of them.
+The partial CPU decoder accepts 29,331 of the 65,536 opcode words on profiles 2 and 3 (29,328 legal and 3 privileged), 2,733 on profile 1 and 29,892 on profile 4 (29,818 legal and 74 privileged), which is 561 more than profiles 2 and 3.
+The Programmer's Reference Manual defines 16,484 further legal or privileged words for the plain MC68000 that profiles 2 and 3 do not accept; they are unimplemented and fault there, and profile 4 implements 561 of them.
 The other 19,721 words are illegal (11,529), line-A (4,096) or line-F (4,096) and fault too on profiles 1 to 3.
 On profiles 1 to 3 every word that is not accepted faults with `JW_FAULT_UNSUPPORTED_OPCODE` and changes nothing but the fault record.
 
 On profile 4 the 11,529 illegal words raise vector 4, the 4,096 line-A words vector 10 and the 4,096 line-F words vector 11, and in user mode each of the 75 privileged words raises vector 8.
-The 18,919 legal or privileged words it does not accept in supervisor mode, RESET among them, still fault with `JW_FAULT_UNSUPPORTED_OPCODE` and change nothing but the fault record.
+The 15,923 legal or privileged words it does not accept in supervisor mode, RESET among them, still fault with `JW_FAULT_UNSUPPORTED_OPCODE` and change nothing but the fault record.
 The 561 words it adds are covered by 35 form rows of `tests/cpu_exceptions.h` besides 7 rows for the exception classes, and each added word matches exactly one form row.
 
-The accepted set is covered by 742 form rows: 85 pairs of `tests/cpu_pairs.h` and 657 further rows, of which 506 carry a pinned corpus case and 359 a hand-derived vector.
+The accepted set is covered by 826 form rows: 85 pairs of `tests/cpu_pairs.h` and 741 further rows, of which 506 carry a pinned corpus case and 443 a hand-derived vector.
 Every accepted word matches a row, every row matches an accepted word, and the classification is the manual-derived table described under Opcode classification in the native contract.
 
-Not-implemented instructions, meaning manual instruction names with at least one legal or privileged word that is not accepted (an instruction listed here may still be partly implemented): ADD, ADDA, ADDI, ADDQ, ANDI to SR, Bcc, CHK, CMP, CMPA, CMPI, CMPM, DBcc, DIVU, EORI to SR, JSR, MOVE, MOVE USP, MOVE from SR, MOVE to SR, MOVEA, MOVEM, MULU, NEG, ORI to SR, PEA, RESET, SUB, SUBA, SUBI, SUBQ, TRAP.
+Not-implemented instructions, meaning manual instruction names with at least one legal or privileged word that is not accepted (an instruction listed here may still be partly implemented): ADD, ADDA, ADDI, ANDI to SR, Bcc, CHK, CMP, CMPA, CMPI, CMPM, DBcc, DIVU, EORI to SR, JSR, MOVE, MOVE USP, MOVE from SR, MOVE to SR, MOVEM, MULU, NEG, ORI to SR, PEA, RESET, SUB, SUBA, SUBI, SUBQ, TRAP.
 
-Not-implemented instructions on profile 4, by the same definition: ADD, ADDA, ADDI, ADDQ, Bcc, CMP, CMPA, CMPI, CMPM, DBcc, DIVU, JSR, MOVE, MOVEA, MOVEM, MULU, NEG, PEA, RESET, SUB, SUBA, SUBI, SUBQ.
+Not-implemented instructions on profile 4, by the same definition: ADD, ADDA, ADDI, Bcc, CMP, CMPA, CMPI, CMPM, DBcc, DIVU, JSR, MOVE, MOVEM, MULU, NEG, PEA, RESET, SUB, SUBA, SUBI, SUBQ.
 <!-- jw:cpu-summary:end -->
 
 **Supported:** exactly the instruction and addressing-mode forms listed in the

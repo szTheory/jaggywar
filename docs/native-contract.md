@@ -36,11 +36,11 @@ containing the fixed arena, retained payload, metadata and fixed controller, pal
 pixel, sample and frame-period storage. Load will allocate no additional memory.
 No content is bundled. Execution is available. Logical pads latch only on committed
 work. Selected OP video and serial audio are available.
-Persistent media and snapshots remain unavailable.
+It has no persistent media. Snapshots are unavailable on every profile.
 
 Profile 2 is `jaggywar-development-direct-load`. It uses the same currently
-implemented arena, payload, envelope and work bounds, logical input, selected
-video/audio capability and unavailable media/snapshot policy. Profile 2 returns
+implemented arena, payload, envelope and work bounds, logical input and selected
+video/audio capability. Profiles 1 to 4 have no persistent media. Profile 2 returns
 `JW_STOP_OUTPUT` after the first complete field or stereo pair, after the entire
 committed PIT → video → serial tick. Profiles 3 and 4 follow the same rule. Each result contains at most one field and
 one pair; simultaneous events order video before audio. A same-tick fault takes
@@ -276,6 +276,8 @@ the beam. The 19,200th clock completes a timing field and returns the beam to
 (0,0); two full timing fields take 38,400 enabled steps. The count tracks only
 committed work and cannot exceed total committed steps.
 
+Profile 5 also has the [cartridge EEPROM](#cartridge-eeprom).
+
 | Register | Guest access | Profile-5 contract |
 |---|---|---|
 | VMODE `0xF00028` | 16-bit write only | `0` disables; `7` enables the fixed RGB16 mode; `0x87` enables the same mode with BGEN. Repeating the current enabled value preserves the beam. Changing between `7` and `0x87` requires disabling first. Other values and widths fault before commit. |
@@ -284,9 +286,30 @@ committed work and cannot exceed total committed steps.
 | INT1 `0xF000E0` | 16-bit read/write | Profile 5 accepts mask `0x0D0D`. Reads report pending VI (bit 0), object (bit 2) and PIT (bit 3), independent of their enable bits. Writes replace VI/object/PIT enables in bits 0/2/3 and acknowledge only VI/object/PIT with bits 8/10/11. Other widths and reserved bits fault before commit. Profiles 1–4 retain mask `0x0C0C`. |
 | INT2 `0xF000E2` | 16-bit write only | A word write sets the existing `priority_restored` bookkeeping flag; vector-64 entry clears it. Reads and other widths fault. This does not model physical interrupt arbitration or resume stalls. |
 | Display-window registers | No guest read or write | Fixed profile parameters; writes fault. HBB/HBE=144/16, HDB1/HDB2/HDE=32/32/128 output clocks; VBB/VBE=230/10 and VDB/VDE=16/224 half-lines. |
+| OLP `0xF00020` | 32-bit write, word swapped | With a handoff, while the CRY beam runs: any phrase-aligned address (TRM rev. 8 "OLP"); the list may be built afterwards. A line that then finds OLP outside RAM follows the [empty-line policy](#olp-outside-ram-on-the-handoff). Otherwise, with or without a handoff: only while video is disabled, a 16-byte aligned address with room for a 24-byte list. |
+| G_FLAGS `0xF02100`, D_FLAGS `0xF1A100` | 32-bit write of zero, with a handoff | Accepted and discarded; no processor starts and no state is kept (TRM rev. 8 pages 58 and 108). Nonzero values, other widths, reads, and writes without a handoff fault. |
+| DSP local RAM `0xF1B000`–`0xF1CFFF` | 32-bit read and write on a long boundary, with a handoff | Stored and read back; cleared by reset and load. `MOVE.L`, `MOVEA.L` and the forms that read their operand through the device bus, such as `TST.L (An)`, `ADD.L (An),Dn` and `CMP.L d16(An),Dn`, reach it. Read-modify-write forms such as `ADDQ.L` or `OR.L` to memory, `CLR.L`, `MOVEM.L` and stack accesses require RAM and fault there. Nothing executes it and no processor starts (TRM rev. 8 "Memory Map" page 98, "External CPU Access"). Other widths, unaligned addresses and access without a handoff fault. |
 | BORD1 `0xF0002A` | 16-bit write while disabled; also while the diagnostic handoff CRY beam runs | Low byte is the border red byte; high byte is green. With a handoff installed, a 32-bit write at `0xF0002A` sets BORD1 and BORD2 together. A change while the beam runs takes effect from the next rendered line. |
 | BORD2 `0xF0002C` | Same enable rule as BORD1 | Low byte is blue; the high byte must be zero. |
 | BG `0xF00058` | 16-bit write only | Accepted while enabled or disabled. Reads remain unsupported. BGEN samples BG after a successful STOP field and uses it for the following field. |
+
+### OLP outside RAM on the handoff
+
+This is emulator policy, not documented hardware behavior. With a cartridge
+handoff, while the CRY beam runs, a display line whose fetch from OLP lies
+outside RAM shows the background inside the display window and the border
+outside it. No object is fetched, nothing is written back, no object interrupt
+is raised, and execution continues.
+
+"Outside RAM" includes the cartridge ROM window. The CPU can read it, but the
+Object Processor model does not fetch a list from it, so a list placed there is
+drawn empty as described above and raises no fault.
+
+The Technical Reference Manual revision 8, the Software Reference Manual and
+both Technical References, including the appendix, were searched and give no
+behavior for this case. Real hardware may draw something else. A link that
+leaves RAM from inside a list, a fetch without a handoff, and every other
+object list error still fault. `tests/test_tom_cry.c` holds the regression.
 
 These video registers are write-only; attempts to read them fault. Invalid
 widths, reserved values and state-dependent writes fault before the instruction
@@ -399,8 +422,8 @@ captures do not establish physical raster or hardware accuracy.
 | `jw_machine_read_ram` | Copies at most 256 RAM bytes; no MMIO or internal pointers | Invalid extent/pointers clear copied count, leave destination/state unchanged; NULL destination only with count zero |
 | `jw_status_string` | Static status text | Unknown numeric status safely returns `unknown_status` |
 | `jw_machine_advance` | Runs bounded supported instructions; loaded zero-work is OK/NO_WORK | Required NULL pointers, budget above 1000000, invalid pad bits, then empty content checked in that order; invalid calls preserve state with zero work. A later guest/device fault may return complete output produced earlier in the call; the fault status remains authoritative and the failed device event publishes no partial output |
-| `jw_machine_media_import` | No supported media kind is implemented | Valid cartridge-kind span returns UNSUPPORTED; NULL machine, unknown kind or NULL/nonzero span invalid; no parsing/mutation |
-| `jw_machine_media_export` | No output is produced | Valid call returns UNSUPPORTED and zero written count; NULL count/machine, unknown kind or NULL/nonzero capacity invalid; destination unchanged |
+| `jw_machine_media_import` | Replaces the 64 save words from 128 bytes | In order: NULL machine, unknown kind or NULL/nonzero span invalid; cartridge-content kind or a profile other than 5 UNSUPPORTED; no loaded content NOT_READY; size other than 128 MALFORMED_CONTENT. A refusal changes nothing |
+| `jw_machine_media_export` | Writes the 128-byte save and a written count of 128 | In order: NULL count/machine, unknown kind or NULL/nonzero capacity invalid; cartridge-content kind or a profile other than 5 UNSUPPORTED; no loaded content NOT_READY; capacity below 128 LIMIT_EXCEEDED. A refusal leaves the destination unchanged and a valid written count zero |
 | `jw_machine_snapshot_import` | No snapshot format is implemented | Valid span returns UNSUPPORTED; NULL machine or NULL/nonzero span invalid; no parsing/mutation |
 | `jw_machine_snapshot_export` | No output is produced | Valid call returns UNSUPPORTED and zero written count; NULL count/machine or NULL/nonzero capacity invalid; destination unchanged |
 
@@ -454,11 +477,11 @@ displacement and one ending in w a word displacement. `#imm` is an immediate,
 indexed mode. The operand forms after the colon are source,destination pairs.
 
 <!-- jw:cpu-forms:begin -->
-- `addal`: An,An; Dn,An
+- `addal`: An,An; Dn,An; #imm,An
 - `addil`: #imm,Dn
 - `addiw`: #imm,Dn
 - `addl`: (An),Dn; An,Dn; Dn,Dn; d16(An),Dn
-- `addql`: #imm,An; #imm,abs.l; #q,(An); #imm,Dn
+- `addql`: #imm,An; #imm,abs.l; #q,(An); #q,(An)+; #q,-(An); #q,d16(An); #q,d8(An,Xn); #q,abs.w; #imm,Dn
 - `addw`: Dn,Dn; d16(An),Dn
 - `andil`: #imm,Dn; #imm,(An); #imm,(An)+; #imm,-(An); #imm,d16(An); #imm,d8(An,Xn); #imm,abs.W; #imm,abs.L
 - `andl`: Dn,Dn; d16(An),Dn; (An),Dn; (An)+,Dn; -(An),Dn; d8(An,Xn),Dn; abs.W,Dn; abs.L,Dn; d16(PC),Dn; d8(PC,Xn),Dn; #imm,Dn; Dn,(An); Dn,(An)+; Dn,-(An); Dn,d16(An); Dn,d8(An,Xn); Dn,abs.W; Dn,abs.L
@@ -484,13 +507,13 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `lea`: abs.l,An; d16(An),An; d8(An,Xn),An; d16(PC),An; (An),An; abs.w,An; d8(PC,Xn),An
 - `lsll`: #imm,Dn; Dn,Dn
 - `lsrl`: #imm,Dn; Dn,Dn
-- `moveal`: An,An; Dn,An; d16(An),An; d16(PC),An; d8(An,Xn),An; (An),An; (An)+,An
-- `moveaw`: #imm,An
-- `moveb`: d16(An),(An)+; Dn,d16(An); d8(PC,Xn),Dn; -(An),Dn; d16(An),Dn; Dn,abs.w; Dn,abs.l; (An)+,(An)+; Dn,Dn; (An),Dn; (An)+,Dn; #imm,Dn; Dn,(An); Dn,(An)+
-- `movel`: #imm,Dn; #imm,abs.l; (An)+,Dn; (An),Dn; An,(An)+; An,-(An); An,Dn; An,d16(An); Dn,(An); Dn,-(An); Dn,Dn; Dn,abs.l; Dn,d16(An); d16(An),Dn; d16(An),d16(An); (An)+,abs.w; #imm,d16(An); d16(An),-(An); Dn,abs.w; An,abs.w; An,abs.l; #imm,(An)+; An,(An); d16(PC),Dn; Dn,(An)+; abs.l,Dn
+- `moveal`: An,An; Dn,An; d16(An),An; d16(PC),An; d8(An,Xn),An; -(An),An; abs.w,An; abs.l,An; d8(PC,Xn),An; #imm,An; (An),An; (An)+,An
+- `moveaw`: #imm,An; Dn,An; An,An; (An),An; (An)+,An; -(An),An; d16(An),An; d8(An,Xn),An; abs.w,An; abs.l,An; d16(PC),An; d8(PC,Xn),An
+- `moveb`: d16(An),(An)+; Dn,d16(An); d8(PC,Xn),Dn; -(An),Dn; d16(An),Dn; Dn,abs.w; Dn,abs.l; #imm,(An); #imm,(An)+; #imm,-(An); #imm,d16(An); #imm,abs.w; #imm,abs.l; abs.w,Dn; abs.l,Dn; d16(PC),Dn; d8(An,Xn),Dn; (An)+,(An)+; Dn,Dn; (An),Dn; (An)+,Dn; #imm,Dn; Dn,(An); Dn,(An)+
+- `movel`: #imm,Dn; #imm,abs.l; (An)+,Dn; (An),Dn; An,(An)+; An,-(An); An,Dn; An,d16(An); Dn,(An); Dn,-(An); Dn,Dn; Dn,abs.l; Dn,d16(An); d16(An),Dn; d16(An),d16(An); (An)+,abs.w; #imm,d16(An); d16(An),-(An); Dn,abs.w; An,abs.w; An,abs.l; #imm,(An); #imm,-(An); #imm,abs.w; (An)+,(An)+; -(An),Dn; d8(An,Xn),Dn; abs.w,Dn; d8(PC,Xn),Dn; #imm,(An)+; An,(An); d16(PC),Dn; Dn,(An)+; abs.l,Dn
 - `moveml`: (An)+,list; list,-(An)
 - `moveq`: #imm,Dn
-- `movew`: #imm,SR; Dn,(An)+; Dn,Dn; Dn,abs.l; d16(An),Dn; Dn,d16(An); (An)+,(An)+; -(An),(An)+; #imm,d16(An); Dn,abs.w; An,abs.w; An,abs.l; (An),Dn; (An)+,Dn; #imm,Dn; Dn,(An); #imm,abs.l; abs.l,Dn; Dn,CCR; (An),CCR; (An)+,CCR; -(An),CCR; d16(An),CCR; d8(An,Xn),CCR; abs.W,CCR; abs.L,CCR; d16(PC),CCR; d8(PC,Xn),CCR; #imm,CCR
+- `movew`: #imm,SR; Dn,(An)+; Dn,Dn; Dn,abs.l; d16(An),Dn; Dn,d16(An); (An)+,(An)+; -(An),(An)+; #imm,d16(An); Dn,abs.w; An,abs.w; An,abs.l; #imm,(An); #imm,(An)+; #imm,-(An); #imm,abs.w; An,Dn; -(An),Dn; d8(An,Xn),Dn; abs.w,Dn; d16(PC),Dn; d8(PC,Xn),Dn; (An),Dn; (An)+,Dn; #imm,Dn; Dn,(An); #imm,abs.l; abs.l,Dn; Dn,CCR; (An),CCR; (An)+,CCR; -(An),CCR; d16(An),CCR; d8(An,Xn),CCR; abs.W,CCR; abs.L,CCR; d16(PC),CCR; d8(PC,Xn),CCR; #imm,CCR
 - `muluw`: Dn,Dn; d16(An),Dn
 - `negb`: Dn
 - `negl`: Dn
@@ -501,7 +524,7 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `stop`: #imm
 - `subal`: An,An; Dn,An
 - `subl`: An,Dn; Dn,Dn
-- `subql`: #imm,An; #imm,Dn
+- `subql`: #imm,An; #imm,Dn; #q,(An); #q,(An)+; #q,-(An); #q,d16(An); #q,d8(An,Xn); #q,abs.w; #q,abs.l
 - `swap`: Dn
 - `tstb`: Dn; (An); (An)+; d16(An); -(An); d8(An,Xn); abs.w; abs.l
 - `tstw`: Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.w; abs.l
@@ -510,15 +533,16 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `cmpw`: #imm,Dn
 - `movemw`: regs,-(An)
 - `clrb`: d16(An); Dn; (An); (An)+; -(An); d8(An,Xn); abs.w; abs.l
-- `addqb`: #q,Dn
-- `addqw`: #q,d16(An); #q,An; #imm,Dn
-- `subqw`: #q,d16(An); #imm,Dn
-- `subqb`: #q,Dn
+- `addqb`: #q,Dn; #q,(An); #q,(An)+; #q,-(An); #q,d16(An); #q,d8(An,Xn); #q,abs.w; #q,abs.l
+- `addqw`: #q,(An); #q,(An)+; #q,-(An); #q,d8(An,Xn); #q,abs.w; #q,abs.l; #q,d16(An); #q,An; #imm,Dn
+- `subqb`: #q,(An); #q,(An)+; #q,-(An); #q,d16(An); #q,d8(An,Xn); #q,abs.w; #q,abs.l; #q,Dn
+- `subqw`: #q,(An); #q,(An)+; #q,-(An); #q,d8(An,Xn); #q,abs.w; #q,abs.l; #q,d16(An); #imm,Dn
 - `bmis`
 - `cmpmb`: (An)+,(An)+
 - `tstl`: Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.w; abs.l
 - `subb`: Dn,Dn
 - `addb`: Dn,Dn
+- `addaw`: #imm,An
 - `andiw`: #imm,Dn; #imm,(An); #imm,(An)+; #imm,-(An); #imm,d16(An); #imm,d8(An,Xn); #imm,abs.W; #imm,abs.L
 - `bhis`
 - `beqs`
@@ -982,15 +1006,92 @@ output, and requires every document that describes the CPU to call it partial.
 
 ## Persistent media versus snapshots
 
-Cartridge media identity will depend on the admitted content/profile and selected
-media kind. Snapshots additionally require versioned whole-machine state identity
-and compatible restore semantics. Neither identity format, hash, serialization
-nor compatibility promise exists while unsupported. Host durable files remain
-outside the machine. Import spans are borrowed only for the call. Export storage
-is caller-owned and unchanged on refusal; a valid written-count pointer is cleared
-even on failure. NULL buffer with zero size/capacity is a valid unsupported query.
-Non-NULL buffers of zero extent are permitted. Every instance, empty or loaded,
-returns the same unsupported behavior for otherwise valid optional operations.
+The one media kind with data is `JW_MEDIA_CARTRIDGE_SAVE`, the
+[cartridge EEPROM](#cartridge-eeprom) of a profile 5 machine. `media_available`
+is 1 on profile 5 only. The save is `JW_CARTRIDGE_SAVE_BYTES` (128) raw bytes:
+64 words, each high byte first, with no header. Export and import return
+`JW_NOT_READY` on a machine with no loaded content, and each accepted load
+erases the words, so import after loading. The bytes carry no content identity:
+the host pairs a save with its content. The cartridge-content kind
+`JW_MEDIA_CARTRIDGE` accepts nothing and returns `JW_UNSUPPORTED`.
+
+Host durable files remain outside the machine. Import spans are borrowed only
+for the call. Export storage is caller-owned and unchanged on refusal; a valid
+written-count pointer is cleared even on failure. NULL buffer with zero
+size/capacity is a valid argument, and non-NULL buffers of zero extent are
+permitted.
+
+Snapshots would require versioned whole-machine state identity and compatible
+restore semantics. No identity format, hash, serialization or compatibility
+promise exists for them. Every instance, empty or loaded, returns
+`JW_UNSUPPORTED` for an otherwise valid snapshot call.
+
+## Cartridge EEPROM
+
+Every profile 5 (`JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM`) machine has the
+EEPROM, whether it was loaded from a JGD1 image or from a cartridge handoff, the
+internal diagnostic path. Profiles 1 to 4 have none. The
+part identity (NM93C13/C14) and the console wiring come from the public notes
+named under the table, not from an inspection of a board. Busy lasts a fixed
+number of software ticks and makes no hardware timing claim. The 128 bytes
+persist across reset and leave the instance only through
+[export](#persistent-media-versus-snapshots).
+
+In the table, "fault" means the guest fault `JW_FAULT_ADDRESS` at the accessed
+address, with nothing changed, the chip included. "Clock" is one serial clock,
+"pulse" is a chip-select pulse, DI is the chip's data input and DO its data
+output.
+
+| Id | Behavior | Source |
+|----|----------|--------|
+| EE-W1 | A word write to `$F14800` is one clock with DI = bit 0 of the word; the other bits are ignored. | M, T; ignoring the other bits is policy |
+| EE-W2 | A word read of `$F14800` is one clock that supplies no DI, and returns 0. | M, T; the value 0 follows M, kept as policy |
+| EE-W3 | A word read or write of `$F15000` is a pulse; the read returns 0. | M, T; the value 0 follows M, kept as policy |
+| EE-W4 | Bit 0 of a word read of `$F14000` is DO, and 1 also means ready, whatever the joystick output enable holds. | J, M, T; independence of the enable is policy |
+| EE-W5 | A byte or longword access to a strobe, or any access to another address in `$F14800`-`$F15FFF`, is a fault. | Policy |
+| EE-W6 | Only profile 5 machines have the EEPROM, direct-loaded or handoff-loaded. On profiles 1 to 4, accesses to `$F14800` and `$F15000` fault and bit 0 of `$F14000` reads 1. | Policy |
+| EE-W7 | Only these accesses reach a strobe: a MOVE to memory, the memory source of MOVE and of the `<ea>`-to-register forms (MOVE to CCR or SR and CHK included), and the operand of TST or CMPI. Any other form that accesses memory requires RAM and faults on a strobe, among them CLR, Scc, MOVE from SR, MOVEM and the read-modify-write forms. | Policy |
+| EE-C1 | The memory is 64 words of 16 bits. | D |
+| EE-C2 | A command is a start bit of 1, two opcode bits and six address bits, most significant first. | D |
+| EE-C3 | READ (`10 AAAAAA`): DO is 0 after the ninth clock, then each further clock presents one bit, D15 first; D0 stays until a pulse. | D; holding D0 is policy |
+| EE-C4 | Data is clocked out by reading `$F14800`; a write to it during read-out is a fault. | M, T for the reads; the fault is policy |
+| EE-C5 | A read of `$F14800` while a start, command or data bit is expected is a fault. | Policy |
+| EE-C6 | A clock after D0 is a fault; there is no sequential read. | D describes none; the fault is policy |
+| EE-C7 | EWEN (`00 11XXXX`) enables writing and EWDS (`00 00XXXX`) disables it, on the ninth clock; the X bits are ignored. | D; taking effect on the ninth clock is policy |
+| EE-C8 | A clock after EWEN or EWDS and before the pulse is a fault. | Policy; D gives nine clocks as a minimum |
+| EE-C9 | WRITE (`01 AAAAAA`, then D15 to D0): the pulse starts programming; the word needs no prior erase. | D |
+| EE-C10 | ERASE (`11 AAAAAA`): the pulse starts programming and the word becomes `$FFFF`. | D |
+| EE-C11 | ERAL (`00 10XXXX`) makes all words `$FFFF`; WRAL (`00 01XXXX`, then 16 bits) makes all words that value; each starts on the pulse. | D |
+| EE-C12 | A clock after the last bit of WRITE, ERASE, ERAL or WRAL and before the pulse is a fault. | D requires the pulse first; the fault is policy |
+| EE-C13 | With writing disabled, the four programming commands are accepted, their pulse changes nothing and there is no busy time. | D requires EWEN; the absent busy time is policy |
+| EE-C14 | READ works whether writing is enabled or not. | D |
+| EE-C15 | Writing is disabled at power-up. | D |
+| EE-S1 | A pulse is always legal; an incomplete command or data word is discarded with no effect. | D frames commands with chip select; discarding is policy |
+| EE-S2 | A clock before the first pulse after power-up or reset is a fault. | Policy |
+| EE-S3 | A clock with DI = 0 while the start bit is expected is a fault. | D makes the first 1 the start bit; the fault is policy |
+| EE-B1 | After a programming pulse DO is 0 while busy and then 1; no further strobe is needed to see it. | D, J |
+| EE-B2 | Busy lasts 1000 guest ticks (one instruction is one tick) after the pulsing instruction. | Policy, below the 10 ms maximum write time in D |
+| EE-B3 | A clock while busy is a fault; a pulse while busy does nothing. | Policy |
+| EE-B4 | Outside busy time and read-out, DO is 1. | Policy (the line is pulled up) |
+| EE-L1 | All words are `$FFFF` when an instance is created and after content is loaded successfully. | Policy |
+| EE-L2 | Machine reset keeps the words; the serial interface, write enable and busy time return to their power-up state. | Policy; disabled at power-up is D |
+| EE-L3 | The words change when the programming pulse commits; busy only delays the status, so a reset during it keeps the new data. | Policy |
+| EE-L4 | An instruction that is refused or faults changes no chip state, also when it had already clocked the chip. An instruction that raises a delivered exception keeps the strobes it performed. | Policy |
+| EE-M1 | Export of the save kind gives 128 bytes, word n at bytes 2n (high) and 2n+1 (low), with no header. | Policy |
+| EE-M2 | Import replaces all 64 words at once and changes nothing else, including serial phase, write enable and busy time. | Policy |
+| EE-M3 | Import and export are accepted while busy, mid-command and after a guest fault; busy time continues; a READ in progress finishes with the word it latched on the ninth clock; an armed command still programs on its pulse, over the imported words; export during busy already holds the new data (see EE-L3). | Policy |
+| EE-M4 | A refused export or import writes nothing and changes nothing. | Policy |
+| EE-M5 | A profile 5 machine with loaded content accepts the save kind; an empty one returns not-ready and changes nothing; profiles 1 to 4 return unsupported; each accepted load erases the words. | Policy |
+
+Sources, for facts only:
+
+- D: [NM93C13/C14 datasheet](https://datasheet.sic-components.com/NM93C13%2C14.pdf) (a mirror).
+- J: [jagdox EEPROM tutorial](https://www.mulle-kybernetik.com/jagdox/eeprom.html).
+- M: [MAME Jaguar driver](https://github.com/mamedev/mame/blob/master/src/mame/atari/jaguar.cpp).
+- T: [jaguar-tools at commit 1cb6004](https://github.com/budfolk/jaguar-tools/tree/1cb6004).
+
+"Policy" marks a choice of this project where the sources say nothing or where
+a stricter rule was chosen.
 
 ## Headless probes
 
@@ -1052,7 +1153,9 @@ commit only with actual work. Faulting instructions, zero-work and refused calls
 do not latch them. Reset/replacement clears private row/output and input latches.
 All21 standard controls on both ports use the independently checked active-low
 matrix in the [A/V diagnostic contract](av-diagnostic.md#standard-digital-matrix).
-Host mapping, physical timing, EEPROM and accessories remain unqualified.
+Bit 0 of `$F14000` is a fixed pull-up on profiles 1 to 4 and the
+[EEPROM](#cartridge-eeprom) data output on profile 5.
+Host mapping, physical timing and accessories remain unqualified.
 
 
 A malformed autonomous OP field returns GUEST_FAULT with fault kind DEVICE after

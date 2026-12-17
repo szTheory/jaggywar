@@ -4,8 +4,8 @@ The optional Linux x86-64 Jaggywar core runs the original Catch game through
 the same native machine as the [command-line guest](development-guest.md).
 Load the built `jaggywar_libretro.so` and generated development-profile
 `catch.jgd` in a libretro frontend. Gameplay qualification covers Catch.
-Raw retail cartridge and CD images, firmware, persistent memory, save states,
-cheats, and running without content are unsupported.
+Raw retail cartridge and CD images, firmware, save states, cheats, and running
+without content are unsupported. JGD1 content such as Catch has no save RAM.
 
 Press RetroPad **A** to start or restart. RetroPad **Left** and **Right** move the
 paddle. Release A before pressing it again. The frontend provides its own
@@ -56,6 +56,16 @@ bounded CPU and RAM snapshot with a read-only cartridge map. Reset restores
 the same handoff with fresh device state and any supplied TOM timing seed.
 The bounded CRY path presents a 352×240 field using fixed indexed objects.
 Raw cartridge boot and firmware remain outside this route.
+
+The guest can use the cartridge [EEPROM](native-contract.md#cartridge-eeprom).
+With a handoff loaded, the core offers it as 128 bytes of
+`RETRO_MEMORY_SAVE_RAM`: 64 words, each high byte first, with no header. The
+frontend stores and restores the file. A newly loaded handoff starts with every
+byte `0xFF`, so fill the buffer after loading content. The guest reads what the
+frontend wrote from the next `retro_run`, and the buffer holds the guest's writes
+when that call returns, also when the guest faulted during it. Reset keeps the
+save. The buffer is valid until the content is unloaded. This was checked with
+the project's own ABI test, not with a real frontend.
 
 The frontend log records diagnostic startup, the first actual machine frame
 delivered to the frontend, and any guest fault. A machine frame on its own

@@ -193,8 +193,8 @@ Fresh, reset and 1/29/61/2/27-step partitioned runs must match the independent
 oracle and each other. This is software repeatability evidence. The literal
 oracle establishes the declared source-backed diagnostic semantics; physical
 Jaguar timing, raster, serial DAC, controller wiring and board accuracy remain
-unqualified. Media/snapshot support is explicitly unavailable, so no hidden
-persistent media state participates in these runs.
+unqualified. The diagnostic profile has no persistent media and snapshots are
+unavailable, so no hidden persistent media state participates in these runs.
 
 The same checker used by successful installed qualification rejects wrong,
 constant, absent, malformed and wrongly typed output, including numeric-key
@@ -266,6 +266,21 @@ availability of reference documents supplies no redistribution permission.
 No publication or release channel is chosen here.
 
 ## Prepared CI and unrun scope
+
+The workflow runs on a push to `main`, on pull requests and on manual dispatch.
+A newer push to a pull request cancels its older run. Each commit pushed to
+`main` and each manual dispatch on `main` has its own concurrency group, so
+those runs are neither cancelled nor replaced. A newer manual dispatch on any
+other branch cancels the older dispatch run for that branch. Known gaps: a push to a branch
+with no open pull request gets no run, and neither does a pull request with a
+merge conflict. Hosted behavior of these triggers is shown only by a hosted run.
+
+On Linux x86-64 the gate first runs a handoff lane in `build/verify-handoff`:
+the prepared-CI, support-document and Git-attribute checks, then a build with
+`JW_LIBRETRO_CARTRIDGE_HANDOFF` on and its original libretro tests. It fails if
+a named test is missing, skipped or not run. The Debug and Release trees keep
+the option off. The prepared-CI test fails on any host if the lane's guard,
+stages, option or test names leave `cmake/Verify.cmake`.
 
 The prepared workflow invokes the identical normal command on one ubuntu-24.04
 job. It has pinned official actions, read-only contents permission, bounded time

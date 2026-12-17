@@ -55,6 +55,7 @@ jw_status jw_profile_query(uint32_t id, jw_profile *out)
     out->logical_input_mask = JW_PAD_MASK;
     out->max_video_width = desc->width;
     out->max_video_height = desc->height;
+    out->media_available = id == JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM;
     return JW_OK;
 }
 jw_status jw_machine_create(const jw_config *config, jw_machine **out)
@@ -69,7 +70,10 @@ jw_status jw_machine_create(const jw_config *config, jw_machine **out)
 #else
     *out = calloc(1, sizeof(jw_machine));
 #endif
-    if (*out) (*out)->profile_id = config->profile_id;
+    if (*out) {
+        (*out)->profile_id = config->profile_id;
+        jw_eeprom_erase((*out)->eeprom_cells);
+    }
     return *out ? JW_OK : JW_OUT_OF_MEMORY;
 }
 void jw_machine_destroy(jw_machine *machine)
@@ -113,6 +117,7 @@ jw_status jw_machine_load_cartridge_handoff(jw_machine *machine, const uint8_t *
     free(machine->handoff);
     machine->handoff = handoff;
     machine->handoff_header_bytes = header;
+    jw_eeprom_erase(machine->eeprom_cells);
     return jw_machine_reset(machine);
 }
 jw_status jw_machine_load(jw_machine *machine, const uint8_t *bytes, size_t size)
@@ -141,6 +146,7 @@ jw_status jw_machine_load(jw_machine *machine, const uint8_t *bytes, size_t size
     machine->handoff_header_bytes = 0;
     memset(machine->payload, 0, sizeof(machine->payload));
     memcpy(machine->payload, bytes + 32, count);
+    jw_eeprom_erase(machine->eeprom_cells);
     memset(&machine->state, 0, sizeof(machine->state));
     machine->state.content = JW_LOADED;
     machine->state.load_address = load;
@@ -276,6 +282,7 @@ static int cpu_step(jw_machine *machine, const jw_input *input, int *timer_resta
     unsigned i;
     const jw_profile_desc *profile = jw_profile_lookup(machine->profile_id);
     writes.count = 0;
+    writes.eeprom_used = 0;
     next.pads[0] = input->pads[0]; next.pads[1] = input->pads[1];
     /* A profile with exceptions has a user mode: S may be clear. */
     if ((!profile->exceptions && (next.sr & 0x2000) == 0) || (next.sr & ~UINT32_C(0x271f))) { fault = JW_FAULT_STATUS; goto fail; }
@@ -326,7 +333,7 @@ static int cpu_step(jw_machine *machine, const jw_input *input, int *timer_resta
         if (!mem_read_extent(machine, address, 4)) goto fail;
         address = mem_read(machine, address, 4); width = 4;
         value = next.d[op & 7];
-        if (!jw_bus_writable(machine, address, width, value)) goto fail;
+        if (!jw_bus_writable(machine, &writes, address, width, value)) goto fail;
         next.pc = pc+6;
         jw_move_flags(&next, value, UINT32_C(0x80000000));
     } else if (op == 0x33fc || op == 0x23fc) {
@@ -335,7 +342,7 @@ static int cpu_step(jw_machine *machine, const jw_input *input, int *timer_resta
         if (!mem_read_extent(machine, address, immediate_width+4)) goto fail;
         value = mem_read(machine, address, immediate_width);
         address = mem_read(machine, pc+2+immediate_width, 4); width = immediate_width;
-        if (!jw_bus_writable(machine, address, width, value)) goto fail;
+        if (!jw_bus_writable(machine, &writes, address, width, value)) goto fail;
         next.pc = pc+6+immediate_width;
         jw_move_flags(&next, value, width == 2 ? UINT32_C(0x8000) : UINT32_C(0x80000000));
     } else if ((op & 0xf1ff) == 0x3039 || (op & 0xf1ff) == 0x2039) {
@@ -343,7 +350,7 @@ static int cpu_step(jw_machine *machine, const jw_input *input, int *timer_resta
         address = pc+2;
         if (!mem_read_extent(machine, address, 4)) goto fail;
         address = mem_read(machine, address, 4);
-        if (!jw_bus_read(machine, &next, address, size, &value)) goto fail;
+        if (!jw_bus_read(machine, &next, &writes, address, size, &value)) goto fail;
         next.d[n] = size == 2 ? (next.d[n] & UINT32_C(0xffff0000)) | value : value;
         next.pc = pc+6;
         jw_move_flags(&next, value, size == 2 ? UINT32_C(0x8000) : UINT32_C(0x80000000));
@@ -359,7 +366,7 @@ static int cpu_step(jw_machine *machine, const jw_input *input, int *timer_resta
         uint32_t size = (op & 0x80) ? 4u : 2u;
         uint32_t mask = size == 2 ? UINT32_C(0xffff) : UINT32_MAX;
         address = pc+2;
-        if (!jw_bus_read(machine, &next, address, size, &value)) goto fail;
+        if (!jw_bus_read(machine, &next, &writes, address, size, &value)) goto fail;
         jw_arithmetic_flags(&next, next.d[op & 7], value, next.d[op & 7]-value, mask, 1);
         next.pc = pc+2+size;
     } else if ((op & 0xff00) == 0x6000 || (op & 0xff00) == 0x6600) {
@@ -413,6 +420,12 @@ static int cpu_step(jw_machine *machine, const jw_input *input, int *timer_resta
         else jw_devices_write(machine, &next, w->address, w->width, w->value);
 #endif
     }
+#ifndef JW_TEST_FLAT_BUS
+    if (writes.eeprom_used) {
+        machine->devices.eeprom = writes.eeprom;
+        jw_eeprom_apply(&machine->devices.eeprom, machine->eeprom_cells);
+    }
+#endif
     machine->state = next;
     return 1;
 fail:
@@ -435,6 +448,7 @@ static int interrupt_enter(jw_machine *machine)
     uint32_t address = next.sp, i;
     raised.vector = 64; raised.pc = next.pc;
     writes.count = 0;
+    writes.eeprom_used = 0;
     if (!jw_exception_enter(machine, &next, &writes, &raised, &address)) {
         machine->state.fault = JW_FAULT_EXCEPTION_DELIVERY;
         machine->state.fault_pc = machine->state.pc;
@@ -520,17 +534,44 @@ jw_status jw_machine_advance(jw_machine *machine, uint32_t steps, const jw_input
     }
     return out->status;
 }
+_Static_assert(JW_CARTRIDGE_SAVE_BYTES == 2u * JW_EEPROM_WORDS, "save image layout");
+
+/* Whether this machine has a save to move: the profile, then loaded content. */
+static jw_status save_available(const jw_machine *machine, jw_media_kind kind)
+{
+    if (kind != JW_MEDIA_CARTRIDGE_SAVE || machine->profile_id != JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM)
+        return JW_UNSUPPORTED;
+    return machine->state.content == JW_LOADED ? JW_OK : JW_NOT_READY;
+}
+static int media_kind_known(jw_media_kind kind)
+{ return kind == JW_MEDIA_CARTRIDGE || kind == JW_MEDIA_CARTRIDGE_SAVE; }
+
 jw_status jw_machine_media_import(jw_machine *machine, jw_media_kind kind, const uint8_t *bytes, size_t size)
 {
-    if (!machine || kind != JW_MEDIA_CARTRIDGE || (!bytes && size)) return JW_INVALID_ARGUMENT;
-    return JW_UNSUPPORTED;
+    jw_status status;
+    if (!machine || !media_kind_known(kind) || (!bytes && size)) return JW_INVALID_ARGUMENT;
+    status = save_available(machine, kind);
+    if (status != JW_OK) return status;
+    if (size != JW_CARTRIDGE_SAVE_BYTES) return JW_MALFORMED_CONTENT;
+    for (size_t n = 0; n < JW_EEPROM_WORDS; ++n)
+        machine->eeprom_cells[n] = be16(bytes + 2*n);
+    return JW_OK;
 }
 jw_status jw_machine_media_export(const jw_machine *machine, jw_media_kind kind, uint8_t *bytes, size_t capacity, size_t *written)
 {
+    jw_status status;
     if (!written) return JW_INVALID_ARGUMENT;
     *written = 0;
-    if (!machine || kind != JW_MEDIA_CARTRIDGE || (!bytes && capacity)) return JW_INVALID_ARGUMENT;
-    return JW_UNSUPPORTED;
+    if (!machine || !media_kind_known(kind) || (!bytes && capacity)) return JW_INVALID_ARGUMENT;
+    status = save_available(machine, kind);
+    if (status != JW_OK) return status;
+    if (capacity < JW_CARTRIDGE_SAVE_BYTES) return JW_LIMIT_EXCEEDED;
+    for (size_t n = 0; n < JW_EEPROM_WORDS; ++n) {
+        bytes[2*n] = (uint8_t)(machine->eeprom_cells[n] >> 8);
+        bytes[2*n + 1] = (uint8_t)machine->eeprom_cells[n];
+    }
+    *written = JW_CARTRIDGE_SAVE_BYTES;
+    return JW_OK;
 }
 jw_status jw_machine_snapshot_import(jw_machine *machine, const uint8_t *bytes, size_t size)
 {

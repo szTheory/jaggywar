@@ -543,6 +543,10 @@ int main(int argc, char **argv)
     if (check(load_bytes(&api, content, content_size), "valid catch guest was refused") ||
         check(current.pixel_format_set, "core did not negotiate XRGB8888"))
         goto done;
+    if (check(!api.get_memory_data(RETRO_MEMORY_SAVE_RAM) &&
+              api.get_memory_size(RETRO_MEMORY_SAVE_RAM) == 0,
+              "save memory was exposed for direct-load content"))
+        goto done;
     memset(&av_info, 0, sizeof(av_info));
     api.get_system_av_info(&av_info);
     if (check(av_info.geometry.base_width == SCREEN_WIDTH &&
