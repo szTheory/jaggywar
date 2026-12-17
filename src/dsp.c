@@ -1,3 +1,4 @@
+#include "cpu.h"
 #include "machine_internal.h"
 
 /* JERRY DSP interpreter. Page numbers refer to the Atari Jaguar Technical
@@ -21,7 +22,14 @@ enum {
     OP_RORQ = 29, OP_CMP = 30, OP_CMPQ = 31, OP_MOVE = 34, OP_MOVEQ = 35, OP_MOVETA = 36,
     OP_MOVEFA = 37, OP_MOVEI = 38, OP_MIRROR = 48, OP_MOVE_PC = 51, OP_MTOI = 55,
     OP_NORMI = 56,
-    OP_LOAD = 41, OP_STORE = 47, OP_JUMP = 52, OP_JR = 53, OP_NOP = 57
+    OP_JUMP = 52, OP_JR = 53, OP_NOP = 57
+};
+/* Loads and stores (pp.103, 107). 14 and 15 name the base register, N an
+ * immediate offset and R a register offset. */
+enum {
+    OP_LOADB = 39, OP_LOADW = 40, OP_LOAD = 41, OP_LOAD_14N = 43, OP_LOAD_15N = 44,
+    OP_STOREB = 45, OP_STOREW = 46, OP_STORE = 47, OP_STORE_14N = 49, OP_STORE_15N = 50,
+    OP_LOAD_14R = 58, OP_LOAD_15R = 59, OP_STORE_14R = 60, OP_STORE_15R = 61
 };
 /* The condition codes the manual defines; it reserves the others (p.41). */
 #define JW_DSP_CONDITIONS UINT32_C(0x87700777)
@@ -89,6 +97,24 @@ static int condition_holds(uint32_t condition, uint32_t flags)
 static uint32_t product(uint32_t a, uint32_t b)
 {
     return (((a & 0xffffu) ^ 0x8000u) - 0x8000u) * (((b & 0xffffu) ^ 0x8000u) - 0x8000u);
+}
+
+/* The byte address of a load or store. The immediate counts long words (p.103);
+ * reading a field of 0 as 32 is emulator policy. The sums wrap at 32 bits. */
+static uint32_t data_address(const uint32_t *r, uint32_t opcode, uint32_t reg1)
+{
+    const uint32_t offset = 4u * (reg1 ? reg1 : 32u);
+    switch (opcode) {
+    case OP_LOAD_14N:
+    case OP_STORE_14N: return r[14] + offset;
+    case OP_LOAD_15N:
+    case OP_STORE_15N: return r[15] + offset;
+    case OP_LOAD_14R:
+    case OP_STORE_14R: return r[14] + r[reg1];
+    case OP_LOAD_15R:
+    case OP_STORE_15R: return r[15] + r[reg1];
+    default: return r[reg1];
+    }
 }
 
 /* IMASK can only be cleared here, and only a set clear bit drops the latch. The
@@ -352,18 +378,47 @@ static int dsp_step(jw_machine *machine)
         r[reg2] = word_at(d, pc + 2u) | word_at(d, pc + 4u) << 16;
         next = pc + 6u;
         break;
+    case OP_LOADB:
+    case OP_LOADW:
     case OP_LOAD:
-        address = r[reg1];
-        if (local(address, 4)) r[reg2] = d->ram[(address - JW_DSP_RAM_BASE) / 4u];
-        else if (address == JW_DSP_FLAGS_ADDRESS) /* The clear bit reads 0. */
+    case OP_LOAD_14N:
+    case OP_LOAD_15N:
+    case OP_LOAD_14R:
+    case OP_LOAD_15R:
+    case OP_STOREB:
+    case OP_STOREW:
+    case OP_STORE:
+    case OP_STORE_14N:
+    case OP_STORE_15N:
+    case OP_STORE_14R:
+    case OP_STORE_15R: {
+        /* reg2 is the loaded or stored register in every form. */
+        const int store = (opcode >= OP_STOREB && opcode <= OP_STORE_15N) ||
+            opcode == OP_STORE_14R || opcode == OP_STORE_15R;
+        const uint32_t width = opcode == OP_LOADB || opcode == OP_STOREB ? 1u
+            : opcode == OP_LOADW || opcode == OP_STOREW ? 2u : 4u;
+        address = data_address(r, opcode, reg1);
+        if (local(address, 4)) {
+            /* Local RAM is 32 bits wide at every width (pp.103, 107). Refusing
+             * an address off a long boundary is emulator policy. */
+            uint32_t *word = &d->ram[(address - JW_DSP_RAM_BASE) / 4u];
+            if (store) *word = r[reg2];
+            else r[reg2] = *word;
+        } else if (!(address & (width - 1u)) &&
+                   (store ? mem_extent(address, width) : mem_read_extent(machine, address, width))) {
+            /* Main DRAM, and for a load the cartridge. No DRAM mirrors are
+             * modeled. */
+            if (store) mem_write(machine, address, width, r[reg2]);
+            else r[reg2] = mem_read(machine, address, width);
+        } else if (width != 4u) {
+            /* The registers take long accesses only: emulator policy. */
+            goto bad_address;
+        } else if (!store) {
+            if (address != JW_DSP_FLAGS_ADDRESS) goto bad_address;
+            /* The clear bit reads 0. */
             r[reg2] = d->flags | (d->imask ? DSP_IMASK : 0u) | (d->enable ? DSP_ENABLE : 0u) |
                 (d->regpage ? DSP_REGPAGE : 0u);
-        else goto bad_address;
-        break;
-    case OP_STORE: /* reg1 holds the address, reg2 the data. */
-        address = r[reg1];
-        if (local(address, 4)) d->ram[(address - JW_DSP_RAM_BASE) / 4u] = r[reg2];
-        else if (address == JW_DSP_CTRL_ADDRESS && !r[reg2]) {
+        } else if (address == JW_DSP_CTRL_ADDRESS && !r[reg2]) {
             /* The DSP stops itself. Stopping at once, dropping a pending jump
              * and clearing the program counter are emulator policy; on the
              * hardware the counter is corrupted (p.110). */
@@ -379,6 +434,7 @@ static int dsp_step(jw_machine *machine)
             jw_devices_write(machine, &machine->state, address, 4, r[reg2]);
         else goto bad_address;
         break;
+    }
     case OP_JR:
     case OP_JUMP: {
         if (!(JW_DSP_CONDITIONS >> reg2 & 1u)) goto unsupported;
