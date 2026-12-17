@@ -17,7 +17,10 @@ enum {
     OP_ADD = 0, OP_ADDC = 1, OP_ADDQ = 2, OP_ADDQT = 3, OP_SUB = 4, OP_SUBC = 5, OP_SUBQ = 6,
     OP_SUBQT = 7, OP_NEG = 8, OP_AND = 9, OP_OR = 10, OP_XOR = 11, OP_NOT = 12, OP_BTST = 13,
     OP_BSET = 14, OP_BCLR = 15, OP_IMULTN = 18, OP_RESMAC = 19, OP_IMACN = 20, OP_ABS = 22,
-    OP_CMP = 30, OP_CMPQ = 31, OP_MOVEQ = 35, OP_MOVEI = 38,
+    OP_SH = 23, OP_SHLQ = 24, OP_SHRQ = 25, OP_SHA = 26, OP_SHARQ = 27, OP_ROR = 28,
+    OP_RORQ = 29, OP_CMP = 30, OP_CMPQ = 31, OP_MOVE = 34, OP_MOVEQ = 35, OP_MOVETA = 36,
+    OP_MOVEFA = 37, OP_MOVEI = 38, OP_MIRROR = 48, OP_MOVE_PC = 51, OP_MTOI = 55,
+    OP_NORMI = 56,
     OP_LOAD = 41, OP_STORE = 47, OP_JUMP = 52, OP_JR = 53, OP_NOP = 57
 };
 /* The condition codes the manual defines; it reserves the others (p.41). */
@@ -52,6 +55,24 @@ static uint32_t word_at(const jw_dsp *dsp, uint32_t address)
 static uint32_t result_flags(uint32_t result, int carry)
 {
     return (result ? 0u : DSP_Z) | (carry ? DSP_C : 0u) | (result >> 31 ? DSP_N : 0u);
+}
+
+/* A shift by a signed count, positive to the right (p.106). The carry is bit 0
+ * of the old value going right and bit 31 going left, and 32 or more either way
+ * shifts everything out. An arithmetic right shift that far leaving only sign
+ * bits, and a count of 0 counting as a right shift, are emulator policy. No C
+ * shift here reaches 32. */
+static uint32_t shifted(uint32_t value, uint32_t count, int arithmetic, int *carry)
+{
+    if (count >> 31) {
+        count = 0u - count;
+        *carry = (int)(value >> 31);
+        return count < 32u ? value << count : 0u;
+    }
+    const uint32_t sign = arithmetic && value >> 31 ? UINT32_MAX : 0u;
+    *carry = (int)(value & 1u);
+    if (count >= 32u) return sign;
+    return value >> count | (sign & ~(UINT32_MAX >> count));
 }
 
 /* Condition bits (pp.40-41): 0 requires Z clear, 1 Z set, 2 the selected flag
@@ -105,7 +126,8 @@ static int dsp_step(jw_machine *machine)
     jw_dsp *d = &machine->dsp;
     const uint32_t pc = d->pc;
     uint32_t op, opcode, reg1, reg2, next, result, address;
-    uint32_t *r;
+    uint32_t *r, *alt;
+    int carry;
 
     if ((d->data_org & JW_DSP_BIG_INSTR) != JW_DSP_BIG_INSTR)
         return dsp_fault(machine, JW_FAULT_STATUS, JW_DSP_END_ADDRESS, 0, 0);
@@ -118,6 +140,7 @@ static int dsp_step(jw_machine *machine)
      * entry above always uses bank 0. A change takes effect with the next
      * instruction; modeling no pipeline delay is emulator policy. */
     r = d->imask || !d->regpage ? d->r : d->bank1;
+    alt = r == d->r ? d->bank1 : d->r;
     op = word_at(d, pc);
     opcode = op >> 10; reg1 = (op >> 5) & 31u; reg2 = op & 31u;
     next = pc + 2u;
@@ -226,6 +249,80 @@ static int dsp_step(jw_machine *machine)
         if (reg1) goto unsupported;
         result = negative ? 0u - r[reg2] : r[reg2];
         d->flags = result_flags(result, (int)negative);
+        r[reg2] = result;
+        break;
+    }
+    case OP_SH:
+    case OP_SHA:
+        result = shifted(r[reg2], r[reg1], opcode == OP_SHA, &carry);
+        d->flags = result_flags(result, carry);
+        r[reg2] = result;
+        break;
+    case OP_SHLQ:
+    case OP_SHRQ:
+    case OP_SHARQ: {
+        /* SHLQ encodes 32 minus the count (p.107). For the right shifts,
+         * reading a field of 0 as 32 is emulator policy. */
+        const uint32_t n = opcode == OP_SHLQ ? 0u - (32u - reg1) : reg1 ? reg1 : 32u;
+        result = shifted(r[reg2], n, opcode == OP_SHARQ, &carry);
+        d->flags = result_flags(result, carry);
+        r[reg2] = result;
+        break;
+    }
+    case OP_ROR:
+    case OP_RORQ: {
+        /* The count is the low 5 bits of the register, or 1 to 32 (p.106).
+         * Reading a field of 0 as 32 is emulator policy. */
+        const uint32_t n = (opcode == OP_ROR ? r[reg1] : reg1) & 31u, value = r[reg2];
+        result = n ? value >> n | value << (32u - n) : value;
+        d->flags = result_flags(result, value >> 31 != 0);
+        r[reg2] = result;
+        break;
+    }
+    case OP_MIRROR:
+        if (reg1) goto unsupported;
+        result = 0;
+        for (unsigned bit = 0; bit < 32u; ++bit) result |= (r[reg2] >> bit & 1u) << (31u - bit);
+        /* Neither manual defines C; clearing it is emulator policy. */
+        d->flags = result_flags(result, 0);
+        r[reg2] = result;
+        break;
+    case OP_MOVE:
+        r[reg2] = r[reg1];
+        break;
+    case OP_MOVETA:
+        alt[reg2] = r[reg1];
+        break;
+    case OP_MOVEFA:
+        r[reg2] = alt[reg1];
+        break;
+    case OP_MOVE_PC:
+        /* This instruction's own address (p.104). Refusing it in a delay slot,
+         * where the manual calls the value unreliable for a jump (p.40), is
+         * emulator policy. */
+        if (reg1 || d->slot) goto unsupported;
+        r[reg2] = pc;
+        break;
+    case OP_MTOI: {
+        /* Mantissa and sign of an IEEE single (p.104). Including the implicit
+         * bit and negating are emulator policy. C follows the amended Software
+         * Reference V10 (p.97). */
+        const uint32_t magnitude = (r[reg1] & 0x7fffffu) | 0x800000u;
+        result = r[reg1] >> 31 ? 0u - magnitude : magnitude;
+        d->flags = result_flags(result, result >> 31 != 0);
+        r[reg2] = result;
+        break;
+    }
+    case OP_NORMI: {
+        /* The index of the highest set bit minus 23; the value, and refusing 0,
+         * are emulator policy. C follows the amended Software Reference V10
+         * (p.98), which marks it doubtful. */
+        const uint32_t value = r[reg1];
+        uint32_t top = 0;
+        if (!value) goto unsupported;
+        while (value >> top >> 1) ++top;
+        result = top - 23u;
+        d->flags = result_flags(result, value < 0x10u);
         r[reg2] = result;
         break;
     }
