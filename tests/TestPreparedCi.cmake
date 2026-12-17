@@ -27,9 +27,16 @@ function(jw_check_prepared_workflow path)
   file(READ "${path}" actual LIMIT 16385)
   set(expected [==[
 name: Required portable core guest and gameplay verification
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: verify-${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' && github.sha || github.run_id) || github.ref }}
+  cancel-in-progress: true
 jobs:
   portable:
     runs-on: ubuntu-24.04
@@ -88,7 +95,8 @@ if(EXISTS "${JW_CI_TEST_DIR}" OR IS_SYMLINK "${JW_CI_TEST_DIR}")
   message(FATAL_ERROR "Prepared CI controls require a fresh directory")
 endif()
 file(MAKE_DIRECTORY "${JW_CI_TEST_DIR}")
-foreach(kind command public-tree permissions timeout retention missing-files condition broad-upload ignore-failure pin extra-job)
+foreach(kind command public-tree permissions timeout retention missing-files condition broad-upload ignore-failure pin extra-job
+    push-all-branches no-pull-request pull-request-target no-concurrency no-cancel main-shared-group dispatch-shares-push)
   set(changed "${original}")
   if(kind STREQUAL command)
     string(REPLACE "cmake -P cmake/Verify.cmake" "cmake -E true" changed "${changed}")
@@ -110,6 +118,20 @@ foreach(kind command public-tree permissions timeout retention missing-files con
     string(REPLACE "run: cmake -P" "continue-on-error: true\n        run: cmake -P" changed "${changed}")
   elseif(kind STREQUAL pin)
     string(REPLACE "checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3" "checkout@v6" changed "${changed}")
+  elseif(kind STREQUAL push-all-branches)
+    string(REPLACE "branches: [main]" "branches: ['**']" changed "${changed}")
+  elseif(kind STREQUAL no-pull-request)
+    string(REPLACE "  pull_request:\n" "" changed "${changed}")
+  elseif(kind STREQUAL pull-request-target)
+    string(REPLACE "  pull_request:\n" "  pull_request_target:\n" changed "${changed}")
+  elseif(kind STREQUAL no-concurrency)
+    string(REPLACE "concurrency:" "concurrency-disabled:" changed "${changed}")
+  elseif(kind STREQUAL no-cancel)
+    string(REPLACE "cancel-in-progress: true" "cancel-in-progress: false" changed "${changed}")
+  elseif(kind STREQUAL main-shared-group)
+    string(REPLACE "github.ref == 'refs/heads/main' && (github.event_name == 'push' && github.sha || github.run_id) || " "" changed "${changed}")
+  elseif(kind STREQUAL dispatch-shares-push)
+    string(REPLACE "github.run_id" "github.sha" changed "${changed}")
   else()
     string(APPEND changed "  extra:\n    runs-on: ubuntu-latest\n    steps: []\n")
   endif()

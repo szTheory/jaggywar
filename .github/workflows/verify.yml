@@ -2,9 +2,19 @@
 # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
 # https://docs.github.com/en/actions/reference/workflows-and-actions/expressions
 name: Required portable core guest and gameplay verification
-on: [push, pull_request, workflow_dispatch]
+# One run per push: branches are verified through their pull request. A newer push
+# cancels the older branch run. On main each pushed commit and each manual dispatch
+# has its own group, because a shared group replaces a pending run.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: verify-${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' && github.sha || github.run_id) || github.ref }}
+  cancel-in-progress: true
 jobs:
   portable:
     runs-on: ubuntu-24.04

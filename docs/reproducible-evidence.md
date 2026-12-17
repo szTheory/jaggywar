@@ -267,6 +267,19 @@ No publication or release channel is chosen here.
 
 ## Prepared CI and unrun scope
 
+The workflow runs on a push to `main`, on pull requests and on manual dispatch.
+A newer push to a pull request cancels its older run. Each commit pushed to
+`main` and each manual dispatch on `main` has its own concurrency group, so
+those runs are neither cancelled nor replaced. Known gaps: a push to a branch
+with no open pull request gets no run, and neither does a pull request with a
+merge conflict. Hosted behavior of these triggers is shown only by a hosted run.
+
+On Linux x86-64 the gate first runs a handoff lane in `build/verify-handoff`:
+the prepared-CI, support-document and Git-attribute checks, then a build with
+`JW_LIBRETRO_CARTRIDGE_HANDOFF` on and its original libretro tests. It fails if
+a named test is missing, skipped or not run. The Debug and Release trees keep
+the option off.
+
 The prepared workflow invokes the identical normal command on one ubuntu-24.04
 job. It has pinned official actions, read-only contents permission, bounded time
 and a nonbinary evidence allowlist. Failure evidence uses the documented
