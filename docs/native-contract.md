@@ -1014,6 +1014,7 @@ output.
 | EE-W4 | Bit 0 of a word read of `$F14000` is DO, and 1 also means ready, whatever the joystick output enable holds. | J, M, T; independence of the enable is policy |
 | EE-W5 | A byte or longword access to a strobe, or any access to another address in `$F14800`-`$F15FFF`, is a fault. | Policy |
 | EE-W6 | Without a handoff, accesses to `$F14800` and `$F15000` fault and bit 0 of `$F14000` reads 1. | Policy |
+| EE-W7 | Only these accesses reach a strobe: a MOVE to memory, the memory source of MOVE and of the `<ea>`-to-register forms (MOVE to CCR or SR and CHK included), and the operand of TST or CMPI. Any other form that accesses memory requires RAM and faults on a strobe, among them CLR, Scc, MOVE from SR, MOVEM and the read-modify-write forms. | Policy |
 | EE-C1 | The memory is 64 words of 16 bits. | D |
 | EE-C2 | A command is a start bit of 1, two opcode bits and six address bits, most significant first. | D |
 | EE-C3 | READ (`10 AAAAAA`): DO is 0 after the ninth clock, then each further clock presents one bit, D15 first; D0 stays until a pulse. | D; holding D0 is policy |

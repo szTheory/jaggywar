@@ -499,6 +499,20 @@ static void refused_accesses(void)
         begin(); pulse(); expect_fault("EE-W5", 0xf14802, other, 4);
     }
 
+    /* Word forms that require RAM. After a start bit a 0 bit is a legal clock,
+     * and a pulse is always legal. */
+    {
+        static const uint16_t ram_only[] = {
+            0x4279,     /* CLR.W abs.L */
+            0x40f9,     /* MOVE SR,abs.L */
+            0x8779,     /* OR.W D3,abs.L */
+        };
+        for (i = 0; i < sizeof(ram_only) / sizeof(ram_only[0]); ++i) {
+            begin(); pulse(); send(1, 1); fault_absolute("EE-W7", ram_only[i], 0xf14800);
+            begin(); fault_absolute("EE-W7", ram_only[i], 0xf15000);
+        }
+    }
+
     begin(); command(READ_AT(0)); fault_write_clock("EE-C4", 1);
     begin(); command(READ_AT(0)); read_clock(); read_clock(); fault_write_clock("EE-C4", 0);
 
