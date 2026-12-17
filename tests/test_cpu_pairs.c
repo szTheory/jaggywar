@@ -774,6 +774,12 @@ static const row rows[] = {
      .words = {0x203b, 0x5022}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1004,
      .ram = {{0x1022, 4, 0x12345678}},
      .regs_after = {{D0, 0x12345678}}},
+    /* PRM section 4 "MOVE": both registers step by four. */
+    {.name = "move.l (A0)+,(A1)+ copies a longword and advances both", .diagnostic = OPCODE,
+     .words = {0x22d8}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1002,
+     .regs = {{A1, 0x1900}}, .ram = {{0x1800, 4, 0x89abcdef}},
+     .ram_after = {{0x1900, 4, 0x89abcdef}},
+     .regs_after = {{A0, 0x1804}, {A1, 0x1904}}},
     /* MOVEA from the remaining sources, PRM section 4 "MOVEA". */
     {.name = "movea.l -(A0),A1", .diagnostic = OPCODE,
      .words = {0x2260}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1002,
