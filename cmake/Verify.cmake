@@ -329,12 +329,18 @@ foreach(config IN LISTS configurations)
   if(JW_VERIFY_NATIVE_HOST AND config STREQUAL Release)
     set(installed_host ON)
   endif()
+  # A Windows host defaults to a multi-config generator, and the generated test
+  # scripts name one configuration's binaries.
+  set(one_config)
+  if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Windows")
+    set(one_config "-DCMAKE_CONFIGURATION_TYPES=${build_type}")
+  endif()
   jw_run_stage("${lower}-configure" "${CMAKE_COMMAND}" -S "${JW_SOURCE}" -B "${binary}"
     "-DCMAKE_BUILD_TYPE=${build_type}" -DBUILD_TESTING=ON "-DJW_ENABLE_SANITIZERS=${sanitize}"
     "-DJW_VERIFICATION_RUN_ID=${canonical_run_id}" "-DJW_REBUILD_DEVELOPMENT_GUEST=${JW_REBUILD_DEVELOPMENT_GUEST}"
     "-DJW_GUEST_TOOLS_DIR=${JW_GUEST_TOOLS_DIR}" "-DJW_BUILD_NATIVE_HOST=${JW_VERIFY_NATIVE_HOST}"
     -DJW_HOST_WINDOW_TRACER=OFF "-DJW_HOST_QUALIFY_INSTALLED=${installed_host}" "-DJW_HOST_EVIDENCE_CONFIG=${config}"
-    "-DJW_BUILD_LIBRETRO=${verify_libretro}")
+    "-DJW_BUILD_LIBRETRO=${verify_libretro}" ${one_config})
   jw_run_stage("${lower}-build" "${CMAKE_COMMAND}" --build "${binary}" --config "${build_type}")
   if(NOT EXISTS "${binary}/VerificationScope.cmake")
     message(FATAL_ERROR "Per-build verification scope missing: ${binary}/VerificationScope.cmake")
