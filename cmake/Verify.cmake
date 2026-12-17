@@ -346,6 +346,7 @@ foreach(config IN LISTS configurations)
     message(FATAL_ERROR "Per-build verification scope missing: ${binary}/VerificationScope.cmake")
   endif()
   include("${binary}/VerificationScope.cmake")
+  jw_require_file_route("${JW_HOST_FILE_ROUTE_AVAILABLE}" "${CMAKE_HOST_WIN32}")
   if(NOT JW_VERIFICATION_SCOPE STREQUAL "native-and-posix-file-route" AND
      NOT JW_VERIFICATION_SCOPE STREQUAL "native-with-host-admission-unavailable" AND
      NOT JW_VERIFICATION_SCOPE STREQUAL "selected-macos-native-play")

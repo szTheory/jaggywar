@@ -4,14 +4,31 @@ include("${CMAKE_CURRENT_LIST_DIR}/../cmake/VerificationRun.cmake")
 # parser or proof of a GitHub-hosted run. Unexpected effective lines fail closed.
 function(normalize out text)
   string(REPLACE "\r\n" "\n" text "${text}")
+  # Brackets and backslashes would otherwise join list elements.
+  string(REPLACE "\\" "<BS>" text "${text}")
+  string(REPLACE "[" "<LB>" text "${text}")
+  string(REPLACE "]" "<RB>" text "${text}")
   string(REPLACE ";" "\\;" text "${text}")
   string(REPLACE "\n" ";" lines "${text}")
   set(result "")
+  # Indentation of the key that opened a block scalar (| or >). Its lines are
+  # the value, where # is not a YAML comment, so they are kept as written.
+  set(block -1)
   foreach(line IN LISTS lines)
+    string(REGEX MATCH "^ *" indent "${line}")
+    string(LENGTH "${indent}" indent)
+    if(block GREATER -1 AND (indent GREATER block OR line MATCHES "^ *$"))
+      string(APPEND result "${line}\n")
+      continue()
+    endif()
+    set(block -1)
     string(REGEX REPLACE "[ \t]+#.*$" "" line "${line}")
     string(REGEX REPLACE "[ \t]+$" "" line "${line}")
     if(NOT line MATCHES "^[ \t]*(#.*)?$")
       string(APPEND result "${line}\n")
+      if(line MATCHES ":[ \t]+[|>][-+0-9]*$")
+        set(block ${indent})
+      endif()
     endif()
   endforeach()
   set(${out} "${result}" PARENT_SCOPE)
@@ -188,16 +205,17 @@ jobs:
     outputs:
       run: ${{ steps.due.outputs.run }}
     steps:
-      - name: Compare with the last successful run
+      - name: Compare with the latest completed run
         id: due
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
         run: |
-          last=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/platform-weekly.yml/runs?branch=main&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // ""') || last=
+          # An unreadable history runs the platforms.
+          last=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/platform-weekly.yml/runs?branch=main&status=completed&per_page=1" --jq '"\(.workflow_runs[0].head_sha) \(.workflow_runs[0].conclusion)"') || last=
           run=true
-          if [ "$EVENT" = schedule ] && [ "$last" = "$GITHUB_SHA" ]; then run=false; fi
-          echo "head=$GITHUB_SHA last_successful=${last:-none} run=$run"
+          if [ "$EVENT" = schedule ] && [ "$last" = "$GITHUB_SHA success" ]; then run=false; fi
+          echo "head=$GITHUB_SHA latest_completed=${last:-none} run=$run"
           echo "run=$run" >> "$GITHUB_OUTPUT"
   platforms:
     needs: [due]
@@ -208,6 +226,9 @@ jobs:
 name: Release gate
 on:
   workflow_call:
+    outputs:
+      sha:
+        value: ${{ jobs.gate.outputs.sha }}
   workflow_dispatch:
 permissions:
   contents: read
@@ -221,6 +242,8 @@ jobs:
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.verified.outputs.sha }}
     steps:
       - name: Checkout
         uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3
@@ -238,6 +261,9 @@ jobs:
           "-DJW_LINUX_RESULT=$LINUX_RESULT" "-DJW_PLATFORMS_RESULT=$PLATFORMS_RESULT"
           "-DJW_LINUX=$LINUX" "-DJW_MACOS=$MACOS" "-DJW_WINDOWS=$WINDOWS"
           -P cmake/RequirePlatforms.cmake
+      - name: Report the verified commit
+        id: verified
+        run: echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
 ]==])
   if(NOT DEFINED expected_${name})
     message(FATAL_ERROR "prepared CI policy: unreviewed workflow ${name}")
@@ -358,6 +384,10 @@ function(jw_check_handoff_lane path work)
 if(verify_libretro)
   set(handoff_binary ]==]
       [==[jw_run_stage(handoff-configure ]==]
+      [==[
+  include("${binary}/VerificationScope.cmake")
+  jw_require_file_route("${JW_HOST_FILE_ROUTE_AVAILABLE}" "${CMAKE_HOST_WIN32}")
+]==]
       [==[-DJW_LIBRETRO_CARTRIDGE_HANDOFF=ON]==]
       [==[jw_run_stage(handoff-build ]==]
       [==[
@@ -395,6 +425,20 @@ if(EXISTS "${JW_CI_TEST_DIR}" OR IS_SYMLINK "${JW_CI_TEST_DIR}")
   message(FATAL_ERROR "Prepared CI controls require a fresh directory")
 endif()
 file(MAKE_DIRECTORY "${JW_CI_TEST_DIR}")
+# Arguments are flag:windows-host:expected-exit.
+file(WRITE "${JW_CI_TEST_DIR}/file-route.cmake"
+  "include(\"${CMAKE_CURRENT_LIST_DIR}/../cmake/VerificationRun.cmake\")\njw_require_file_route(\"\${FLAG}\" \"\${WINDOWS}\")\n")
+foreach(case ON::0 ON:1:0 OFF:1:0 OFF::1 OFF:0:1 ::1)
+  string(REPLACE ":" ";" parts "${case}:")
+  list(GET parts 0 flag)
+  list(GET parts 1 windows)
+  list(GET parts 2 wanted)
+  execute_process(COMMAND "${CMAKE_COMMAND}" "-DFLAG=${flag}" "-DWINDOWS=${windows}" -P "${JW_CI_TEST_DIR}/file-route.cmake"
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE errors TIMEOUT 3)
+  if(NOT result STREQUAL "${wanted}" OR (wanted AND NOT errors MATCHES "file route unavailable"))
+    message(FATAL_ERROR "prepared CI policy: file route requirement wrong for ${case}: ${result} ${errors}")
+  endif()
+endforeach()
 foreach(kind command public-tree permissions timeout retention missing-files condition broad-upload ignore-failure pin extra-job
     aggregator-conditional aggregator-accepts-skip aggregator-no-needs not-callable
     push-all-branches no-pull-request pull-request-target no-concurrency no-cancel main-shared-group dispatch-shares-push)
@@ -471,7 +515,8 @@ foreach(row
     "platform-weekly|no-schedule|    - cron: '23 7 * * 1'|    - cron: '0 0 31 2 *'"
     "platform-weekly|no-dispatch|  workflow_dispatch:\n|"
     "platform-weekly|manual-skippable|[ \"$EVENT\" = schedule ] && |"
-    "platform-weekly|any-run-counts|&status=success|"
+    "platform-weekly|older-success-counts|status=completed|status=success"
+    "platform-weekly|failed-run-counts|\"$GITHUB_SHA success\"|\"$GITHUB_SHA failure\""
     "platform-weekly|unknown-history-skips|run=true\n          if|run=false\n          if"
     "platform-weekly|broad-permission|actions: read|actions: write"
     "release-gate|no-linux|uses: ./.github/workflows/verify.yml|uses: ./.github/workflows/platform.yml"
@@ -480,7 +525,10 @@ foreach(row
     "release-gate|conditional-platforms|  platforms:\n    uses|  platforms:\n    if: \${{ false }}\n    uses"
     "release-gate|reused-proof|needs.platforms.outputs.windows|github.sha"
     "release-gate|not-callable|  workflow_call:\n|"
-    "release-gate|publishes|contents: read|contents: write")
+    "release-gate|publishes|contents: read|contents: write"
+    "release-gate|no-sha-output|value: \${{ jobs.gate.outputs.sha }}|value: main"
+    "release-gate|commented-command|run: >-\n|run: >-\n          #\n"
+    "release-gate|commented-argument|\"-DJW_COMMIT=$GITHUB_SHA\"|\"-DJW_COMMIT=$GITHUB_SHA\" #")
   string(REPLACE "|" ";" parts "${row}|")
   list(GET parts 0 name)
   list(GET parts 1 kind)
@@ -506,9 +554,11 @@ set(verify "${CMAKE_CURRENT_LIST_DIR}/../cmake/Verify.cmake")
 jw_check_handoff_lane("${verify}" "${JW_CI_TEST_DIR}/lane")
 file(READ "${verify}" original)
 foreach(kind lane-disabled no-configure option-off no-build test-dropped
-    names-unchecked policy-dropped policy-after-build lane-after-loop)
+    names-unchecked policy-dropped policy-after-build lane-after-loop file-route-unchecked)
   set(changed "${original}")
-  if(kind STREQUAL lane-disabled)
+  if(kind STREQUAL file-route-unchecked)
+    string(REPLACE "  jw_require_file_route(" "  message(STATUS " changed "${changed}")
+  elseif(kind STREQUAL lane-disabled)
     string(REPLACE "if(verify_libretro)\n  set(handoff_binary" "if(FALSE)\n  set(handoff_binary" changed "${changed}")
   elseif(kind STREQUAL no-configure)
     string(REPLACE "jw_run_stage(handoff-configure" "message(STATUS" changed "${changed}")

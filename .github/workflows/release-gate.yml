@@ -1,9 +1,15 @@
 # A publish job must depend on this: call it with `uses:` and put `needs:` on the
 # calling job. It tests Linux, macOS and Windows on the caller's commit itself,
 # reusing no earlier run. It publishes, tags and releases nothing.
+# The `sha` output is the commit all three verified. A publish job must check out
+# exactly that (`ref: ${{ needs.<calling job>.outputs.sha }}`), never a branch or
+# tag name that may have moved.
 name: Release gate
 on:
   workflow_call:
+    outputs:
+      sha:
+        value: ${{ jobs.gate.outputs.sha }}
   workflow_dispatch:
 permissions:
   contents: read
@@ -17,6 +23,8 @@ jobs:
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.verified.outputs.sha }}
     steps:
       - name: Checkout
         # Official v6.0.0: https://github.com/actions/checkout/tree/1af3b93b6815bc44a9784bd300feb67ff0d1eeb3
@@ -35,3 +43,6 @@ jobs:
           "-DJW_LINUX_RESULT=$LINUX_RESULT" "-DJW_PLATFORMS_RESULT=$PLATFORMS_RESULT"
           "-DJW_LINUX=$LINUX" "-DJW_MACOS=$MACOS" "-DJW_WINDOWS=$WINDOWS"
           -P cmake/RequirePlatforms.cmake
+      - name: Report the verified commit
+        id: verified
+        run: echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"

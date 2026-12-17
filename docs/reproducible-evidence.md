@@ -307,14 +307,15 @@ every pull-request job succeeded.
 
 `platform.yml` runs the same verification command on macOS 15 (arm64) and
 Windows Server 2025 (MSVC). `platform-weekly.yml` calls it each week, skipping a
-scheduled run when `main` has not moved since its last successful run, and on
-manual dispatch, which never skips. GitHub disables schedules in a public
+scheduled run only when its latest completed run succeeded on the same `main`
+commit, and on manual dispatch, which never skips. GitHub disables schedules in a public
 repository after 60 days without activity.
 
 A release must pass `release-gate.yml`: it runs Linux, macOS and Windows on the
 caller's commit, reuses no earlier result, and fails if any of the three is
 failed, skipped or missing. A publish workflow calls it as a job and makes its
-publishing job `needs:` that job. No workflow here publishes, tags or creates a
+publishing job `needs:` that job and check out the job's `sha` output, the
+commit that was verified. No workflow here publishes, tags or creates a
 release. The Windows run omits the file-route tests named above, so it is
 narrower evidence than the Linux and macOS runs.
 
