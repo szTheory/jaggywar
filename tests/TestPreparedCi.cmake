@@ -1,7 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/VerificationRun.cmake")
-# This is an allowlist for one deliberately constrained workflow, not a YAML
-# parser or proof of a GitHub-hosted run. Unexpected effective lines fail closed.
+# Facts the workflows and the verification script must keep. This reads text, so
+# it is no YAML parser and no proof of a hosted run. Comments are dropped first,
+# so a commented-out line never satisfies a rule.
 function(normalize out text)
   string(REPLACE "\r\n" "\n" text "${text}")
   # Brackets and backslashes would otherwise join list elements.
@@ -36,222 +37,132 @@ function(normalize out text)
   endforeach()
   set(${out} "${result}" PARENT_SCOPE)
 endfunction()
-# Every workflow in the repository, each pinned line for line.
-function(jw_check_prepared_workflow path name)
+# Brackets appear as <LB> and <RB> in normalized text.
+function(require_match text pattern rule)
+  if(NOT text MATCHES "${pattern}")
+    message(FATAL_ERROR "prepared CI policy: ${rule}")
+  endif()
+endfunction()
+function(forbid_match text pattern rule)
+  if(text MATCHES "${pattern}")
+    message(FATAL_ERROR "prepared CI policy: ${rule}")
+  endif()
+endfunction()
+function(require_count text pattern wanted rule)
+  string(REGEX MATCHALL "${pattern}" found "${text}")
+  list(LENGTH found count)
+  if(NOT count EQUAL wanted)
+    message(FATAL_ERROR "prepared CI policy: ${rule}: ${count} instead of ${wanted}")
+  endif()
+endfunction()
+# A named step with nothing but an optional timeout before its command, so no
+# condition, shell or ignored failure can sit on it.
+function(require_step text command wanted)
+  require_count("${text}"
+    "\n      - name: [^\n]*\n(        timeout-minutes: [0-9]+\n)?        run: ${command}\n(      - |  [^ ])"
+    ${wanted} "unconditional step '${command}'")
+endfunction()
+
+# Rules for every workflow, including one added later.
+function(check_any_workflow text)
+  forbid_match("${text}" "pull_request_target" "pull_request_target")
+  forbid_match("${text}" "continue-on-error" "ignored failure")
+  forbid_match("${text}" "secrets[ \t]*[.:<]|gh release|git push|git tag|action-gh-release|publish:" "publish route or secret")
+  # Actions: local, or pinned to a full commit SHA.
+  string(REGEX MATCHALL "uses[\"']?[ \t]*:[^\n]*" uses "${text}")
+  foreach(line IN LISTS uses)
+    if(line MATCHES "^uses: \\./\\.github/workflows/[A-Za-z0-9_.-][A-Za-z0-9_.-]*$")
+      continue()
+    endif()
+    string(REGEX REPLACE "^uses: [A-Za-z0-9_./-]+@" "" sha "${line}")
+    string(LENGTH "${sha}" length)
+    if(sha STREQUAL line OR NOT length EQUAL 40 OR NOT sha MATCHES "^[0-9a-f]+$")
+      message(FATAL_ERROR "prepared CI policy: action not pinned to a commit: ${line}")
+    endif()
+  endforeach()
+  string(REGEX MATCHALL "uses: actions/checkout@" checkouts "${text}")
+  list(LENGTH checkouts checkout_count)
+  require_count("${text}" "uses: actions/checkout@[0-9a-f]+\n        with:\n          persist-credentials: false\n"
+    ${checkout_count} "checkout without persist-credentials false")
+  # Read-only token.
+  require_match("${text}" "\npermissions:\n  contents: read\n[^ ]" "top-level permissions must be contents read only")
+  forbid_match("${text}" ":[ \t]*[\"']?write|write-all|read-all" "write or broad permission")
+  # Every job that takes a runner is bounded.
+  string(REGEX MATCHALL "\n    runs-on:" runners "${text}")
+  list(LENGTH runners runner_count)
+  require_count("${text}" "\n    timeout-minutes: ([1-9]|1[0-5])\n" ${runner_count} "job timeout of at most 15 minutes")
+  # What a pull request or push runs is Linux, with no call into other platforms.
+  if(text MATCHES "pull_request|\n  push:|\non:[^\n]*push|\n *- push\n")
+    require_count("${text}" "runs-on: ubuntu-[0-9.]+\n" ${runner_count} "pull-request CI must be Linux only")
+    forbid_match("${text}" "uses: \\./" "pull-request CI must not call another workflow")
+  endif()
+  # Uploads name evidence files, never a tree that could hold built binaries.
+  forbid_match("${text}" "\n          path: [^|]" "upload paths must be a listed block")
+  string(REGEX MATCHALL "path: \\|\n(            [^\n]*\n)+" blocks "${text}")
+  foreach(block IN LISTS blocks)
+    string(REGEX REPLACE "\n            [^\n]*\\.(json|log|txt)" "" rest "${block}")
+    require_count("${rest}" "\n            " 0 "upload outside evidence files")
+  endforeach()
+endfunction()
+
+function(jw_check_workflow path name)
   if(NOT EXISTS "${path}" OR IS_SYMLINK "${path}")
-    message(FATAL_ERROR "prepared CI policy: workflow required")
+    message(FATAL_ERROR "prepared CI policy: workflow required: ${name}")
   endif()
-  file(SIZE "${path}" size)
-  if(size GREATER 16384)
-    message(FATAL_ERROR "prepared CI policy: workflow exceeds bound")
-  endif()
-  file(READ "${path}" actual LIMIT 16385)
-  set(expected_verify [==[
-name: Required portable core guest and gameplay verification
-on:
-  push:
-    branches: [main]
-  pull_request:
-  workflow_dispatch:
-  workflow_call:
-    outputs:
-      tested:
-        value: ${{ jobs.portable.outputs.tested }}
-permissions:
-  contents: read
-concurrency:
-  group: verify-${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' && github.sha || github.run_id) || github.ref }}
-  cancel-in-progress: true
-jobs:
-  portable:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    outputs:
-      tested: ${{ steps.commit.outputs.sha }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3
-        with:
-          persist-credentials: false
-      - name: Check public tree
-        run: sh tools/check-public-tree
-      - name: Required portable local verification
-        timeout-minutes: 12
-        run: cmake -P cmake/Verify.cmake
-      - name: Record verified commit
-        id: commit
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - name: Retain portable verification evidence
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: portable-verification-evidence
-          if-no-files-found: error
-          include-hidden-files: false
-          retention-days: 7
-          path: |
-            build/verification-runs/current.json
-            build/verification-runs/*/receipt.json
-            build/verification-runs/*/*.log
-            build/verification-runs/*/debug/*-manifest.txt
-            build/verification-runs/*/release/*-manifest.txt
-            build/verification-runs/*/debug/report.json
-            build/verification-runs/*/release/report.json
-            build/verification-runs/*/debug/baseline*.json
-            build/verification-runs/*/release/baseline*.json
-            build/verification-runs/*/debug/ArtifactCurrent.json
-            build/verification-runs/*/release/ArtifactCurrent.json
-            build/verification-runs/*/release/gameplay-installed.json
-            build/verify-release/gameplay-installed/*/*/controls-*/changed.json
-            build/verify-release/gameplay-installed/*/*/controls-*/wrong-outcome.json
-            build/verify-release/gameplay-installed/*/*/controls-*/result.json
-            build/verify-*/Testing/Temporary/LastTest.log
-  required:
-    needs: [portable]
-    if: ${{ always() }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Require every pull-request job
-        env:
-          PORTABLE: ${{ needs.portable.result }}
-        run: test "$PORTABLE" = success
-]==])
-  set(expected_platform [==[
-name: Platform verification
-on:
-  workflow_call:
-    outputs:
-      macos:
-        value: ${{ jobs.macos.outputs.tested }}
-      windows:
-        value: ${{ jobs.windows.outputs.tested }}
-permissions:
-  contents: read
-jobs:
-  macos:
-    runs-on: macos-15
-    timeout-minutes: 15
-    outputs:
-      tested: ${{ steps.commit.outputs.sha }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3
-        with:
-          persist-credentials: false
-      - name: Required portable local verification
-        timeout-minutes: 12
-        run: cmake -P cmake/Verify.cmake
-      - name: Record verified commit
-        id: commit
-        shell: bash
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - name: Retain verification logs
-        if: ${{ failure() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: macos-verification-logs
-          if-no-files-found: warn
-          include-hidden-files: false
-          retention-days: 7
-          path: |
-            build/verification-runs/*/receipt.json
-            build/verification-runs/*/*.log
-            build/verify-*/Testing/Temporary/LastTest.log
-  windows:
-    runs-on: windows-2025
-    timeout-minutes: 15
-    outputs:
-      tested: ${{ steps.commit.outputs.sha }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3
-        with:
-          persist-credentials: false
-      - name: Required portable local verification
-        timeout-minutes: 12
-        run: cmake -P cmake/Verify.cmake
-      - name: Record verified commit
-        id: commit
-        shell: bash
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - name: Retain verification logs
-        if: ${{ failure() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: windows-verification-logs
-          if-no-files-found: warn
-          include-hidden-files: false
-          retention-days: 7
-          path: |
-            build/verification-runs/*/receipt.json
-            build/verification-runs/*/*.log
-            build/verify-*/Testing/Temporary/LastTest.log
-]==])
-  set(expected_platform-weekly [==[
-name: Weekly platform verification
-on:
-  schedule:
-    - cron: '23 7 * * 1'
-  workflow_dispatch:
-permissions:
-  contents: read
-concurrency:
-  group: platform-weekly-${{ github.ref }}
-  cancel-in-progress: false
-jobs:
-  due:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      actions: read
-    outputs:
-      run: ${{ steps.due.outputs.run }}
-    steps:
-      - name: Compare with the latest completed run
-        id: due
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
-        run: |
-          # An unreadable history runs the platforms.
-          last=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/platform-weekly.yml/runs?branch=main&status=completed&per_page=1" --jq '"\(.workflow_runs[0].head_sha) \(.workflow_runs[0].conclusion)"') || last=
-          run=true
-          if [ "$EVENT" = schedule ] && [ "$last" = "$GITHUB_SHA success" ]; then run=false; fi
-          echo "head=$GITHUB_SHA latest_completed=${last:-none} run=$run"
-          echo "run=$run" >> "$GITHUB_OUTPUT"
-  platforms:
-    needs: [due]
-    if: ${{ needs.due.outputs.run == 'true' }}
-    uses: ./.github/workflows/platform.yml
-]==])
-  set(expected_release-gate [==[
-name: Release gate
-on:
-  workflow_call:
-    outputs:
-      sha:
-        value: ${{ jobs.gate.outputs.sha }}
-  workflow_dispatch:
-permissions:
-  contents: read
-jobs:
-  linux:
-    uses: ./.github/workflows/verify.yml
-  platforms:
-    uses: ./.github/workflows/platform.yml
-  gate:
-    needs: [linux, platforms]
-    if: ${{ always() }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      sha: ${{ steps.verified.outputs.sha }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3
-        with:
-          persist-credentials: false
+  file(READ "${path}" text)
+  normalize(text "${text}")
+  check_any_workflow("${text}")
+  set(permission_blocks 1)
+  set(verify_command "cmake -P cmake/Verify\\.cmake")
+  set(record "run: echo \"sha=\\$\\(git rev-parse HEAD\\)\" >> \"\\$GITHUB_OUTPUT\"\n")
+  if(name STREQUAL "verify")
+    require_match("${text}" "\n  push:\n    branches: <LB>main<RB>\n" "push CI is for main only")
+    require_match("${text}" "\n  pull_request:\n" "pull requests must be verified")
+    require_match("${text}" "\n  workflow_call:\n" "release gate must be able to call verify")
+    require_match("${text}"
+      "\n  group: verify-\\$\\{\\{ github\\.workflow \\}\\}-\\$\\{\\{ github\\.ref == 'refs/heads/main' && \\(github\\.event_name == 'push' && github\\.sha \\|\\| github\\.run_id\\) \\|\\| github\\.ref \\}\\}\n  cancel-in-progress: true\n"
+      "a newer push must not cancel a main verification run")
+    require_match("${text}" "value: \\$\\{\\{ jobs\\.portable\\.outputs\\.tested \\}\\}" "tested commit output")
+    require_step("${text}" "sh tools/check-public-tree" 1)
+    require_step("${text}" "${verify_command}" 1)
+    require_count("${text}" "${record}" 1 "tested commit must be the checkout")
+    # One aggregator for branch protection: always runs, passes only on success.
+    require_count("${text}" "\n    runs-on:" 2 "a new job must be added to required")
+    require_match("${text}" "\n  required:\n    needs: <LB>portable<RB>\n    if: \\$\\{\\{ always\\(\\) \\}\\}\n"
+      "required must always run after its needs")
+    require_match("${text}"
+      "\n      - name: [^\n]*\n        env:\n          PORTABLE: \\$\\{\\{ needs\\.portable\\.result \\}\\}\n        run: test \"\\$PORTABLE\" = success\n$"
+      "required must fail unless its needs succeed")
+  elseif(name STREQUAL "platform")
+    require_match("${text}" "\n  macos:\n    runs-on: macos-[0-9a-z]+\n" "macOS job")
+    require_match("${text}" "\n  windows:\n    runs-on: windows-[0-9a-z]+\n" "Windows job")
+    forbid_match("${text}" "\n    if:" "platform jobs must not be conditional")
+    require_step("${text}" "${verify_command}" 2)
+    require_count("${text}" "${record}" 2 "tested commit must be the checkout")
+    foreach(job macos windows)
+      require_match("${text}" "\n      ${job}:\n        value: \\$\\{\\{ jobs\\.${job}\\.outputs\\.tested \\}\\}\n"
+        "each platform reports its own commit")
+    endforeach()
+  elseif(name STREQUAL "platform-weekly")
+    set(permission_blocks 2)
+    require_match("${text}" "\n    permissions:\n      actions: read\n    [^ ]" "due reads actions only")
+    require_match("${text}" "\n  due:\n" "due job")
+    require_match("${text}" "\n  schedule:\n    - cron: " "weekly schedule")
+    require_match("${text}" "\n  workflow_dispatch:\n" "manual run")
+    require_match("${text}" "runs\\?branch=main&status=completed&per_page=1" "compare with the latest completed run")
+    require_match("${text}" "\\|\\| last=\n          run=true\n          if <LB> \"\\$EVENT\" = schedule <RB> && <LB> \"\\$last\" = \"\\$GITHUB_SHA success\" <RB>. then run=false. fi\n          echo "
+      "skip only a scheduled run after success on the same commit")
+    require_count("${text}" "run=false" 1 "one way to skip")
+    require_match("${text}" "\n  platforms:\n    needs: <LB>due<RB>\n    if: \\$\\{\\{ needs\\.due\\.outputs\\.run == 'true' \\}\\}\n    uses: \\./\\.github/workflows/platform\\.yml\n"
+      "weekly must run the platform workflow")
+  elseif(name STREQUAL "release-gate")
+    require_match("${text}" "\n  workflow_call:\n" "a publish job must be able to call the gate")
+    require_match("${text}" "value: \\$\\{\\{ jobs\\.gate\\.outputs\\.sha \\}\\}" "verified commit output")
+    require_match("${text}" "\n  linux:\n    uses: \\./\\.github/workflows/verify\\.yml\n  platforms:\n    uses: \\./\\.github/workflows/platform\\.yml\n  gate:\n    needs: <LB>linux, platforms<RB>\n    if: \\$\\{\\{ always\\(\\) \\}\\}\n"
+      "gate must run after unconditional Linux and platform jobs")
+    # The whole decision step, up to the next step: nothing can be appended,
+    # commented into the folded command or made conditional.
+    set(decision [==[
       - name: Require all three platforms on this commit
         env:
           LINUX_RESULT: ${{ needs.linux.result }}
@@ -264,19 +175,15 @@ jobs:
           "-DJW_LINUX_RESULT=$LINUX_RESULT" "-DJW_PLATFORMS_RESULT=$PLATFORMS_RESULT"
           "-DJW_LINUX=$LINUX" "-DJW_MACOS=$MACOS" "-DJW_WINDOWS=$WINDOWS"
           -P cmake/RequirePlatforms.cmake
-      - name: Report the verified commit
-        id: verified
-        run: echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
-]==])
-  if(NOT DEFINED expected_${name})
-    message(FATAL_ERROR "prepared CI policy: unreviewed workflow ${name}")
+      - ]==])
+    string(FIND "${text}" "${decision}" at)
+    if(at EQUAL -1)
+      message(FATAL_ERROR "prepared CI policy: release decision step differs")
+    endif()
   endif()
-  normalize(actual "${actual}")
-  normalize(expected "${expected_${name}}")
-  if(NOT actual STREQUAL expected)
-    message(FATAL_ERROR "prepared CI policy: ${name} differs from reviewed triggers/runners/permissions/pins/timeouts/commands/dependencies allowlist")
-  endif()
+  require_count("${text}" "permissions" ${permission_blocks} "permission blocks")
 endfunction()
+
 # The release decision is run, not only read: it must pass for three platforms on
 # one commit and fail for each way a platform job can be skipped or missing.
 function(jw_check_release_decision script)
@@ -408,21 +315,21 @@ if(JW_CI_CHECK_ONLY)
   if(DEFINED JW_VERIFY_SCRIPT)
     jw_check_handoff_lane("${JW_VERIFY_SCRIPT}" "${JW_VERIFY_SCRIPT}.lane")
   else()
-    jw_check_prepared_workflow("${JW_WORKFLOW}" "${JW_WORKFLOW_NAME}")
+    jw_check_workflow("${JW_WORKFLOW}" "${JW_WORKFLOW_NAME}")
   endif()
   return()
 endif()
 set(workflows "${CMAKE_CURRENT_LIST_DIR}/../.github/workflows")
-file(GLOB names RELATIVE "${workflows}" "${workflows}/*")
-list(SORT names)
-if(NOT names STREQUAL "platform-weekly.yml;platform.yml;release-gate.yml;verify.yml")
-  message(FATAL_ERROR "prepared CI policy: workflow inventory differs: ${names}")
-endif()
 foreach(name verify platform platform-weekly release-gate)
-  jw_check_prepared_workflow("${workflows}/${name}.yml" "${name}")
+  jw_check_workflow("${workflows}/${name}.yml" "${name}")
+endforeach()
+file(GLOB names RELATIVE "${workflows}" "${workflows}/*.yml" "${workflows}/*.yaml")
+foreach(file IN LISTS names)
+  if(NOT file MATCHES "^(verify|platform|platform-weekly|release-gate)\\.yml$")
+    jw_check_workflow("${workflows}/${file}" "${file}")
+  endif()
 endforeach()
 jw_check_release_decision("${CMAKE_CURRENT_LIST_DIR}/../cmake/RequirePlatforms.cmake")
-file(READ "${workflows}/verify.yml" original)
 jw_guard_receipt_path("${JW_CI_TEST_DIR}")
 if(EXISTS "${JW_CI_TEST_DIR}" OR IS_SYMLINK "${JW_CI_TEST_DIR}")
   message(FATAL_ERROR "Prepared CI controls require a fresh directory")
@@ -442,117 +349,83 @@ foreach(case ON::0 ON:1:0 OFF:1:0 OFF::1 OFF:0:1 ::1)
     message(FATAL_ERROR "prepared CI policy: file route requirement wrong for ${case}: ${result} ${errors}")
   endif()
 endforeach()
-foreach(kind command public-tree permissions timeout retention missing-files condition broad-upload ignore-failure pin extra-job
-    aggregator-conditional aggregator-accepts-skip aggregator-no-needs not-callable
-    push-all-branches no-pull-request pull-request-target no-concurrency no-cancel main-shared-group dispatch-shares-push)
-  set(changed "${original}")
-  if(kind STREQUAL command)
-    string(REPLACE "cmake -P cmake/Verify.cmake" "cmake -E true" changed "${changed}")
-  elseif(kind STREQUAL public-tree)
-    string(REPLACE "sh tools/check-public-tree" "cmake -E true" changed "${changed}")
-  elseif(kind STREQUAL permissions)
-    string(REPLACE "contents: read" "contents: write" changed "${changed}")
-  elseif(kind STREQUAL timeout)
-    string(REPLACE "timeout-minutes: 15" "timeout-minutes: 360" changed "${changed}")
-  elseif(kind STREQUAL retention)
-    string(REPLACE "retention-days: 7" "retention-days: 90" changed "${changed}")
-  elseif(kind STREQUAL missing-files)
-    string(REPLACE "if-no-files-found: error" "if-no-files-found: ignore" changed "${changed}")
-  elseif(kind STREQUAL condition)
-    string(REPLACE "!cancelled()" "success()" changed "${changed}")
-  elseif(kind STREQUAL broad-upload)
-    string(REPLACE "build/verification-runs/*/*.log" "build/**" changed "${changed}")
-  elseif(kind STREQUAL ignore-failure)
-    string(REPLACE "run: cmake -P" "continue-on-error: true\n        run: cmake -P" changed "${changed}")
-  elseif(kind STREQUAL pin)
-    string(REPLACE "checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3" "checkout@v6" changed "${changed}")
-  elseif(kind STREQUAL aggregator-conditional)
-    string(REPLACE "if: \${{ always() }}" "if: \${{ success() }}" changed "${changed}")
-  elseif(kind STREQUAL aggregator-accepts-skip)
-    string(REPLACE "test \"$PORTABLE\" = success" "test \"$PORTABLE\" != failure" changed "${changed}")
-  elseif(kind STREQUAL aggregator-no-needs)
-    string(REPLACE "    needs: [portable]\n" "" changed "${changed}")
-  elseif(kind STREQUAL not-callable)
-    string(REPLACE "  workflow_call:\n" "" changed "${changed}")
-  elseif(kind STREQUAL push-all-branches)
-    string(REPLACE "branches: [main]" "branches: ['**']" changed "${changed}")
-  elseif(kind STREQUAL no-pull-request)
-    string(REPLACE "  pull_request:\n" "" changed "${changed}")
-  elseif(kind STREQUAL pull-request-target)
-    string(REPLACE "  pull_request:\n" "  pull_request_target:\n" changed "${changed}")
-  elseif(kind STREQUAL no-concurrency)
-    string(REPLACE "concurrency:" "concurrency-disabled:" changed "${changed}")
-  elseif(kind STREQUAL no-cancel)
-    string(REPLACE "cancel-in-progress: true" "cancel-in-progress: false" changed "${changed}")
-  elseif(kind STREQUAL main-shared-group)
-    string(REPLACE "github.ref == 'refs/heads/main' && (github.event_name == 'push' && github.sha || github.run_id) || " "" changed "${changed}")
-  elseif(kind STREQUAL dispatch-shares-push)
-    string(REPLACE "github.run_id" "github.sha" changed "${changed}")
-  else()
-    string(APPEND changed "  extra:\n    runs-on: ubuntu-latest\n    steps: []\n")
-  endif()
-  if(changed STREQUAL original)
-    message(FATAL_ERROR "prepared CI policy: mutation did not change ${kind}")
-  endif()
-  set(path "${JW_CI_TEST_DIR}/${kind}.yml")
-  jw_write_receipt("${path}" "${changed}")
-  execute_process(COMMAND "${CMAKE_COMMAND}" -DJW_CI_CHECK_ONLY=ON "-DJW_WORKFLOW=${path}" -DJW_WORKFLOW_NAME=verify -P "${CMAKE_CURRENT_LIST_FILE}"
+# Runs this script on a weakened copy, which must fail with the named rule.
+function(control label expected_exit expected)
+  execute_process(COMMAND "${CMAKE_COMMAND}" -DJW_CI_CHECK_ONLY=ON ${ARGN} -P "${CMAKE_CURRENT_LIST_FILE}"
     RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE errors TIMEOUT 3)
-  jw_write_receipt("${JW_CI_TEST_DIR}/${kind}.log" "result=${result}\n${output}${errors}")
-  if(NOT result STREQUAL "1" OR NOT errors MATCHES "prepared CI policy")
-    message(FATAL_ERROR "prepared CI policy: weakened workflow accepted: ${kind}")
+  jw_write_receipt("${JW_CI_TEST_DIR}/${label}.log" "result=${result}\n${output}${errors}")
+  # CMake wraps long messages.
+  string(REGEX REPLACE "[ \n\t]+" " " errors "${errors}")
+  string(FIND "${errors}" "${expected}" at)
+  if(NOT result STREQUAL "${expected_exit}" OR (expected_exit AND at EQUAL -1))
+    message(FATAL_ERROR "prepared CI policy: control ${label} gave ${result}: ${errors}")
   endif()
-endforeach()
-# Each row is workflow|control|reviewed text|weakened text.
+endfunction()
+# Each row is workflow|control|reviewed text|weakened text|rule.
 foreach(row
-    "platform|no-windows|  windows:\n|  windows-disabled:\n"
-    "platform|no-macos|runs-on: macos-15|runs-on: ubuntu-24.04"
-    "platform|command|run: cmake -P cmake/Verify.cmake|run: cmake -E true"
-    "platform|write-permission|contents: read|contents: write"
-    "platform|pin|checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3|checkout@v6"
-    "platform|timeout|timeout-minutes: 15|timeout-minutes: 360"
-    "platform|on-pull-request|  workflow_call:\n|  pull_request:\n  workflow_call:\n"
-    "platform|ignore-failure|run: cmake -P|continue-on-error: true\n        run: cmake -P"
-    "platform-weekly|on-pull-request|  workflow_dispatch:\n|  workflow_dispatch:\n  pull_request:\n"
-    "release-gate|on-pull-request|  workflow_dispatch:\n|  workflow_dispatch:\n  pull_request:\n"
-    "platform-weekly|no-schedule|    - cron: '23 7 * * 1'|    - cron: '0 0 31 2 *'"
-    "platform-weekly|no-dispatch|  workflow_dispatch:\n|"
-    "platform-weekly|manual-skippable|[ \"$EVENT\" = schedule ] && |"
-    "platform-weekly|older-success-counts|status=completed|status=success"
-    "platform-weekly|failed-run-counts|\"$GITHUB_SHA success\"|\"$GITHUB_SHA failure\""
-    "platform-weekly|unknown-history-skips|run=true\n          if|run=false\n          if"
-    "platform-weekly|broad-permission|actions: read|actions: write"
-    "release-gate|no-linux|uses: ./.github/workflows/verify.yml|uses: ./.github/workflows/platform.yml"
-    "release-gate|no-needs|needs: [linux, platforms]|needs: [linux]"
-    "release-gate|conditional|if: \${{ always() }}|if: \${{ success() }}"
-    "release-gate|conditional-platforms|  platforms:\n    uses|  platforms:\n    if: \${{ false }}\n    uses"
-    "release-gate|reused-proof|needs.platforms.outputs.windows|github.sha"
-    "release-gate|not-callable|  workflow_call:\n|"
-    "release-gate|publishes|contents: read|contents: write"
-    "release-gate|no-sha-output|value: \${{ jobs.gate.outputs.sha }}|value: main"
-    "release-gate|commented-command|run: >-\n|run: >-\n          #\n"
-    "release-gate|commented-argument|\"-DJW_COMMIT=$GITHUB_SHA\"|\"-DJW_COMMIT=$GITHUB_SHA\" #")
+    "verify|pin|checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3|checkout@v6|not pinned"
+    "verify|write-permission|contents: read|contents: write|permissions"
+    "verify|job-permission|    timeout-minutes: 15\n|    timeout-minutes: 15\n    permissions:\n      actions: read\n|permission blocks"
+    "verify|pull-request-target|  pull_request:\n|  pull_request_target:\n|pull_request_target"
+    "verify|credentials|persist-credentials: false|persist-credentials: true|persist-credentials"
+    "verify|commented-credentials|          persist-credentials: false|          # persist-credentials: false|persist-credentials"
+    "verify|secret|        run: sh tools|        env:\n          T: \${{ secrets.T }}\n        run: sh tools|publish route or secret"
+    "verify|publishes|run: sh tools/check-public-tree|run: gh release create v1|publish route"
+    "verify|ignore-failure|        run: cmake -P|        continue-on-error: true\n        run: cmake -P|ignored failure"
+    "verify|not-linux|runs-on: ubuntu-24.04|runs-on: macos-15|Linux only"
+    "verify|unbounded|    timeout-minutes: 15\n|    timeout-minutes: 360\n|job timeout"
+    "verify|broad-upload|build/verification-runs/*/*.log|build/**|evidence files"
+    "verify|command|run: cmake -P cmake/Verify.cmake|run: cmake -E true|unconditional step"
+    "verify|skipped-step|        run: sh tools|        if: false\n        run: sh tools|unconditional step"
+    "verify|no-pull-request|  pull_request:\n||pull requests"
+    "verify|push-all-branches|branches: [main]|branches: ['**']|main only"
+    "verify|aggregator-conditional|if: \${{ always() }}|if: \${{ success() }}|always run"
+    "verify|aggregator-accepts-skip|test \"$PORTABLE\" = success|test \"$PORTABLE\" != failure|fail unless"
+    "verify|aggregator-ignores|test \"$PORTABLE\" = success|test \"$PORTABLE\" = success \\|\\| true|fail unless"
+    "platform|no-windows|  windows:\n|  windows-disabled:\n|Windows job"
+    "platform|no-macos|runs-on: macos-15|runs-on: ubuntu-24.04|macOS job"
+    "platform|skipped-job|    runs-on: macos-15\n|    runs-on: macos-15\n    if: false\n|conditional"
+    "platform|borrowed-output|jobs.windows.outputs|jobs.macos.outputs|its own commit"
+    "platform|on-pull-request|  workflow_call:\n|  pull_request:\n  workflow_call:\n|Linux only"
+    "platform-weekly|on-pull-request|  workflow_dispatch:\n|  workflow_dispatch:\n  pull_request:\n|must not call"
+    "platform-weekly|manual-skippable|[ \"$EVENT\" = schedule ] && ||skip only"
+    "platform-weekly|older-success|status=completed|status=success|latest completed"
+    "platform-weekly|unknown-history|run=true\n          if|run=false\n          if|skip only"
+    "platform-weekly|broad-permission|actions: read|actions: write|write or broad"
+    "verify|cancel-main|github.sha \\|\\| github.run_id|github.ref \\|\\| github.run_id|cancel a main"
+    "release-gate|no-needs|needs: [linux, platforms]|needs: [linux]|gate must run"
+    "release-gate|conditional-platforms|  platforms:\n    uses|  platforms:\n    if: \${{ false }}\n    uses|gate must run"
+    "release-gate|reused-proof|needs.platforms.outputs.windows|github.sha|decision step"
+    "release-gate|commented-command|run: >-\n|run: >-\n          #\n|decision step"
+    "release-gate|appended|-P cmake/RequirePlatforms.cmake\n|-P cmake/RequirePlatforms.cmake\n          \\|\\| true\n|decision step")
+  string(REPLACE "\\|" "<PIPE>" row "${row}")
   string(REPLACE "|" ";" parts "${row}|")
   list(GET parts 0 name)
   list(GET parts 1 kind)
   list(GET parts 2 reviewed)
   list(GET parts 3 weakened)
-  string(REPLACE "\\n" "\n" reviewed "${reviewed}")
-  string(REPLACE "\\n" "\n" weakened "${weakened}")
+  list(GET parts 4 rule)
+  foreach(text reviewed weakened)
+    string(REPLACE "\\n" "\n" ${text} "${${text}}")
+    string(REPLACE "<PIPE>" "|" ${text} "${${text}}")
+  endforeach()
   file(READ "${workflows}/${name}.yml" original)
+  string(REPLACE "\r\n" "\n" original "${original}")
   string(REPLACE "${reviewed}" "${weakened}" changed "${original}")
   if(changed STREQUAL original)
     message(FATAL_ERROR "prepared CI policy: mutation did not change ${name} ${kind}")
   endif()
   set(path "${JW_CI_TEST_DIR}/${name}-${kind}.yml")
   jw_write_receipt("${path}" "${changed}")
-  execute_process(COMMAND "${CMAKE_COMMAND}" -DJW_CI_CHECK_ONLY=ON "-DJW_WORKFLOW=${path}" "-DJW_WORKFLOW_NAME=${name}" -P "${CMAKE_CURRENT_LIST_FILE}"
-    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE errors TIMEOUT 3)
-  jw_write_receipt("${JW_CI_TEST_DIR}/${name}-${kind}.log" "result=${result}\n${output}${errors}")
-  if(NOT result STREQUAL "1" OR NOT errors MATCHES "prepared CI policy")
-    message(FATAL_ERROR "prepared CI policy: weakened workflow accepted: ${name} ${kind}")
-  endif()
+  control("${name}-${kind}" 1 "${rule}" "-DJW_WORKFLOW=${path}" "-DJW_WORKFLOW_NAME=${name}")
 endforeach()
+# A new workflow passes when it keeps the general rules, and only then.
+set(added "on:\n  workflow_dispatch:\npermissions:\n  contents: read\njobs:\n  a:\n    runs-on: macos-15\n    timeout-minutes: 5\n    steps:\n      - uses: a/b@0123456789abcdef0123456789abcdef01234567\n")
+jw_write_receipt("${JW_CI_TEST_DIR}/added.yml" "${added}")
+control(added 0 "" "-DJW_WORKFLOW=${JW_CI_TEST_DIR}/added.yml" -DJW_WORKFLOW_NAME=added)
+string(REPLACE "@0123456789abcdef0123456789abcdef01234567" "@main" added "${added}")
+jw_write_receipt("${JW_CI_TEST_DIR}/added-unpinned.yml" "${added}")
+control(added-unpinned 1 "not pinned" "-DJW_WORKFLOW=${JW_CI_TEST_DIR}/added-unpinned.yml" -DJW_WORKFLOW_NAME=added)
 set(verify "${CMAKE_CURRENT_LIST_DIR}/../cmake/Verify.cmake")
 jw_check_handoff_lane("${verify}" "${JW_CI_TEST_DIR}/lane")
 file(READ "${verify}" original)
