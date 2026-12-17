@@ -1118,6 +1118,10 @@ static void save_availability(void)
     memcpy(before, machine, sizeof(*before));
     CHECK_ROW("EE-M5", save_export(out, sizeof(out), &written) == JW_NOT_READY && !written);
     CHECK_ROW("EE-M5", save_import(image, sizeof(image)) == JW_NOT_READY);
+    /* Loaded content is checked before the size and the capacity. */
+    CHECK_ROW("EE-M5", save_import(image, sizeof(image) - 1) == JW_NOT_READY);
+    written = 99;
+    CHECK_ROW("EE-M5", save_export(out, sizeof(out) - 1, &written) == JW_NOT_READY && !written);
     CHECK_ROW("EE-M5", !memcmp(out, kept, sizeof(out)) && same_machine(before, machine));
 
     begin();
