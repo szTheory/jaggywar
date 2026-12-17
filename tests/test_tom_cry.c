@@ -271,6 +271,51 @@ int main(void)
     before.devices.dsp_ram[JW_DSP_RAM_WORDS - 1] ^= 1u;
     CHECK(!same_machine(machine, &before));
 
+    /* Forms that read through the device bus reach DSP RAM; forms that
+     * require RAM fault there and change nothing. */
+    static const uint16_t readers[3][2] = {
+        {0x4a91, 0},      /* TST.L (A1) */
+        {0xd091, 0},      /* ADD.L (A1),D0 */
+        {0xb0a9, 0},      /* CMP.L 0(A1),D0 */
+    };
+    for (unsigned i = 0; i < 3; ++i) {
+        store_be(machine->ram + code, 2, readers[i][0]);
+        store_be(machine->ram + code + 2, 2, readers[i][1]);
+        machine->state.pc = code;
+        machine->state.a[1] = dsp_ram;
+        CHECK(jw_machine_advance(machine, 1, &input, &result) == JW_OK && !machine->state.fault);
+    }
+    static const uint16_t ram_only[5][2] = {
+        {0x4291, 0},      /* CLR.L (A1) */
+        {0x5291, 0},      /* ADDQ.L #1,(A1) */
+        {0x8191, 0},      /* OR.L D0,(A1) */
+        {0x48e1, 0x8000}, /* MOVEM.L D0,-(A1) */
+        {0x4cd9, 0x0001}, /* MOVEM.L (A1)+,D0 */
+    };
+    for (unsigned i = 0; i < 5; ++i) {
+        const uint32_t fault_at = i == 3 ? dsp_ram + 4 : dsp_ram + 8;
+        store_be(machine->ram + code, 2, ram_only[i][0]);
+        store_be(machine->ram + code + 2, 2, ram_only[i][1]);
+        machine->state.pc = code;
+        machine->state.a[1] = dsp_ram + 8;
+        CHECK(faults_atomically(machine, &before, fault_at));
+    }
+    /* A guest reaches the last long word and reads the same word back. */
+    store_be(machine->ram + code, 2, 0x22d8); /* MOVE.L (A0)+,(A1)+ */
+    store_be(machine->ram + 0x3100, 4, 0x2468ace0);
+    machine->state.pc = code;
+    machine->state.a[0] = 0x3100;
+    machine->state.a[1] = dsp_end - 4;
+    CHECK(jw_machine_advance(machine, 1, &input, &result) == JW_OK && !machine->state.fault);
+    CHECK(machine->devices.dsp_ram[JW_DSP_RAM_WORDS - 1] == 0x2468ace0 &&
+          machine->devices.dsp_ram[JW_DSP_RAM_WORDS - 2] == 0);
+    store_be(machine->ram + code, 2, 0x2039); /* MOVE.L last,D0 */
+    store_be(machine->ram + code + 2, 4, dsp_end - 4);
+    machine->state.d[0] = 0;
+    machine->state.pc = code;
+    CHECK(jw_machine_advance(machine, 1, &input, &result) == JW_OK &&
+          machine->state.d[0] == 0x2468ace0);
+
     /* The last long word is inside; unaligned, partial and outside stay refused. */
     CHECK(jw_devices_writable(machine, dsp_end - 4, 4, 1));
     CHECK(!jw_devices_writable(machine, dsp_end, 4, 1));
