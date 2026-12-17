@@ -137,8 +137,10 @@ this profile does not qualify analog receiver routing or JOYSTICK mute.
 The holding words, shifters, unconsumed flags and phase are instance-owned.
 Before enable, writes are setup. While active, overwriting an unconsumed channel
 faults rather than guessing an unspecified queue. The right word transfers at
-the first rising half-edge,32*(N+1) virtual ticks; the left at the falling edge,
-64*(N+1), which emits [left,right]. The held word repeats without a replacement.
+the first rising half-edge,32*(N+1) serial clock units; the left at the falling
+edge,64*(N+1), which emits [left,right]. A unit is a virtual tick on profiles 1
+to 4 and a system clock on profile 5, where each transfer happens on the first
+work step that crosses its threshold. The held word repeats without a replacement.
 Mode/divider writes reset phase, discard an incomplete pair, retain holding
 values and rearm both channels as unconsumed; their instruction-end tick skips
 serial decrement. Disable emits nothing; enable restarts a full period. Active
