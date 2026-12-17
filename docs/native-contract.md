@@ -992,6 +992,65 @@ even on failure. NULL buffer with zero size/capacity is a valid unsupported quer
 Non-NULL buffers of zero extent are permitted. Every instance, empty or loaded,
 returns the same unsupported behavior for otherwise valid optional operations.
 
+## Cartridge EEPROM
+
+The behavior below is reachable only on a machine loaded with a cartridge
+handoff, the internal diagnostic path. Every other machine has no EEPROM. The
+part identity (NM93C13/C14) and the console wiring come from the public notes
+named under the table, not from an inspection of a board. Busy lasts a fixed
+number of software ticks and makes no hardware timing claim. The 128 bytes
+last as long as the machine instance: nothing is saved, exported or imported.
+
+In the table, "fault" means the guest fault `JW_FAULT_ADDRESS` at the accessed
+address, with nothing changed, the chip included. "Clock" is one serial clock,
+"pulse" is a chip-select pulse, DI is the chip's data input and DO its data
+output.
+
+| Id | Behavior | Source |
+|----|----------|--------|
+| EE-W1 | A word write to `$F14800` is one clock with DI = bit 0 of the word; the other bits are ignored. | M, T; ignoring the other bits is policy |
+| EE-W2 | A word read of `$F14800` is one clock that supplies no DI, and returns 0. | M, T; the value 0 follows M, kept as policy |
+| EE-W3 | A word read or write of `$F15000` is a pulse; the read returns 0. | M, T; the value 0 follows M, kept as policy |
+| EE-W4 | Bit 0 of a word read of `$F14000` is DO, and 1 also means ready, whatever the joystick output enable holds. | J, M, T; independence of the enable is policy |
+| EE-W5 | A byte or longword access to a strobe, or any access to another address in `$F14800`-`$F15FFF`, is a fault. | Policy |
+| EE-W6 | Without a handoff, accesses to `$F14800` and `$F15000` fault and bit 0 of `$F14000` reads 1. | Policy |
+| EE-C1 | The memory is 64 words of 16 bits. | D |
+| EE-C2 | A command is a start bit of 1, two opcode bits and six address bits, most significant first. | D |
+| EE-C3 | READ (`10 AAAAAA`): DO is 0 after the ninth clock, then each further clock presents one bit, D15 first; D0 stays until a pulse. | D; holding D0 is policy |
+| EE-C4 | Data is clocked out by reading `$F14800`; a write to it during read-out is a fault. | M, T for the reads; the fault is policy |
+| EE-C5 | A read of `$F14800` while a start, command or data bit is expected is a fault. | Policy |
+| EE-C6 | A clock after D0 is a fault; there is no sequential read. | D describes none; the fault is policy |
+| EE-C7 | EWEN (`00 11XXXX`) enables writing and EWDS (`00 00XXXX`) disables it, on the ninth clock; the X bits are ignored. | D; taking effect on the ninth clock is policy |
+| EE-C8 | A clock after EWEN or EWDS and before the pulse is a fault. | Policy; D gives nine clocks as a minimum |
+| EE-C9 | WRITE (`01 AAAAAA`, then D15 to D0): the pulse starts programming; the word needs no prior erase. | D |
+| EE-C10 | ERASE (`11 AAAAAA`): the pulse starts programming and the word becomes `$FFFF`. | D |
+| EE-C11 | ERAL (`00 10XXXX`) makes all words `$FFFF`; WRAL (`00 01XXXX`, then 16 bits) makes all words that value; each starts on the pulse. | D |
+| EE-C12 | A clock after the last bit of WRITE, ERASE, ERAL or WRAL and before the pulse is a fault. | D requires the pulse first; the fault is policy |
+| EE-C13 | With writing disabled, the four programming commands are accepted, their pulse changes nothing and there is no busy time. | D requires EWEN; the absent busy time is policy |
+| EE-C14 | READ works whether writing is enabled or not. | D |
+| EE-C15 | Writing is disabled at power-up. | D |
+| EE-S1 | A pulse is always legal; an incomplete command or data word is discarded with no effect. | D frames commands with chip select; discarding is policy |
+| EE-S2 | A clock before the first pulse after power-up or reset is a fault. | Policy |
+| EE-S3 | A clock with DI = 0 while the start bit is expected is a fault. | D makes the first 1 the start bit; the fault is policy |
+| EE-B1 | After a programming pulse DO is 0 while busy and then 1; no further strobe is needed to see it. | D, J |
+| EE-B2 | Busy lasts 1000 guest ticks (one instruction is one tick) after the pulsing instruction. | Policy, below the 10 ms maximum write time in D |
+| EE-B3 | A clock while busy is a fault; a pulse while busy does nothing. | Policy |
+| EE-B4 | Outside busy time and read-out, DO is 1. | Policy (the line is pulled up) |
+| EE-L1 | All words are `$FFFF` when an instance is created and after content is loaded successfully. | Policy |
+| EE-L2 | Machine reset keeps the words; the serial interface, write enable and busy time return to their power-up state. | Policy; disabled at power-up is D |
+| EE-L3 | The words change when the programming pulse commits; busy only delays the status, so a reset during it keeps the new data. | Policy |
+| EE-L4 | An instruction that is refused or faults changes no chip state, also when it had already clocked the chip. | Policy |
+
+Sources, for facts only:
+
+- D: [NM93C13/C14 datasheet](https://datasheet.sic-components.com/NM93C13%2C14.pdf) (a mirror).
+- J: [jagdox EEPROM tutorial](https://www.mulle-kybernetik.com/jagdox/eeprom.html).
+- M: [MAME Jaguar driver](https://github.com/mamedev/mame/blob/master/src/mame/atari/jaguar.cpp).
+- T: [jaguar-tools at commit 1cb6004](https://github.com/budfolk/jaguar-tools/tree/1cb6004).
+
+"Policy" marks a choice of this project where the sources say nothing or where
+a stricter rule was chosen.
+
 ## Headless probes
 
 The canonical verification command records its registered scope in each build's
