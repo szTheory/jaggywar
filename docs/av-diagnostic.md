@@ -121,25 +121,33 @@ matching hashes or emulator output are not the oracle.
 
 ## Implemented serial raw audio
 
-The selected pre-external-receiver I2S path accepts guest long writes to
-LTXD=$F1A148 (left), RTXD=$F1A14C (right), SCLK=$F1A150 (N0..255),
-SMODE=$F1A154 (0 disabled or5 internal/WS-enabled16-bit mode). Transmit values
-must fit16 bits; unimplemented widths, reads, modes and serial IRQ bits fault
-before changing state. The [profile 5 DSP](native-contract.md#profile-5-dsp) does
-not drive the serial registers yet. PWM and SSTAT readback remain unimplemented.
-With a cartridge handoff only, SMODE also accepts5 with serial interrupt enable
-bits, which transmit like5; see the [native contract](native-contract.md).
+The selected pre-external-receiver I2S path accepts long writes to the transmit
+words LTXD=$F1A148 and RTXD=$F1A14C, SCLK=$F1A150 (N0..255) and
+SMODE=$F1A154 (0 disabled or5 internal/WS-enabled16-bit mode). On profiles 1 to
+4 the guest is the 68000, LTXD plays left and RTXD right, and transmit values
+must fit16 bits. On profile 5, with or without a handoff, LTXD plays right and
+RTXD left, the low16 bits of a transmit write are kept, the
+[DSP](native-contract.md#profile-5-dsp) can drive the transmit words, and SMODE
+also accepts5 with serial interrupt enable bits. Those transmit like5 and latch
+the DSP [sound interrupt](native-contract.md#sound-interrupt). Unimplemented
+widths, reads and modes, and on profiles 1 to 4 the interrupt bits, fault before
+changing state. PWM and SSTAT readback remain unimplemented.
 The [TRM Rev8 pp90–92](https://hillsoftware.com/files/atari/jaguar/jag_v8.pdf)
 defines this guest-programmable serial path. The
 [amended Software Reference V10 p79](https://www.mirari.fr/f3rV?_template=ti-fr)
-explains its I2S labels differ intentionally from external DAC channel labels;
-this profile does not qualify analog receiver routing or JOYSTICK mute.
+explains its I2S labels differ intentionally from external DAC channel labels:
+"left" for $F1A148 (TRM Rev8 p92) is the I2S label, while the DAC outputs are
+swapped. Profile 5 follows the DAC outputs, which is this emulator's reading and
+is not checked on hardware
+([channel order](native-contract.md#channel-order-and-transmit-width)). Neither
+route qualifies analog receiver behavior or JOYSTICK mute.
 
 The holding words, shifters, unconsumed flags and phase are instance-owned.
 Before enable, writes are setup. While active, overwriting an unconsumed channel
-faults rather than guessing an unspecified queue. The right word transfers at
-the first rising half-edge,32*(N+1) serial clock units; the left at the falling
-edge,64*(N+1), which emits [left,right]. A unit is a virtual tick on profiles 1
+faults rather than guessing an unspecified queue. The RTXD word transfers at
+the first rising half-edge,32*(N+1) serial clock units; the LTXD word at the
+falling edge,64*(N+1), which emits [left,right] in the profile's channel order.
+A unit is a virtual tick on profiles 1
 to 4 and a system clock on profile 5, where each transfer happens on the first
 work step that crosses its threshold. The held word repeats without a replacement.
 Mode/divider writes reset phase, discard an incomplete pair, retain holding
@@ -149,7 +157,9 @@ serial keeps STOP idle runnable. Device order is PIT, video, serial after each
 committed work step; an earlier event fault stops later events in that tick.
 
 Signed S16 conversion is an API receiver policy preserving all16 source bits:
-4000/C000 ->[16384,-16384],2000/A000 ->[8192,-24576],8000/FFFF ->[-32768,-1].
+LTXD/RTXD words 4000/C000 give [16384,-16384] on profiles 1 to 4 and
+[-16384,16384] on profile 5; likewise 2000/A000 gives [8192,-24576] or
+[-24576,8192] and 8000/FFFF gives [-32768,-1] or [-1,-32768].
 On profiles 1 to 4 the nominal software transport reference is 3,072,000 virtual
 ticks/sec, unrelated to a physical Jaguar clock. On those profiles the pair
 period is 64*(N+1) ticks and the exact rate is 48000/(N+1); profile 5 follows the
@@ -189,7 +199,7 @@ the reference manual used here does not state it. PAL is not modeled.
 A stereo pair lasts 64*(N+1) system clocks and the exact rate is
 26590906 / (64*(N+1)) Hz. One work step counts as 9 system clocks. That ratio is
 emulator policy, not bus timing. The remainder carries into the next pair, the
-right word is taken at the first step that crosses half a period, and a mode or
+RTXD word is taken at the first step that crosses half a period, and a mode or
 divider write restarts the period.
 
 | N | Before: work steps per pair, rate in Hz | Now: work steps per pair, rate in Hz |

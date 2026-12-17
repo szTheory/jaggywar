@@ -71,6 +71,12 @@ expires after its own period and the next one arrives a full period after the
 write, so the output can have a short silence in between. This was checked with
 the project's own ABI test, not with a real frontend.
 
+A DSP program can produce the sound from the
+[sound interrupt](native-contract.md#sound-interrupt). The word at `0xF1A14C` is
+the left channel and the word at `0xF1A148` the right, whether the DSP or the
+main CPU writes it. This was checked with the project's own ABI test, not with a
+real frontend.
+
 The guest can use the cartridge [EEPROM](native-contract.md#cartridge-eeprom).
 With a handoff loaded, the core offers it as 128 bytes of
 `RETRO_MEMORY_SAVE_RAM`: 64 words, each high byte first, with no header. The
