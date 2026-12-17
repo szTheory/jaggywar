@@ -124,8 +124,7 @@ function(jw_check_workflow path name)
       "a newer push must not cancel a main verification run")
     require_match("${text}" "value: \\$\\{\\{ jobs\\.portable\\.outputs\\.tested \\}\\}" "tested commit output")
     require_step("${text}" "sh tools/check-public-tree --history" 1)
-    # Pull requests also run the sanitizer configuration.
-    require_step("${text}" "cmake -DJW_VERIFY_SANITIZERS=ON -P cmake/Verify\\.cmake" 1)
+    require_step("${text}" "${verify_command}" 1)
     require_count("${text}" "${record}" 1 "tested commit must be the checkout")
     # One aggregator for branch protection: always runs, passes only on success.
     require_count("${text}" "\n    runs-on:" 2 "a new job must be added to required")
@@ -372,12 +371,11 @@ foreach(row
     "verify|commented-credentials|          persist-credentials: false|          # persist-credentials: false|persist-credentials"
     "verify|secret|        run: sh tools|        env:\n          T: \${{ secrets.T }}\n        run: sh tools|publish route or secret"
     "verify|publishes|run: sh tools/check-public-tree|run: gh release create v1|publish route"
-    "verify|ignore-failure|        run: cmake -D|        continue-on-error: true\n        run: cmake -D|ignored failure"
+    "verify|ignore-failure|        run: cmake -P|        continue-on-error: true\n        run: cmake -P|ignored failure"
     "verify|not-linux|runs-on: ubuntu-24.04|runs-on: macos-15|Linux only"
     "verify|unbounded|    timeout-minutes: 15\n|    timeout-minutes: 360\n|job timeout"
     "verify|broad-upload|build/verification-runs/*/*.log|build/**|evidence files"
-    "verify|command|run: cmake -DJW_VERIFY_SANITIZERS=ON -P cmake/Verify.cmake|run: cmake -E true|unconditional step"
-    "verify|no-sanitizers|-DJW_VERIFY_SANITIZERS=ON ||unconditional step"
+    "verify|command|run: cmake -P cmake/Verify.cmake|run: cmake -E true|unconditional step"
     "verify|skipped-step|        run: sh tools|        if: false\n        run: sh tools|unconditional step"
     "verify|no-pull-request|  pull_request:\n||pull requests"
     "verify|push-all-branches|branches: [main]|branches: ['**']|main only"

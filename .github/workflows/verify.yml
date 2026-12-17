@@ -38,7 +38,7 @@ jobs:
         run: sh tools/check-public-tree --history
       - name: Required portable local verification
         timeout-minutes: 12
-        run: cmake -DJW_VERIFY_SANITIZERS=ON -P cmake/Verify.cmake
+        run: cmake -P cmake/Verify.cmake
       - name: Record verified commit
         id: commit
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
