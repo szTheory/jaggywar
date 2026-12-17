@@ -669,6 +669,8 @@ int main(int argc, char **argv)
         CHECK(jw_machine_create(&config, NULL) == JW_INVALID_ARGUMENT);
         config.api_version = 1;
         CHECK(jw_machine_create(&config, &a) == JW_UNSUPPORTED && a == NULL);
+        config.api_version = 2;
+        CHECK(jw_machine_create(&config, &a) == JW_UNSUPPORTED && a == NULL);
         config.api_version = UINT32_MAX;
         CHECK(jw_machine_create(&config, &a) == JW_UNSUPPORTED && a == NULL);
         config.api_version = JW_API_VERSION; config.profile_id = 0;

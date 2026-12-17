@@ -391,6 +391,9 @@ int main(int argc, char **argv)
     config.profile_id = JW_PROFILE_DEVELOPMENT_DIRECT_LOAD;
     if (jw_machine_create(&config, &machine) != JW_UNSUPPORTED || machine != NULL)
         return semantic_mismatch("API v1 did not refuse creation with a null machine output");
+    config.api_version = 2;
+    if (jw_machine_create(&config, &machine) != JW_UNSUPPORTED || machine != NULL)
+        return semantic_mismatch("API v2 did not refuse creation with a null machine output");
     config.api_version = UINT32_MAX;
     if (jw_machine_create(&config, &machine) != JW_UNSUPPORTED || machine != NULL)
         return semantic_mismatch("unknown API version did not refuse creation with a null output");

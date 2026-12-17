@@ -141,6 +141,12 @@ static int development_consumer(int argc, char **argv)
         fprintf(stderr, "installed consumer API v1 refusal mismatch\n");
         return 4;
     }
+    config.api_version = 2;
+    machine = (jw_machine *)(uintptr_t)1;
+    if (jw_machine_create(&config, &machine) != JW_UNSUPPORTED || machine != NULL) {
+        fprintf(stderr, "installed consumer API v2 refusal mismatch\n");
+        return 4;
+    }
     config.api_version = UINT32_MAX;
     machine = (jw_machine *)(uintptr_t)1;
     if (jw_machine_create(&config, &machine) != JW_UNSUPPORTED || machine != NULL) {
