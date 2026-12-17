@@ -1760,6 +1760,169 @@ static int accounting(void)
     return 0;
 }
 
+/* ---- state: split calls, reset and load with the added state ----
+ *
+ * One program of this project's own, run through the public API. The 68000
+ * copies it into local RAM and starts it. It runs a three-pass loop in bank 1
+ * that sums past 32 bits, divides in 16.16 mode, steps a masked pointer, runs
+ * MMULT and stores its results from 3100. */
+
+static const uint16_t state_program[] = {
+    /* Bank 0: R1 = D_FLAGS, R2 = REGPAGE. */
+    0x9801, 0xa100, 0x00f1, 0x9802, 0x4000, 0x0000,
+    /* D_MTXC = 3, D_MTXA = 800, D_MOD = FFFFFFF0, D_DIVCTRL = 1. */
+    0x9804, 0xa104, 0x00f1, 0x8c65, 0xbc85,
+    0x9804, 0xa108, 0x00f1, 0x9805, 0x0800, 0x0000, 0xbc85,
+    0x9804, 0xa118, 0x00f1, 0x9805, 0xfff0, 0xffff, 0xbc85,
+    0x9804, 0xa11c, 0x00f1, 0x8c25, 0xbc85,
+    /* The register matrix 2, 3, 4 to R4 and R5 of bank 1, then select it. */
+    0x9805, 0x0002, 0x0003, 0x90a4, 0x8c85, 0x90a5, 0xbc22,
+    /* R19 = D_FLAGS, R15 = 3000C, R20 = 3 passes, R22 = the loop's address
+     * (MOVE PC,R22; ADDQ #4,R22). */
+    0x9813, 0xa100, 0x00f1, 0x980f, 0x000c, 0x0003, 0x8c74, 0xcc16, 0x0896,
+    /* Loop: four times 8000 * 8000 in one group; RESMAC R7. */
+    0x9806, 0x8000, 0x0000, 0x48c6, 0x50c6, 0x50c6, 0x50c6, 0x4c07,
+    /* R9 = D_MACHI; SAT32S R10. */
+    0x9808, 0xa120, 0x00f1, 0xa509, 0xa80a,
+    /* R12 = 100 / 7 in 16.16; R14 = D_REMAIN. */
+    0x8ceb, 0x980c, 0x0064, 0x0000, 0x556c, 0x980d, 0xa11c, 0x00f1, 0xa5ae,
+    /* ADDQMOD #4,R15; MMULT R4,R3; ADD R3,R16. */
+    0xfc8f, 0xd883, 0x0070,
+    /* Store R12, R14, R9, R10, R15, R16 and R3 from 3100. */
+    0x9811, 0x3100, 0x0000, 0xbe2c, 0x0891, 0xbe2e, 0x0891, 0xbe29, 0x0891,
+    0xbe2a, 0x0891, 0xbe2f, 0x0891, 0xbe30, 0x0891, 0xbe23, 0x0891,
+    /* Bank 0 counts the pass in R30, then bank 1 again. */
+    0x8c12, 0xbe72, 0x083e, 0xbc22,
+    /* SUBQ #1,R20; JUMP NE,(R22); NOP. */
+    0x1834, 0xd2c1, 0xe400,
+    /* MOVEFA R30,R23; STORE R23,(R17); stop through D_CTRL. */
+    0x97d7, 0xbe37, 0x9818, 0xa114, 0x00f1, 0x8c19, 0xbf19, 0xe400, 0xe400
+};
+
+/* 3100 on, computed by hand: 6553600 / 7 = E4924 remainder 4; four times
+ * 40000000 has 1 above bit 31, which SAT32S clamps to 7FFFFFFF; 3000C stepped
+ * three times inside its 16 bytes is 30008; MMULT is 2*5 + 3*6 + 4*7 = 38 and
+ * three of them are A8; three passes. */
+static const uint32_t state_results[8] = {
+    0x000e4924u, 4, 1, 0x7fffffffu, 0x30008u, 0xa8u, 0x38u, 3
+};
+
+#define STATE_PADDINGS 9u
+#define STATE_STEPS 200u
+
+/* The guest, with `padding` NOPs ahead of the program. */
+static void build_state(guest *g, unsigned padding)
+{
+    uint16_t words[STATE_PADDINGS + COUNT(state_program) + 1];
+    unsigned count = 0;
+    while (count < padding) words[count++] = NOP_WORD;
+    for (unsigned i = 0; i < COUNT(state_program); ++i) words[count++] = state_program[i];
+    if (count & 1u) words[count++] = NOP_WORD;
+    memset(g, 0, sizeof(*g));
+    for (unsigned i = 0; i < count; i += 2)
+        emit_move_long(g, (uint32_t)words[i] << 16 | words[i + 1], RAM + 2 * i);
+    for (unsigned k = 0; k < 3; ++k) emit_move_long(g, 5 + k, RAM + 0x800 + 4 * k);
+    emit_move_long(g, 0x00050005, 0xf1a10c);
+    emit_move_long(g, RAM, 0xf1a110);
+    emit_move_long(g, 1, 0xf1a114);
+    emit(g, 0x60fe); /* BRA.S itself */
+}
+
+/* Advance to STATE_STEPS in calls of `budget` steps. */
+static int run_state(jw_machine *machine, uint32_t budget)
+{
+    while (machine->state.total_steps < STATE_STEPS) {
+        const uint32_t left = STATE_STEPS - (uint32_t)machine->state.total_steps;
+        if (step(machine, budget < left ? budget : left) != JW_OK || machine->state.fault) return 0;
+    }
+    return 1;
+}
+
+static int state_finished(const jw_machine *machine)
+{
+    if (machine->state.fault || machine->dsp.go) return 0;
+    for (unsigned i = 0; i < COUNT(state_results); ++i)
+        if (long_at(machine, 0x3100 + 4 * i) != state_results[i]) return 0;
+    return 1;
+}
+
+static int bank1_filled(const jw_dsp *d)
+{
+    for (unsigned i = 0; i < 32; ++i)
+        if (d->bank1[i]) return 1;
+    return 0;
+}
+
+/* Every part of the added state holds something. */
+static int added_state_set(const jw_dsp *d)
+{
+    return bank1_filled(d) && d->regpage && d->acc_hi && d->mtxc && d->mtxa && d->mod &&
+        d->divctrl && d->remain && d->last_ls;
+}
+
+static int split_calls(void)
+{
+    static guest g;
+    static const uint32_t budgets[2] = {7, 1000000};
+    int banked = 0, grouped = 0, pending = 0, accessed = 0;
+    jw_machine *single = create(), *machine = create();
+    CHECK(single && machine);
+    for (unsigned padding = 0; padding < STATE_PADDINGS; ++padding) {
+        build_state(&g, padding);
+        CHECK(load(single, &g));
+        while (single->state.total_steps < STATE_STEPS) {
+            CHECK(step(single, 1) == JW_OK && !single->state.fault);
+            if (!single->dsp.go) continue;
+            banked |= single->dsp.regpage && !single->dsp.imask;
+            grouped |= single->dsp.mac != 0;
+            pending |= single->dsp.slot != 0;
+            accessed |= single->dsp.last_ls != 0;
+        }
+        CHECK(state_finished(single) && bank1_filled(&single->dsp));
+        for (unsigned i = 0; i < COUNT(budgets); ++i) {
+            CHECK(load(machine, &g) && run_state(machine, budgets[i]));
+            CHECK(state_finished(machine) && same_machine(machine, single));
+            CHECK(!memcmp(machine->ram, single->ram, sizeof(machine->ram)));
+        }
+    }
+    CHECK(banked && grouped && pending && accessed);
+    jw_machine_destroy(single);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* Reset, or load, from a stop with all the added state set: nothing of the DSP
+ * is left, and the replay is a fresh machine's. */
+static int cleared_state(int reload)
+{
+    static guest g;
+    static const jw_dsp zero;
+    jw_machine *fresh = create(), *machine = create();
+    int found = 0;
+    CHECK(fresh && machine);
+    for (unsigned padding = 0; padding < STATE_PADDINGS && !found; ++padding) {
+        build_state(&g, padding);
+        CHECK(load(machine, &g));
+        while (!found && machine->state.total_steps < STATE_STEPS) {
+            CHECK(step(machine, 1) == JW_OK && !machine->state.fault);
+            found = added_state_set(&machine->dsp);
+        }
+    }
+    CHECK(found && machine->dsp.go);
+    CHECK(reload ? load(machine, &g) : jw_machine_reset(machine) == JW_OK);
+    CHECK(!memcmp(&machine->dsp, &zero, sizeof(zero)));
+    CHECK(load(fresh, &g) && run_state(fresh, 1000000) && state_finished(fresh));
+    CHECK(run_state(machine, 1000000) && same_machine(machine, fresh));
+    jw_machine_destroy(fresh);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+static int state(void)
+{
+    return split_calls() || cleared_state(0) || cleared_state(1);
+}
+
 /* ---- negative controls ---- */
 
 /* The unchanged core check passes and the changed row must not. */
@@ -1774,7 +1937,8 @@ static int planted(row changed, const char *what)
 static const struct {
     const char *name;
     int (*run)(void);
-} groups[] = {{"core", core}, {"alu", alu}, {"memory", memory}, {"math", math}};
+} groups[] = {{"core", core}, {"alu", alu}, {"memory", memory}, {"math", math},
+                {"state", state}};
 
 int main(int argc, char **argv)
 {
