@@ -11,13 +11,22 @@
 /* Where the sound (I2S) interrupt, source 1, enters (pp.38-39). */
 #define JW_DSP_SOUND_VECTOR (JW_DSP_RAM_BASE + UINT32_C(0x10))
 
+/* Registers only the DSP's own loads and stores reach (pp.109, 111). */
+#define JW_DSP_MTXC_ADDRESS UINT32_C(0xf1a104)
+#define JW_DSP_MTXA_ADDRESS UINT32_C(0xf1a108)
+#define JW_DSP_MOD_ADDRESS UINT32_C(0xf1a118)
+/* D_DIVCTRL when written and D_REMAIN when read. */
+#define JW_DSP_DIVIDE_ADDRESS UINT32_C(0xf1a11c)
+#define JW_DSP_MACHI_ADDRESS UINT32_C(0xf1a120)
+
 enum { DSP_Z = 1, DSP_C = 2, DSP_N = 4 };
 /* The other D_FLAGS bits that are modeled (pp.108-109). */
 enum { DSP_IMASK = 8, DSP_ENABLE = 32, DSP_CLEAR_LATCH = 0x400, DSP_REGPAGE = 0x4000 };
 enum {
     OP_ADD = 0, OP_ADDC = 1, OP_ADDQ = 2, OP_ADDQT = 3, OP_SUB = 4, OP_SUBC = 5, OP_SUBQ = 6,
     OP_SUBQT = 7, OP_NEG = 8, OP_AND = 9, OP_OR = 10, OP_XOR = 11, OP_NOT = 12, OP_BTST = 13,
-    OP_BSET = 14, OP_BCLR = 15, OP_IMULTN = 18, OP_RESMAC = 19, OP_IMACN = 20, OP_ABS = 22,
+    OP_BSET = 14, OP_BCLR = 15, OP_MULT = 16, OP_IMULT = 17, OP_DIV = 21, OP_SUBQMOD = 32,
+    OP_SAT16S = 33, OP_SAT32S = 42, OP_ADDQMOD = 63, OP_IMULTN = 18, OP_RESMAC = 19, OP_IMACN = 20, OP_ABS = 22,
     OP_SH = 23, OP_SHLQ = 24, OP_SHRQ = 25, OP_SHA = 26, OP_SHARQ = 27, OP_ROR = 28,
     OP_RORQ = 29, OP_CMP = 30, OP_CMPQ = 31, OP_MOVE = 34, OP_MOVEQ = 35, OP_MOVETA = 36,
     OP_MOVEFA = 37, OP_MOVEI = 38, OP_MIRROR = 48, OP_MOVE_PC = 51, OP_MTOI = 55,
@@ -97,6 +106,24 @@ static int condition_holds(uint32_t condition, uint32_t flags)
 static uint32_t product(uint32_t a, uint32_t b)
 {
     return (((a & 0xffffu) ^ 0x8000u) - 0x8000u) * (((b & 0xffffu) ^ 0x8000u) - 0x8000u);
+}
+
+/* The 40-bit accumulator in the low bits of 64, so that adding wraps without
+ * overflowing (p.99). */
+static uint64_t accumulator(const jw_dsp *d)
+{
+    return (uint64_t)d->acc_hi << 32 | d->acc;
+}
+
+static void set_accumulator(jw_dsp *d, uint64_t value)
+{
+    d->acc = (uint32_t)value;
+    d->acc_hi = (uint32_t)(value >> 32) & 0xffu;
+}
+
+static uint64_t sign_extended(uint32_t value)
+{
+    return value >> 31 ? UINT64_C(0xffffffff00000000) | value : value;
 }
 
 /* The byte address of a load or store. The immediate counts long words (p.103);
@@ -352,21 +379,81 @@ static int dsp_step(jw_machine *machine)
         r[reg2] = result;
         break;
     }
+    case OP_ADDQMOD:
+    case OP_SUBQMOD: {
+        /* Bits set in D_MOD keep their value; the carry or borrow is taken
+         * before the mask (pp.99, 101, 108). Reading a field of 0 as 32 is
+         * emulator policy. */
+        const uint32_t n = reg1 ? reg1 : 32u, value = r[reg2];
+        const int add = opcode == OP_ADDQMOD;
+        const uint32_t sum = add ? value + n : value - n;
+        result = (value & d->mod) | (sum & ~d->mod);
+        d->flags = result_flags(result, add ? sum < value : n > value);
+        r[reg2] = result;
+        break;
+    }
+    case OP_MULT:
+        /* Unsigned 16 by 16. TRM leaves C undefined; the amended Software
+         * Reference V10 (p.97) sets it when the result is not 0. The
+         * accumulator is left alone by MULT and IMULT: emulator policy. */
+        result = (r[reg1] & 0xffffu) * (r[reg2] & 0xffffu);
+        d->flags = result_flags(result, result != 0);
+        r[reg2] = result;
+        break;
+    case OP_IMULT:
+        /* C is bit 31 of the old destination (V10 p.93). */
+        result = product(r[reg1], r[reg2]);
+        d->flags = result_flags(result, r[reg2] >> 31 != 0);
+        r[reg2] = result;
+        break;
     case OP_IMULTN:
-        d->acc = product(r[reg1], r[reg2]);
-        /* The manual leaves C undefined; clearing it is emulator policy. */
-        d->flags = result_flags(d->acc, 0);
+        result = product(r[reg1], r[reg2]);
+        set_accumulator(d, sign_extended(result));
+        d->flags = result_flags(result, r[reg2] >> 31 != 0);
         d->mac = 1;
         break;
     case OP_IMACN:
         if (!d->mac) goto unsupported;
-        d->acc += product(r[reg1], r[reg2]);
+        set_accumulator(d, accumulator(d) + sign_extended(product(r[reg1], r[reg2])));
         break;
     case OP_RESMAC:
         if (!d->mac || reg1) goto unsupported;
         r[reg2] = d->acc;
         d->mac = 0;
         break;
+    case OP_SAT16S:
+        /* -32768 to 32767, N cleared (p.106). Clearing C, which the manual
+         * leaves undefined, is emulator policy here and in SAT32S. */
+        if (reg1) goto unsupported;
+        result = r[reg2];
+        if (result + 0x8000u > 0xffffu) result = result >> 31 ? 0xffff8000u : 0x7fffu;
+        d->flags = result ? 0u : DSP_Z;
+        r[reg2] = result;
+        break;
+    case OP_SAT32S: {
+        /* The accumulator's top 8 bits above the register, clamped to signed
+         * 32 bits; the accumulator stays (pp.99, 106). */
+        if (reg1) goto unsupported;
+        const uint32_t sign = r[reg2] >> 31 ? 0xffu : 0u;
+        result = r[reg2];
+        if (d->acc_hi != sign) result = d->acc_hi & 0x80u ? 0x80000000u : 0x7fffffffu;
+        d->flags = result_flags(result, 0);
+        r[reg2] = result;
+        break;
+    }
+    case OP_DIV: {
+        /* Unsigned, 32 by 32 or with D_DIVCTRL bit 0 in 16.16, flags unchanged
+         * (pp.42, 61, 102). Finishing at once, keeping the true remainder and
+         * refusing a quotient over 32 bits are emulator policy. */
+        const uint32_t divisor = r[reg1];
+        if (!divisor) return dsp_fault(machine, JW_FAULT_DIVIDE_BY_ZERO, pc, op, 1);
+        const uint64_t dividend = (uint64_t)r[reg2] << (d->divctrl ? 16 : 0);
+        const uint64_t quotient = dividend / divisor;
+        if (quotient >> 32) goto unsupported;
+        d->remain = (uint32_t)(dividend % divisor);
+        r[reg2] = (uint32_t)quotient;
+        break;
+    }
     case OP_MOVEQ:
         r[reg2] = reg1;
         break;
@@ -414,10 +501,16 @@ static int dsp_step(jw_machine *machine)
             /* The registers take long accesses only: emulator policy. */
             goto bad_address;
         } else if (!store) {
-            if (address != JW_DSP_FLAGS_ADDRESS) goto bad_address;
-            /* The clear bit reads 0. */
-            r[reg2] = d->flags | (d->imask ? DSP_IMASK : 0u) | (d->enable ? DSP_ENABLE : 0u) |
-                (d->regpage ? DSP_REGPAGE : 0u);
+            if (address == JW_DSP_FLAGS_ADDRESS)
+                /* The clear bit reads 0. */
+                r[reg2] = d->flags | (d->imask ? DSP_IMASK : 0u) |
+                    (d->enable ? DSP_ENABLE : 0u) | (d->regpage ? DSP_REGPAGE : 0u);
+            else if (address == JW_DSP_DIVIDE_ADDRESS)
+                r[reg2] = d->remain;
+            else if (address == JW_DSP_MACHI_ADDRESS)
+                /* The top 8 bits, sign-extended (p.111). */
+                r[reg2] = d->acc_hi & 0x80u ? d->acc_hi | 0xffffff00u : d->acc_hi;
+            else goto bad_address;
         } else if (address == JW_DSP_CTRL_ADDRESS && !r[reg2]) {
             /* The DSP stops itself. Stopping at once, dropping a pending jump
              * and clearing the program counter are emulator policy; on the
@@ -429,6 +522,23 @@ static int dsp_step(jw_machine *machine)
              * policy. */
             if (r[reg2] & ~JW_DSP_FLAGS_MASK) goto bad_address;
             write_flags(d, r[reg2]);
+        } else if (address == JW_DSP_MTXC_ADDRESS) {
+            /* Refusing the values these registers do not define is emulator
+             * policy. */
+            if (r[reg2] & ~UINT32_C(0x1f)) goto bad_address;
+            d->mtxc = r[reg2];
+        } else if (address == JW_DSP_MTXA_ADDRESS) {
+            /* A long in the low 4K of local RAM (p.141), as an offset or a full
+             * address. */
+            const uint32_t offset = r[reg2] >= JW_DSP_RAM_BASE ? r[reg2] - JW_DSP_RAM_BASE : r[reg2];
+            if (offset & ~UINT32_C(0xffc)) goto bad_address;
+            d->mtxa = offset;
+        } else if (address == JW_DSP_MOD_ADDRESS) {
+            d->mod = r[reg2];
+        } else if (address == JW_DSP_DIVIDE_ADDRESS) {
+            /* Bit 0 (p.61; the DSP page 111 prints bit 1). */
+            if (r[reg2] > 1u) goto bad_address;
+            d->divctrl = r[reg2];
         } else if ((address == JW_LTXD_ADDRESS || address == JW_RTXD_ADDRESS) &&
                    jw_devices_writable(machine, address, 4, r[reg2]))
             jw_devices_write(machine, &machine->state, address, 4, r[reg2]);
