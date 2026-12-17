@@ -553,7 +553,8 @@ and stores D_FLAGS with bit 3 clear and bit 10 set to clear IMASK and the latch
 and to restore Z, C and N. It may do that store in the delay slot of its return
 jump. There is one register bank, so a handler keeps its own registers. A DSP
 that stops itself inside a handler keeps IMASK set until a zero write to
-D_FLAGS, reset or load. `interrupt_entries` counts 68000 entries only.
+D_FLAGS, a D_FLAGS store with bit 3 clear by a restarted program, reset or load.
+`interrupt_entries` counts 68000 entries only.
 
 A handler on the falling edge writes both transmit words after pair k, and they
 are heard in pair k+1. At a rising edge one word of the pair has just been taken
