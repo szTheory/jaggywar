@@ -280,6 +280,38 @@ get_property(receipt GLOBAL PROPERTY JW_RUN_RECEIPT)
 string(JSON canonical_run_id GET "${receipt}" run_id)
 jw_run_stage(tool-ctest-version "${JW_CTEST}" --version)
 
+# Handoff lane (CI-01): the cartridge handoff option in its own tree, so the
+# option-off core below stays the one every other check tests. The cheap source
+# checks run before anything compiles. It adds no per-configuration receipt field.
+if(verify_libretro)
+  set(handoff_binary "${JW_SOURCE}/build/verify-handoff")
+  # "selected" is the -R alternation; the remaining names must be what ran.
+  function(jw_verify_handoff_tests stage selected)
+    set(expected ${ARGN})
+    jw_run_stage("${stage}" "${JW_CTEST}" --test-dir "${handoff_binary}" -C Release
+      --output-on-failure --no-tests=error --timeout 60 -R "^(${selected})$")
+    foreach(stream stdout stderr)
+      file(SIZE "${run_dir}/${stage}.${stream}.log" size)
+      if(size GREATER 1048576)
+        message(FATAL_ERROR "verification stage: bounded CTest output required")
+      endif()
+      file(READ "${run_dir}/${stage}.${stream}.log" ${stream} LIMIT 1048577)
+    endforeach()
+    jw_gameplay_ctest_names("${stdout}" "${stderr}" "${expected}" executed)
+  endfunction()
+  jw_run_stage(handoff-configure "${CMAKE_COMMAND}" -S "${JW_SOURCE}" -B "${handoff_binary}"
+    -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DJW_BUILD_LIBRETRO=ON -DJW_LIBRETRO_CARTRIDGE_HANDOFF=ON
+    "-DJW_VERIFICATION_RUN_ID=${canonical_run_id}" "-DJW_REBUILD_DEVELOPMENT_GUEST=${JW_REBUILD_DEVELOPMENT_GUEST}"
+    "-DJW_GUEST_TOOLS_DIR=${JW_GUEST_TOOLS_DIR}")
+  jw_verify_handoff_tests(handoff-policy "jw_prepared_ci|jw_support_docs|jw_gitattributes"
+    jw_prepared_ci jw_support_docs jw_gitattributes)
+  jw_run_stage(handoff-build "${CMAKE_COMMAND}" --build "${handoff_binary}" --config Release
+    --target jaggywar_libretro jw-test-libretro jw-test-libretro-handoff jaggywar-wrap-guest jw-test-game)
+  # -R matches only the two libretro tests; CTest adds jw_catch_guest_rebuild.
+  jw_verify_handoff_tests(handoff-ctest "jw_libretro_gameplay|jw_libretro_cartridge_handoff"
+    jw_catch_guest_rebuild jw_libretro_gameplay jw_libretro_cartridge_handoff)
+endif()
+
 set(configurations Debug Release)
 if(JW_VERIFY_SANITIZERS)
   list(APPEND configurations Sanitize)
