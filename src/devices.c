@@ -206,7 +206,7 @@ void jw_devices_write(jw_machine *machine,jw_state *candidate,uint32_t address,u
     else if(address==0xf0210c) machine->devices.gpu_data_org=value;
     else if(address==JW_DSP_END_ADDRESS) machine->dsp.data_org=value;
     else if(address==JW_DSP_FLAGS_ADDRESS) /* Only zero: the latch stays. */
-        machine->dsp.flags=machine->dsp.imask=machine->dsp.enable=0;
+        machine->dsp.flags=machine->dsp.imask=machine->dsp.enable=machine->dsp.regpage=0;
     else if(address==JW_DSP_PC_ADDRESS) machine->dsp.pc=value;
     else if(address==JW_DSP_CTRL_ADDRESS) machine->dsp.go=value;
     else if(address>=JW_DSP_RAM_BASE && address-JW_DSP_RAM_BASE<4u*JW_DSP_RAM_WORDS)

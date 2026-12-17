@@ -262,8 +262,9 @@ static int arithmetic_vectors(void)
         {ADDQ_(0, 2), 0, 10, ALL_FLAGS, 42, 0},
         {SUBQ_(0, 2), 0, 100, ALL_FLAGS, 68, 0},
         {SUBQ_(0, 2), 0, 31, 0, 0xffffffffu, C | N},
-        /* BSET and BCLR: the field is the bit number. The manual leaves C
-         * undefined; clearing it is emulator policy, not a hardware fact. */
+        /* BSET and BCLR: the field is the bit number. TRM leaves C undefined;
+         * it follows the amended Software Reference V10 pp.91-92, unchecked on
+         * hardware. */
         {BSET_(0, 2), 0, 0, ALL_FLAGS, 1, 0},
         {BSET_(31, 2), 0, 0, 0, 0x80000000u, N},
         {BSET_(31, 2), 0, 0, ALL_FLAGS, 0x80000000u, N},

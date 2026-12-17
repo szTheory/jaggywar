@@ -29,8 +29,9 @@ enum {
 #define JW_DSP_RAM_BASE UINT32_C(0xf1b000)
 #define JW_DSP_RAM_WORDS UINT32_C(2048)
 /* The D_FLAGS bits the emulator accepts in a write: Z, C, N, IMASK, the sound
- * interrupt enable (5) and its latch clear (10) (TRM rev. 8 pp.108-109). */
-#define JW_DSP_FLAGS_MASK UINT32_C(0x042f)
+ * interrupt enable (5), its latch clear (10) and REGPAGE (14) (TRM rev. 8
+ * pp.108-109). */
+#define JW_DSP_FLAGS_MASK UINT32_C(0x442f)
 /* The serial transmit words. TRM rev. 8 p.92 calls them left and right. */
 #define JW_LTXD_ADDRESS UINT32_C(0xf1a148)
 #define JW_RTXD_ADDRESS UINT32_C(0xf1a14c)
@@ -72,9 +73,11 @@ typedef struct jw_devices {
  * and its pending latch (pp.108-111). ALU results overwrite flags, so these are
  * kept apart from it. acc is the multiply-accumulate sum; only its low 32 bits
  * can be read, so 32 are kept (emulator policy). mac is 1 while an IMULTN group
- * is open. */
+ * is open. r is register bank 0 and bank1 the other; regpage is D_FLAGS bit 14
+ * (pp.42-43). */
 typedef struct jw_dsp {
     uint32_t r[32], pc, flags, go, slot, target, data_org, imask, enable, latch, acc, mac;
+    uint32_t bank1[32], regpage;
     uint32_t ram[JW_DSP_RAM_WORDS];
 } jw_dsp;
 

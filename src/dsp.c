@@ -12,10 +12,12 @@
 
 enum { DSP_Z = 1, DSP_C = 2, DSP_N = 4 };
 /* The other D_FLAGS bits that are modeled (pp.108-109). */
-enum { DSP_IMASK = 8, DSP_ENABLE = 32, DSP_CLEAR_LATCH = 0x400 };
+enum { DSP_IMASK = 8, DSP_ENABLE = 32, DSP_CLEAR_LATCH = 0x400, DSP_REGPAGE = 0x4000 };
 enum {
-    OP_ADD = 0, OP_ADDQ = 2, OP_SUBQ = 6, OP_BSET = 14, OP_BCLR = 15, OP_IMULTN = 18,
-    OP_RESMAC = 19, OP_IMACN = 20, OP_MOVEQ = 35, OP_MOVEI = 38,
+    OP_ADD = 0, OP_ADDC = 1, OP_ADDQ = 2, OP_ADDQT = 3, OP_SUB = 4, OP_SUBC = 5, OP_SUBQ = 6,
+    OP_SUBQT = 7, OP_NEG = 8, OP_AND = 9, OP_OR = 10, OP_XOR = 11, OP_NOT = 12, OP_BTST = 13,
+    OP_BSET = 14, OP_BCLR = 15, OP_IMULTN = 18, OP_RESMAC = 19, OP_IMACN = 20, OP_ABS = 22,
+    OP_CMP = 30, OP_CMPQ = 31, OP_MOVEQ = 35, OP_MOVEI = 38,
     OP_LOAD = 41, OP_STORE = 47, OP_JUMP = 52, OP_JR = 53, OP_NOP = 57
 };
 /* The condition codes the manual defines; it reserves the others (p.41). */
@@ -76,6 +78,7 @@ static void write_flags(jw_dsp *d, uint32_t value)
     d->flags = value & (DSP_Z | DSP_C | DSP_N);
     if (!(value & DSP_IMASK)) d->imask = 0;
     d->enable = value & DSP_ENABLE ? 1u : 0u;
+    d->regpage = value & DSP_REGPAGE ? 1u : 0u;
     if (value & DSP_CLEAR_LATCH) d->latch = 0;
 }
 
@@ -102,6 +105,7 @@ static int dsp_step(jw_machine *machine)
     jw_dsp *d = &machine->dsp;
     const uint32_t pc = d->pc;
     uint32_t op, opcode, reg1, reg2, next, result, address;
+    uint32_t *r;
 
     if ((d->data_org & JW_DSP_BIG_INSTR) != JW_DSP_BIG_INSTR)
         return dsp_fault(machine, JW_FAULT_STATUS, JW_DSP_END_ADDRESS, 0, 0);
@@ -110,6 +114,10 @@ static int dsp_step(jw_machine *machine)
     /* Taken between instructions, never before a pending delay slot or inside a
      * multiply-accumulate group. */
     if (d->latch && d->enable && !d->imask && !d->slot && !d->mac) return enter_interrupt(machine);
+    /* IMASK forces bank 0; otherwise REGPAGE chooses (pp.42-43). Interrupt
+     * entry above always uses bank 0. A change takes effect with the next
+     * instruction; modeling no pipeline delay is emulator policy. */
+    r = d->imask || !d->regpage ? d->r : d->bank1;
     op = word_at(d, pc);
     opcode = op >> 10; reg1 = (op >> 5) & 31u; reg2 = op & 31u;
     next = pc + 2u;
@@ -129,80 +137,149 @@ static int dsp_step(jw_machine *machine)
 
     switch (opcode) {
     case OP_ADD:
-        result = d->r[reg2] + d->r[reg1];
-        d->flags = result_flags(result, result < d->r[reg1]);
-        d->r[reg2] = result;
-        break;
-    case OP_ADDQ:
-    case OP_SUBQ: {
-        /* The immediate is 1 to 32 (p.101). Reading an encoded 0 as 32 is
-         * assumed; the manual does not state the encoding. */
-        const uint32_t n = reg1 ? reg1 : 32u, value = d->r[reg2];
-        result = opcode == OP_ADDQ ? value + n : value - n;
-        d->flags = result_flags(result, opcode == OP_ADDQ ? result < value : n > value);
-        d->r[reg2] = result;
+    case OP_ADDC: {
+        const uint64_t sum = (uint64_t)r[reg2] + r[reg1] +
+            (opcode == OP_ADDC && d->flags & DSP_C ? 1u : 0u);
+        result = (uint32_t)sum;
+        d->flags = result_flags(result, sum >> 32 != 0);
+        r[reg2] = result;
         break;
     }
+    case OP_SUB:
+    case OP_SUBC:
+    case OP_CMP: {
+        /* SUBC's borrow is taken wider than 32 bits, so that FFFFFFFF with a
+         * carry in still borrows (p.108). */
+        const uint32_t borrow = opcode == OP_SUBC && d->flags & DSP_C ? 1u : 0u;
+        result = r[reg2] - r[reg1] - borrow;
+        d->flags = result_flags(result, (uint64_t)r[reg2] < (uint64_t)r[reg1] + borrow);
+        if (opcode != OP_CMP) r[reg2] = result;
+        break;
+    }
+    case OP_CMPQ: {
+        /* The field is -16 to 15 (p.102). */
+        const uint32_t n = (reg1 ^ 16u) - 16u;
+        d->flags = result_flags(r[reg2] - n, n > r[reg2]);
+        break;
+    }
+    case OP_ADDQ:
+    case OP_ADDQT:
+    case OP_SUBQ:
+    case OP_SUBQT: {
+        /* The immediate is 1 to 32 (p.101). Reading an encoded 0 as 32 is
+         * assumed; the manual does not state the encoding. The T forms keep the
+         * flags. */
+        const uint32_t n = reg1 ? reg1 : 32u, value = r[reg2];
+        const int add = opcode == OP_ADDQ || opcode == OP_ADDQT;
+        result = add ? value + n : value - n;
+        if (opcode == OP_ADDQ || opcode == OP_SUBQ)
+            d->flags = result_flags(result, add ? result < value : n > value);
+        r[reg2] = result;
+        break;
+    }
+    case OP_NEG:
+        if (reg1) goto unsupported;
+        result = 0u - r[reg2];
+        d->flags = result_flags(result, r[reg2] != 0);
+        r[reg2] = result;
+        break;
+    case OP_AND:
+    case OP_OR:
+    case OP_XOR: {
+        /* TRM leaves C undefined; the amended Software Reference V10
+         * (pp.91, 98, 104) gives bit 31 of both operands. */
+        const uint32_t both = r[reg1] & r[reg2];
+        result = opcode == OP_AND ? both
+            : opcode == OP_OR ? r[reg2] | r[reg1] : r[reg2] ^ r[reg1];
+        d->flags = result_flags(result, both >> 31 != 0);
+        r[reg2] = result;
+        break;
+    }
+    case OP_NOT:
+        if (reg1) goto unsupported;
+        /* C unless the operand was 0 (V10 p.98; TRM leaves it undefined). */
+        result = ~r[reg2];
+        d->flags = result_flags(result, r[reg2] != 0);
+        r[reg2] = result;
+        break;
+    case OP_BTST:
     case OP_BSET:
     case OP_BCLR: {
-        /* The first field is the bit number. The manual leaves C undefined
-         * after these; clearing it is emulator policy. */
-        const uint32_t bit = UINT32_C(1) << reg1;
-        result = opcode == OP_BSET ? d->r[reg2] | bit : d->r[reg2] & ~bit;
-        d->flags = result_flags(result, 0);
-        d->r[reg2] = result;
+        /* The first field is the bit number. TRM leaves C, and for BTST N,
+         * undefined. V10 (pp.91-92) prints (1<<n) & dst.31 for BSET and BTST,
+         * read here as bit 31 of the mask and of the register, and dst.31 for
+         * BCLR. */
+        const uint32_t bit = UINT32_C(1) << reg1, value = r[reg2];
+        if (opcode == OP_BTST) {
+            d->flags = (value & bit ? 0u : DSP_Z) |
+                ((value & bit) >> 31 ? DSP_N | DSP_C : 0u);
+            break;
+        }
+        result = opcode == OP_BSET ? value | bit : value & ~bit;
+        d->flags = result_flags(result, (opcode == OP_BSET ? value & bit : value) >> 31 != 0);
+        r[reg2] = result;
+        break;
+    }
+    case OP_ABS: {
+        /* 80000000 stays, with N and C set (p.44). */
+        const uint32_t negative = r[reg2] >> 31;
+        if (reg1) goto unsupported;
+        result = negative ? 0u - r[reg2] : r[reg2];
+        d->flags = result_flags(result, (int)negative);
+        r[reg2] = result;
         break;
     }
     case OP_IMULTN:
-        d->acc = product(d->r[reg1], d->r[reg2]);
+        d->acc = product(r[reg1], r[reg2]);
         /* The manual leaves C undefined; clearing it is emulator policy. */
         d->flags = result_flags(d->acc, 0);
         d->mac = 1;
         break;
     case OP_IMACN:
         if (!d->mac) goto unsupported;
-        d->acc += product(d->r[reg1], d->r[reg2]);
+        d->acc += product(r[reg1], r[reg2]);
         break;
     case OP_RESMAC:
         if (!d->mac || reg1) goto unsupported;
-        d->r[reg2] = d->acc;
+        r[reg2] = d->acc;
         d->mac = 0;
         break;
     case OP_MOVEQ:
-        d->r[reg2] = reg1;
+        r[reg2] = reg1;
         break;
     case OP_MOVEI:
         if (reg1) goto unsupported;
         if (!local(pc + 2u, 2) || !local(pc + 4u, 2))
             return dsp_fault(machine, JW_FAULT_ADDRESS, pc, op, 1);
         /* Low word first, whatever D_END says (p.60, p.110). */
-        d->r[reg2] = word_at(d, pc + 2u) | word_at(d, pc + 4u) << 16;
+        r[reg2] = word_at(d, pc + 2u) | word_at(d, pc + 4u) << 16;
         next = pc + 6u;
         break;
     case OP_LOAD:
-        address = d->r[reg1];
-        if (local(address, 4)) d->r[reg2] = d->ram[(address - JW_DSP_RAM_BASE) / 4u];
+        address = r[reg1];
+        if (local(address, 4)) r[reg2] = d->ram[(address - JW_DSP_RAM_BASE) / 4u];
         else if (address == JW_DSP_FLAGS_ADDRESS) /* The clear bit reads 0. */
-            d->r[reg2] = d->flags | (d->imask ? DSP_IMASK : 0u) | (d->enable ? DSP_ENABLE : 0u);
+            r[reg2] = d->flags | (d->imask ? DSP_IMASK : 0u) | (d->enable ? DSP_ENABLE : 0u) |
+                (d->regpage ? DSP_REGPAGE : 0u);
         else goto bad_address;
         break;
     case OP_STORE: /* reg1 holds the address, reg2 the data. */
-        address = d->r[reg1];
-        if (local(address, 4)) d->ram[(address - JW_DSP_RAM_BASE) / 4u] = d->r[reg2];
-        else if (address == JW_DSP_CTRL_ADDRESS && !d->r[reg2]) {
+        address = r[reg1];
+        if (local(address, 4)) d->ram[(address - JW_DSP_RAM_BASE) / 4u] = r[reg2];
+        else if (address == JW_DSP_CTRL_ADDRESS && !r[reg2]) {
             /* The DSP stops itself. Stopping at once, dropping a pending jump
              * and clearing the program counter are emulator policy; on the
              * hardware the counter is corrupted (p.110). */
             d->go = d->pc = d->slot = d->target = 0;
             return 1;
         } else if (address == JW_DSP_FLAGS_ADDRESS) {
-            /* Refusing the other interrupt sources and REGPAGE is emulator
+            /* Refusing the other interrupt sources and DMAEN is emulator
              * policy. */
-            if (d->r[reg2] & ~JW_DSP_FLAGS_MASK) goto bad_address;
-            write_flags(d, d->r[reg2]);
+            if (r[reg2] & ~JW_DSP_FLAGS_MASK) goto bad_address;
+            write_flags(d, r[reg2]);
         } else if ((address == JW_LTXD_ADDRESS || address == JW_RTXD_ADDRESS) &&
-                   jw_devices_writable(machine, address, 4, d->r[reg2]))
-            jw_devices_write(machine, &machine->state, address, 4, d->r[reg2]);
+                   jw_devices_writable(machine, address, 4, r[reg2]))
+            jw_devices_write(machine, &machine->state, address, 4, r[reg2]);
         else goto bad_address;
         break;
     case OP_JR:
@@ -211,7 +288,7 @@ static int dsp_step(jw_machine *machine)
         /* JR takes a signed word offset from the next instruction, JUMP the
          * address in a register. The instruction after either runs before the
          * branch takes effect (pp.39-40). */
-        d->target = opcode == OP_JUMP ? d->r[reg1] : next + 2u * reg1 - (reg1 & 16u ? 64u : 0u);
+        d->target = opcode == OP_JUMP ? r[reg1] : next + 2u * reg1 - (reg1 & 16u ? 64u : 0u);
         d->slot = condition_holds(reg2, d->flags) ? 2u : 1u;
         d->pc = next;
         return 1;
