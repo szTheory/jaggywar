@@ -243,6 +243,118 @@ static void tone_guest(program_writer *out)
     emit_word(out, 0x60fe);
 }
 
+/* Constant words, then the serial clock at one pair per 64(divider+1) system
+ * clocks. Four instructions; the last write starts the clock. */
+static void start_serial(program_writer *out, uint32_t divider)
+{
+    emit_move_long(out, 0x3000, 0xf1a148);
+    emit_move_long(out, 0xd000, 0xf1a14c);
+    emit_move_long(out, divider, 0xf1a150);
+    emit_move_long(out, 5, 0xf1a154);
+}
+
+static void emit_nops(program_writer *out, unsigned count)
+{
+    while (count--)
+        emit_word(out, 0x4e71);
+}
+
+/* A square wave. The loop is 2005 instructions: 1000 NOPs, the left and right
+ * writes, 1000 NOPs, the opposite writes and BRA.W back. */
+static void pitch_guest(program_writer *out)
+{
+    size_t loop;
+    start_serial(out, 19);
+    loop = out->bytes;
+    emit_nops(out, 1000);
+    emit_move_long(out, 0xd000, 0xf1a148);
+    emit_move_long(out, 0x3000, 0xf1a14c);
+    emit_nops(out, 1000);
+    emit_move_long(out, 0x3000, 0xf1a148);
+    emit_move_long(out, 0xd000, 0xf1a14c);
+    emit_word(out, 0x6000);
+    emit_word(out, (uint16_t)(0u - (unsigned)(out->bytes - loop)));
+}
+
+/* The fastest serial clock: more than 18000 pairs in one run. */
+static void fastest_guest(program_writer *out)
+{
+    start_serial(out, 0);
+    emit_word(out, 0x60fe);
+}
+
+/* The tone, then SMODE 0. */
+static void disable_guest(program_writer *out)
+{
+    start_serial(out, 19);
+    emit_nops(out, 1000);
+    emit_move_long(out, 0, 0xf1a154);
+    emit_word(out, 0x60fe);
+}
+
+/* The tone, then a ROM write, which faults. */
+static void faulting_tone_guest(program_writer *out)
+{
+    start_serial(out, 19);
+    emit_nops(out, 1000);
+    emit_absolute(out, 0x23c0, JW_HANDOFF_ROM_BASE);
+}
+
+/* The pitch guest's PCM, worked out from its instruction steps alone. One
+ * instruction is one step and 9 system clocks. The first pair's clock starts
+ * after step 4, so pair m is complete at step 4 + ceil(m*P/9), where the left
+ * word is read, and its right word is taken at step 4 + ceil((2m-1)*P/18).
+ * Writes of 0xd000 left and 0x3000 right fall on steps 1005 and 1006 of the
+ * 2005-step loop, and the opposite writes 1002 steps later. Output frame i
+ * holds the latest pair complete by i/48000 seconds. */
+static bool pcm_matches(const int16_t *samples, size_t count, uint64_t clock,
+                        uint64_t pair_clocks)
+{
+    uint64_t pair = 0;
+    int left = 0, right = 0;
+    for (size_t i = 0; i < count; ++i) {
+        for (;;) {
+            const uint64_t next = pair + 1;
+            const uint64_t end = 4 + (next * pair_clocks + 8) / 9;
+            const uint64_t half = 4 + ((2 * next - 1) * pair_clocks + 17) / 18;
+            if (9 * end * 48000 > (uint64_t)i * clock)
+                break;
+            pair = next;
+            left = end >= 1005 && (end - 1005) % 2005 < 1002 ? -12288 : 12288;
+            right = half >= 1006 && (half - 1006) % 2005 < 1002 ? 12288 : -12288;
+        }
+        if (samples[2 * i] != left || samples[2 * i + 1] != right)
+            return false;
+    }
+    return true;
+}
+
+/* Every captured frame from `from` up to `to` is this pair. */
+static bool frames_are(size_t from, size_t to, int left, int right)
+{
+    if (to > audio.frames)
+        return false;
+    for (size_t i = from; i < to; ++i)
+        if (audio.samples[2 * i] != left || audio.samples[2 * i + 1] != right)
+            return false;
+    return true;
+}
+
+/* Run and keep the audio. Each run must send one batch of 2129 or 2130. */
+static bool capture(void (*run)(void), unsigned runs)
+{
+    audio.capturing = true;
+    audio.frames = 0;
+    audio.overflow = false;
+    for (unsigned i = 0; i < runs; ++i) {
+        const unsigned batches = audio.batches;
+        run();
+        if (audio.batches != batches + 1 || (audio.last != 2129 && audio.last != 2130))
+            return false;
+    }
+    return !audio.overflow;
+}
+
 /* The XRGB8888 pixel for an RGB16 background word. */
 static uint32_t background_pixel(uint32_t word)
 {
@@ -288,6 +400,14 @@ static void build_handoff(uint8_t *content, void (*guest)(program_writer *))
 #define CHECK(condition) do { \
     if (!(condition)) { \
         fprintf(stderr, "cartridge handoff:%d: %s\n", __LINE__, #condition); \
+        goto done; \
+    } \
+} while (0)
+
+/* Audio expectations are reported apart from load and setup failures. */
+#define AUDIO_CHECK(condition) do { \
+    if (!(condition)) { \
+        fprintf(stderr, "cartridge handoff audio:%d: %s\n", __LINE__, #condition); \
         goto done; \
     } \
 } while (0)
@@ -341,6 +461,7 @@ int main(int argc, char **argv)
     void *(*memory_data)(unsigned);
     size_t (*memory_size)(unsigned);
     uint8_t saved[JW_CARTRIDGE_SAVE_BYTES];
+    static int16_t first[2 * AUDIO_CAPTURE_FRAMES];
     uint8_t *save;
     unsigned faults;
     bool initialized = false;
@@ -567,25 +688,60 @@ int main(int argc, char **argv)
     get_system_av_info(&av);
     {
         const double difference = av.timing.fps - 26590906.0 / 1179648.0;
-        CHECK(difference < 1e-9 && difference > -1e-9);
+        AUDIO_CHECK(difference < 1e-9 && difference > -1e-9);
     }
-    CHECK(av.timing.sample_rate == 48000.0);
-    audio.capturing = true;
-    for (unsigned i = 0; i < 8; ++i) {
-        const unsigned batches = audio.batches;
-        run();
-        CHECK(audio.batches == batches + 1 && (audio.last == 2129 || audio.last == 2130));
-        CHECK(i || audio.last == 2130);
-    }
-    CHECK(!audio.overflow && audio.frames == 17036 && observed.faults == faults);
-    for (size_t i = 0; i < 17036; ++i) {
-        const int left = i < 3 ? 0 : 12288, right = i < 3 ? 0 : -12288;
-        if (audio.samples[2 * i] != left || audio.samples[2 * i + 1] != right) {
-            fprintf(stderr, "cartridge handoff: audio frame %zu is %d, %d\n", i,
-                    audio.samples[2 * i], audio.samples[2 * i + 1]);
-            goto done;
-        }
-    }
+    AUDIO_CHECK(av.timing.sample_rate == 48000.0);
+    AUDIO_CHECK(capture(run, 1) && audio.last == 2130);
+    AUDIO_CHECK(capture(run, 1));
+    AUDIO_CHECK(frames_are(0, audio.frames, 12288, -12288));
+    reset();
+    AUDIO_CHECK(capture(run, 8) && audio.frames == 17036 && observed.faults == faults);
+    AUDIO_CHECK(frames_are(0, 3, 0, 0));
+    AUDIO_CHECK(frames_are(3, 17036, 12288, -12288));
+
+    /* Pitch: a square wave with one pair per 1280 system clocks. */
+    build_handoff(content, pitch_guest);
+    CHECK(load_game(&game));
+    AUDIO_CHECK(capture(run, 8) && audio.frames == 17036 && observed.faults == faults);
+    AUDIO_CHECK(pcm_matches(audio.samples, audio.frames, 26590906, 1280));
+    AUDIO_CHECK(frames_are(2, 3, 0, 0) && frames_are(3, 19, 12288, -12288));
+    AUDIO_CHECK(frames_are(19, 35, -12288, 12288) && frames_are(35, 51, 12288, -12288));
+    AUDIO_CHECK(frames_are(51, 68, -12288, 12288) && frames_are(68, 69, 12288, -12288));
+    /* The two words are taken half a pair apart. */
+    AUDIO_CHECK(frames_are(181, 183, -12288, -12288));
+    /* Controls: a wrong clock or a wrong period does not describe this audio.
+     * 26,593,900 Hz would also send 17034 frames. */
+    AUDIO_CHECK(!pcm_matches(audio.samples, audio.frames, 26593900, 1280));
+    AUDIO_CHECK(!pcm_matches(audio.samples, audio.frames, 26590906, 1216));
+    AUDIO_CHECK(audio.frames != 17034);
+
+    /* Reset restores the same audio. */
+    memcpy(first, audio.samples, 2 * 17036 * sizeof(*first));
+    reset();
+    AUDIO_CHECK(capture(run, 8) && audio.frames == 17036);
+    AUDIO_CHECK(!memcmp(first, audio.samples, 2 * 17036 * sizeof(*first)));
+
+    /* SCLK 0 fills one run without stopping it short. */
+    build_handoff(content, fastest_guest);
+    CHECK(load_game(&game));
+    AUDIO_CHECK(capture(run, 1) && audio.frames == 2130 && observed.faults == faults);
+    AUDIO_CHECK(frames_are(0, 1, 0, 0) && frames_are(1, 2130, 12288, -12288));
+
+    /* A disabled serial clock ends in silence. */
+    build_handoff(content, disable_guest);
+    CHECK(load_game(&game));
+    AUDIO_CHECK(capture(run, 1) && observed.faults == faults);
+    AUDIO_CHECK(frames_are(3, 19, 12288, -12288));
+    AUDIO_CHECK(frames_are(19, audio.frames, 0, 0));
+    AUDIO_CHECK(capture(run, 1) && observed.faults == faults);
+    AUDIO_CHECK(frames_are(0, audio.frames, 0, 0));
+
+    /* A guest fault leaves no audio behind, and later runs still send theirs. */
+    build_handoff(content, faulting_tone_guest);
+    CHECK(load_game(&game));
+    AUDIO_CHECK(capture(run, 8) && audio.frames == 17036);
+    AUDIO_CHECK(observed.faults == faults + 1);
+    AUDIO_CHECK(frames_are(0, 17036, 0, 0));
     result = 0;
 
 done:
