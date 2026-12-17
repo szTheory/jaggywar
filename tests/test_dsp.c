@@ -70,7 +70,7 @@ static size_t finish_image(guest *g)
  *   loop: ADD R1,R2 / SUBQ #1,R1 / JR NZ,loop / ADDQ #1,R3
  *   STORE R2,(R11) / ADDQ #4,R11 / STORE R3,(R11)
  *   MOVEI #$F1A114,R12 / MOVEQ #0,R13 / STORE R13,(R12) / NOP x3 */
-static const uint32_t sum_program[12] = {
+static uint32_t sum_program[12] = { /* changed only by --wrong-word */
     0x980ab100, 0x00f1a541, 0x8c028c03, 0x980bb104, 0x00f10022, 0x1821d7a1,
     0x0823bd62, 0x088bbd63, 0x980ca114, 0x00f18c0d, 0xbd8de400, 0xe400e400
 };
@@ -892,8 +892,54 @@ static int earlier_profiles(void)
     return 0;
 }
 
-int main(void)
+/* Negative controls: each runs a real check against one wrong expectation and
+ * must report it. A CHECK that fails first exits without the marker. */
+static int wrong_expectation(const char *what)
 {
+    fprintf(stderr, "wrong_expectation: %s\n", what);
+    return 1;
+}
+
+static int expect_wrong_result(void)
+{
+    static guest g;
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    build_timer_woken(&g);
+    CHECK(machine && load(machine, &g) && run_to_waiting(machine, JW_MAX_WORK_STEPS));
+    CHECK(ram_long_is(machine, 0x3004, SUM_COUNT));
+    const int matched = ram_long_is(machine, 0x3000, SUM_RESULT + 1); /* 500501 */
+    jw_machine_destroy(machine);
+    return matched ? 0 : wrong_expectation("result");
+}
+
+static int expect_wrong_fault(void)
+{
+    static const fault_row unknown = BAD_WORD(OP(1, 0, 0));
+    CHECK(row_faults_as(&unknown, JW_PROCESSOR_DSP));
+    return row_faults_as(&unknown, JW_PROCESSOR_68000) ? 0 : wrong_expectation("fault");
+}
+
+/* The polling guest with ADDQ #2,R3 in the delay slot, not ADDQ #1,R3. */
+static int wrong_word(void)
+{
+    static guest g;
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    CHECK(sum_program[6] >> 16 == ADDQ_(1, 3));
+    sum_program[6] = (sum_program[6] & 0xffffu) | (uint32_t)ADDQ_(2, 3) << 16;
+    build_polling(&g);
+    CHECK(machine && load(machine, &g) && run_to_waiting(machine, JW_MAX_WORK_STEPS));
+    CHECK(ram_long_is(machine, 0x3000, SUM_RESULT));
+    const int matched = ram_long_is(machine, 0x3004, SUM_COUNT);
+    jw_machine_destroy(machine);
+    return matched ? 0 : wrong_expectation("word");
+}
+
+int main(int argc, char **argv)
+{
+    if (argc == 2 && !strcmp(argv[1], "--expect-wrong-result")) return expect_wrong_result();
+    if (argc == 2 && !strcmp(argv[1], "--expect-wrong-fault")) return expect_wrong_fault();
+    if (argc == 2 && !strcmp(argv[1], "--wrong-word")) return wrong_word();
+    if (argc != 1) return 2;
     if (arithmetic_vectors() || transfer_vectors() || loop_vector() || condition_vectors() ||
         offset_vectors() || reserved_conditions() || slot_across_steps()) return 1;
     if (dsp_fault_rows() || slot_faults() || fault_order()) return 1;

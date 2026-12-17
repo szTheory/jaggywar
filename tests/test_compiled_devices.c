@@ -131,7 +131,7 @@ int main(void)
     uint32_t profile;
     size_t i;
     int failed = 0;
-    for (profile = 2; profile <= 3; ++profile) {
+    for (profile = 2; profile <= 4; ++profile) {
         for (i = 0; i < sizeof(accepted) / sizeof(accepted[0]); ++i)
             failed |= !check(&accepted[i], profile, 1);
         for (i = 0; i < sizeof(refused) / sizeof(refused[0]); ++i)
