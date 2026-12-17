@@ -273,7 +273,8 @@ static int arithmetic_vectors(void)
         {BCLR_(6, 2), 0, 0x00f1b240u, ALL_FLAGS, 0x00f1b200u, 0},
         {BCLR_(6, 2), 0, 0x00f1b240u, 0, 0x00f1b200u, 0},
         /* A bit already in its state: the value stays, Z and N still follow. */
-        {BSET_(31, 2), 0, 0x80000001u, Z | C, 0x80000001u, N},
+        /* C for bit 31 already set: V10 p.92, unchecked on hardware. */
+        {BSET_(31, 2), 0, 0x80000001u, Z | C, 0x80000001u, C | N},
         {BCLR_(3, 2), 0, 0, C | N, 0, Z},
     };
     for (unsigned i = 0; i < COUNT(rows); ++i) {
@@ -531,7 +532,7 @@ static const fault_row fault_rows[] = {
     BAD_PC(RAM + 0x2000u),
     /* The second immediate word of this MOVEI is past local RAM. */
     {ORDERED, RAM + 0x1ffcu, MOVEI_(5), 0, JW_FAULT_ADDRESS, RAM + 0x1ffcu, 1},
-    BAD_WORD(OP(1, 0, 0)),          /* 0x0400 */
+    BAD_WORD(OP(62, 0, 0)),         /* 0xF800 */
     BAD_WORD(OP(57, 0, 1)),         /* 0xE401: NOP with a field set */
     BAD_WORD(OP(38, 1, 0)),         /* 0x9820: MOVEI with reg1 set */
     BAD_DATA(LOAD_(1, 2), DATA + 2u),
@@ -632,12 +633,12 @@ static int fault_order(void)
     CHECK(machine);
     arm_devices(machine);
     poke(machine, RAM, MOVEQ_(7, 4));
-    poke(machine, RAM + 2, OP(1, 0, 0));
+    poke(machine, RAM + 2, OP(62, 0, 0));
     expected = *machine;
     expected.dsp.r[4] = 7;
     expected.dsp.pc = RAM + 2;
     CHECK(faults_as(machine, &expected, JW_PROCESSOR_DSP, JW_FAULT_UNSUPPORTED_OPCODE,
-                    RAM + 2, RAM + 2, OP(1, 0, 0), 1));
+                    RAM + 2, RAM + 2, OP(62, 0, 0), 1));
     jw_machine_destroy(machine);
     return 0;
 }
@@ -1159,10 +1160,10 @@ static int flags_register(void)
     /* Any other bit, alone or beside accepted ones, changes nothing. */
     unsigned refused_bits = 0;
     for (unsigned bit = 0; bit < 32; ++bit) {
-        if (0x42fu >> bit & 1u) continue;
+        if (0x442fu >> bit & 1u) continue;
         const fault_row alone = BAD_DATA(STORE_(2, 1), 0xf1a100u);
         static jw_machine expected;
-        for (uint32_t beside = 0; beside <= 0x42fu; beside += 0x42fu) {
+        for (uint32_t beside = 0; beside <= 0x442fu; beside += 0x442fu) {
             machine = vector_machine();
             CHECK(machine);
             machine->dsp.imask = machine->dsp.latch = 1;
@@ -1176,7 +1177,7 @@ static int flags_register(void)
         }
         ++refused_bits;
     }
-    CHECK(refused_bits == 26);
+    CHECK(refused_bits == 25);
     return 0;
 }
 
@@ -1764,7 +1765,7 @@ static int expect_wrong_result(void)
 
 static int expect_wrong_fault(void)
 {
-    static const fault_row unknown = BAD_WORD(OP(1, 0, 0));
+    static const fault_row unknown = BAD_WORD(OP(62, 0, 0));
     CHECK(row_faults_as(&unknown, JW_PROCESSOR_DSP));
     return row_faults_as(&unknown, JW_PROCESSOR_68000) ? 0 : wrong_expectation("fault");
 }
