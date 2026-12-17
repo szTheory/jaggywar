@@ -65,7 +65,10 @@ The reported rate is 26,590,906/1,179,648 (about 22.5414) updates per second, an
 each run sends 2,129 or 2,130 stereo frames at 48 kHz. Each guest pair is held
 until the next one, with no filtering or interpolation, so small SCLK values
 (guest rates above 48 kHz, up to about 415 kHz) drop pairs and alias. Output is
-silent after the guest disables the serial clock or faults. This was checked with
+silent after the guest disables the serial clock or faults. A guest write to SCLK
+or SMODE restarts the period, even with an unchanged value. The held pair still
+expires after its own period and the next one arrives a full period after the
+write, so the output can have a short silence in between. This was checked with
 the project's own ABI test, not with a real frontend.
 
 The guest can use the cartridge [EEPROM](native-contract.md#cartridge-eeprom).
