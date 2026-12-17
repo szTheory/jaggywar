@@ -367,24 +367,49 @@ static int offset_vectors(void)
     return 0;
 }
 
+/* The next work step faults, and the call and the machine must show exactly
+ * `expected` plus the counted step and the fault record: nothing else changes
+ * and no device ticks. `expected` starts as a copy taken before the step, with
+ * the effects of whatever ran before the fault. A further call does no work and
+ * reset clears the record. */
+static int faults_as(jw_machine *machine, jw_machine *expected, uint32_t processor,
+                     jw_fault kind, uint32_t pc, uint32_t address, uint32_t opcode, int opcode_valid)
+{
+    jw_advance_result result;
+    ++expected->state.total_steps;
+    ++expected->state.virtual_ticks;
+    ++expected->state.retired_instructions;
+    expected->state.fault = kind;
+    expected->state.fault_processor = processor;
+    expected->state.fault_pc = pc;
+    expected->state.fault_address = address;
+    expected->state.fault_opcode = opcode;
+    expected->state.fault_opcode_valid = (uint32_t)opcode_valid;
+    /* A budget of exactly one step still reports the fault. */
+    if (jw_machine_advance(machine, 1, &no_input, &result) != JW_GUEST_FAULT ||
+        result.stop_reason != JW_STOP_GUEST_FAULT || result.actual_steps != 1 ||
+        result.retired_instructions != 1 || result.video.valid || result.audio.frames ||
+        !same_machine(machine, expected))
+        return 0;
+    if (jw_machine_advance(machine, 1, &no_input, &result) != JW_GUEST_FAULT ||
+        result.actual_steps || !same_machine(machine, expected))
+        return 0;
+    return jw_machine_reset(machine) == JW_OK && machine->state.fault == JW_FAULT_NONE &&
+        machine->state.fault_processor == JW_PROCESSOR_68000;
+}
+
 /* A JR with a reserved condition stops at the JR and changes no DSP state. */
 static int rejects_condition(uint16_t word, uint32_t flags)
 {
-    static jw_dsp before;
+    static jw_machine expected;
     jw_machine *machine = vector_machine();
     CHECK(machine);
     machine->dsp.flags = flags;
     machine->dsp.r[1] = 0x12345678;
     poke(machine, RAM, word);
-    before = machine->dsp;
-    CHECK(step(machine, 1) == JW_GUEST_FAULT);
-    CHECK(machine->state.fault == JW_FAULT_UNSUPPORTED_OPCODE);
-    CHECK(machine->state.fault_pc == RAM && machine->state.fault_address == RAM);
-    CHECK(machine->state.fault_opcode == word && machine->state.fault_opcode_valid == 1);
-    CHECK(machine->state.fault_processor == JW_PROCESSOR_DSP);
-    CHECK(!memcmp(&before, &machine->dsp, sizeof(before)));
-    CHECK(jw_machine_reset(machine) == JW_OK && machine->state.fault == JW_FAULT_NONE);
-    CHECK(machine->state.fault_processor == JW_PROCESSOR_68000);
+    expected = *machine;
+    CHECK(faults_as(machine, &expected, JW_PROCESSOR_DSP, JW_FAULT_UNSUPPORTED_OPCODE,
+                    RAM, RAM, word, 1));
     jw_machine_destroy(machine);
     return 0;
 }
@@ -402,6 +427,139 @@ static int reserved_conditions(void)
         ++reserved;
     }
     CHECK(reserved == 16);
+    return 0;
+}
+
+/* One DSP instruction at `pc` that faults at once. R1 is `r1` and R2 is 1. The
+ * word is placed when `pc` can hold one, and is reported when it was read. */
+typedef struct fault_row {
+    uint32_t data_org, pc;
+    uint16_t word;
+    uint32_t r1;
+    jw_fault kind;
+    uint32_t address;
+    int opcode_valid;
+} fault_row;
+
+#define ORDERED 0x00050005u
+#define END_REGISTER 0xf1a10cu
+/* A wrong word order is found before the first fetch. */
+#define BAD_ORDER(value) {value, RAM, NOP_, 0, JW_FAULT_STATUS, END_REGISTER, 0}
+#define BAD_PC(pc) {ORDERED, pc, NOP_, 0, JW_FAULT_ADDRESS, pc, 0}
+#define BAD_WORD(word) {ORDERED, RAM, word, 0, JW_FAULT_UNSUPPORTED_OPCODE, RAM, 1}
+/* The fault address is the data address. */
+#define BAD_DATA(word, at) {ORDERED, RAM, word, at, JW_FAULT_ADDRESS, at, 1}
+
+static const fault_row fault_rows[] = {
+    BAD_ORDER(0x00000005u),
+    BAD_ORDER(0x00050000u),
+    BAD_ORDER(0x00010001u),
+    BAD_PC(RAM + 1u),
+    BAD_PC(RAM - 2u),
+    BAD_PC(RAM + 0x2000u),
+    /* The second immediate word of this MOVEI is past local RAM. */
+    {ORDERED, RAM + 0x1ffcu, MOVEI_(5), 0, JW_FAULT_ADDRESS, RAM + 0x1ffcu, 1},
+    BAD_WORD(OP(1, 0, 0)),          /* 0x0400 */
+    BAD_WORD(OP(57, 0, 1)),         /* 0xE401: NOP with a field set */
+    BAD_WORD(OP(38, 1, 0)),         /* 0x9820: MOVEI with reg1 set */
+    BAD_DATA(LOAD_(1, 2), DATA + 2u),
+    BAD_DATA(LOAD_(1, 2), 0x1000u),
+    BAD_DATA(LOAD_(1, 2), 0xf1a100u),
+    BAD_DATA(LOAD_(1, 2), 0xf1a114u),
+    BAD_DATA(STORE_(2, 1), DATA + 2u),
+    BAD_DATA(STORE_(2, 1), 0x1000u),
+    BAD_DATA(STORE_(2, 1), 0xf1a100u),
+    BAD_DATA(STORE_(2, 1), 0xf1a114u)  /* R2 is 1: only a zero stops the DSP */
+};
+
+/* The row, with its fault expected from `processor`. */
+static int row_faults_as(const fault_row *row, uint32_t processor)
+{
+    static jw_machine expected;
+    jw_machine *machine = vector_machine();
+    int matched;
+    if (!machine) return 0;
+    machine->dsp.data_org = row->data_org;
+    machine->dsp.pc = row->pc;
+    machine->dsp.r[1] = row->r1;
+    machine->dsp.r[2] = 1;
+    if (!(row->pc & 1u) && row->pc - RAM < 0x2000u) poke(machine, row->pc, row->word);
+    expected = *machine;
+    matched = faults_as(machine, &expected, processor, row->kind, row->pc, row->address,
+                        row->opcode_valid ? row->word : 0u, row->opcode_valid);
+    jw_machine_destroy(machine);
+    return matched;
+}
+
+static int dsp_fault_rows(void)
+{
+    for (unsigned i = 0; i < COUNT(fault_rows); ++i) {
+        if (!row_faults_as(&fault_rows[i], JW_PROCESSOR_DSP)) {
+            fprintf(stderr, "%s:%d: fault row %u\n", __FILE__, __LINE__, i);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* A JR or MOVEI after a JR, taken or not: the JR has run, and the slot and its
+ * target stay pending. */
+static int slot_faults(void)
+{
+    static const uint16_t jumps[2] = {JR_(0, 2), JR_(31, 2)}; /* always, never */
+    static const uint16_t seconds[2] = {JR_(0, 0), MOVEI_(5)};
+    static jw_machine expected;
+    for (unsigned jump = 0; jump < 2; ++jump) {
+        for (unsigned second = 0; second < 2; ++second) {
+            jw_machine *machine = vector_machine();
+            CHECK(machine);
+            poke(machine, RAM, jumps[jump]);
+            poke(machine, RAM + 2, seconds[second]);
+            expected = *machine;
+            expected.dsp.pc = RAM + 2;
+            expected.dsp.slot = jump ? 1u : 2u;
+            expected.dsp.target = RAM + 6;
+            CHECK(faults_as(machine, &expected, JW_PROCESSOR_DSP, JW_FAULT_UNSUPPORTED_OPCODE,
+                            RAM + 2, RAM + 2, seconds[second], 1));
+            jw_machine_destroy(machine);
+        }
+    }
+    return 0;
+}
+
+/* One serial pair is due in this step. */
+static void arm_audio(jw_machine *machine)
+{
+    machine->state.audio_mode = 5;
+    machine->state.audio_divider = 0;
+    machine->state.audio_phase = 64 - 9;
+    machine->devices.audio_restart = 0;
+}
+
+static int fault_order(void)
+{
+    static jw_machine expected;
+    jw_advance_result result;
+    jw_machine *machine = vector_machine();
+    CHECK(machine);
+    arm_audio(machine);
+    poke_spin(machine, RAM);
+    CHECK(jw_machine_advance(machine, 1, &no_input, &result) == JW_OK && result.audio.frames == 1);
+    jw_machine_destroy(machine);
+
+    /* The same step with a bad second instruction keeps the first one and
+     * publishes no frame. */
+    machine = vector_machine();
+    CHECK(machine);
+    arm_audio(machine);
+    poke(machine, RAM, MOVEQ_(7, 4));
+    poke(machine, RAM + 2, OP(1, 0, 0));
+    expected = *machine;
+    expected.dsp.r[4] = 7;
+    expected.dsp.pc = RAM + 2;
+    CHECK(faults_as(machine, &expected, JW_PROCESSOR_DSP, JW_FAULT_UNSUPPORTED_OPCODE,
+                    RAM + 2, RAM + 2, OP(1, 0, 0), 1));
+    jw_machine_destroy(machine);
     return 0;
 }
 
@@ -505,29 +663,57 @@ static int stopped_guests(void)
     return 0;
 }
 
-/* The polling program as cartridge code. Only that code sets up the DSP. */
-static int handoff_guest(void)
+/* The guest's code as a cartridge, entered without the console's boot code. */
+static int load_handoff(jw_machine *machine, uint8_t *image, const guest *g)
 {
-    static guest g;
     const uint32_t sp = 0x1000;
-    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
-    uint8_t *image = calloc(1, JW_HANDOFF_CONTENT_BYTES);
-    uint8_t *ram, *rom;
-    CHECK(machine && image);
-    ram = image + JW_HANDOFF_HEADER_BYTES;
-    rom = ram + JW_ARENA_BYTES;
-    build_polling(&g);
+    uint8_t *ram = image + JW_HANDOFF_HEADER_BYTES;
+    uint8_t *rom = ram + JW_ARENA_BYTES;
     memcpy(image, "JWH1", 4);
     put_be(image + 64, 4, sp);
     put_be(image + 72, 4, JW_HANDOFF_ROM_BASE);
     put_be(image + 76, 4, 0x2700);
     put_be(ram, 4, sp);
     put_be(ram + 4, 4, JW_HANDOFF_ROM_BASE);
-    memcpy(rom, g.bytes + 32, g.count);
-    CHECK(jw_machine_load_cartridge_handoff(machine, image, JW_HANDOFF_CONTENT_BYTES) == JW_OK);
+    memcpy(rom, g->bytes + 32, g->count);
+    return jw_machine_load_cartridge_handoff(machine, image, JW_HANDOFF_CONTENT_BYTES) == JW_OK;
+}
+
+/* The polling program as cartridge code. Only that code sets up the DSP. */
+static int handoff_guest(void)
+{
+    static guest g;
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    uint8_t *image = calloc(1, JW_HANDOFF_CONTENT_BYTES);
+    CHECK(machine && image);
+    build_polling(&g);
+    CHECK(load_handoff(machine, image, &g));
     CHECK(machine->dsp.data_org == 0);
     CHECK(run_to_waiting(machine, JW_MAX_WORK_STEPS));
     CHECK(ram_results(machine) && dsp_results(machine));
+    free(image);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* A cartridge program that starts the DSP without writing D_END faults in the
+ * step of the start write, and that 68000 instruction stays retired. */
+static int handoff_without_order(void)
+{
+    static guest g;
+    static jw_machine expected;
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    uint8_t *image = calloc(1, JW_HANDOFF_CONTENT_BYTES);
+    CHECK(machine && image);
+    memset(&g, 0, sizeof(g));
+    emit_move_long(&g, RAM, 0xf1a110);
+    emit_move_long(&g, 1, 0xf1a114);
+    CHECK(load_handoff(machine, image, &g));
+    CHECK(step(machine, 1) == JW_OK);
+    expected = *machine;
+    expected.state.pc += 10;
+    expected.dsp.go = 1;
+    CHECK(faults_as(machine, &expected, JW_PROCESSOR_DSP, JW_FAULT_STATUS, RAM, END_REGISTER, 0, 0));
     free(image);
     jw_machine_destroy(machine);
     return 0;
@@ -605,7 +791,8 @@ static int refused(jw_machine *machine, uint16_t op, uint32_t address, uint32_t 
     machine->state.d[0] = value;
     before = *machine;
     if (step(machine, 1) != JW_GUEST_FAULT || machine->state.fault != JW_FAULT_ADDRESS ||
-        machine->state.fault_address != address)
+        machine->state.fault_address != address ||
+        machine->state.fault_processor != JW_PROCESSOR_68000)
         return 0;
     before.state.fault = machine->state.fault;
     before.state.fault_pc = machine->state.fault_pc;
@@ -709,7 +896,9 @@ int main(void)
 {
     if (arithmetic_vectors() || transfer_vectors() || loop_vector() || condition_vectors() ||
         offset_vectors() || reserved_conditions() || slot_across_steps()) return 1;
-    if (polling_guest() || stopped_guests() || handoff_guest() || budgets_agree() ||
+    if (dsp_fault_rows() || slot_faults() || fault_order()) return 1;
+    if (polling_guest() || stopped_guests() || handoff_guest() || handoff_without_order() ||
+        budgets_agree() ||
         interleaved_instances()) return 1;
     if (access_while_running() || access_while_idle() || restart_reset_and_load() ||
         earlier_profiles()) return 1;
