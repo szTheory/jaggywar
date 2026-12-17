@@ -135,6 +135,289 @@ static int ram_long_is(const jw_machine *machine, uint32_t address, uint32_t exp
         !memcmp(bytes, wanted, 4);
 }
 
+/* Instruction vectors. The words are built here, apart from the decoder, and
+ * the expected values follow the Atari Jaguar Technical Reference Manual
+ * rev. 8: instruction word p.100, instructions and their numbers in the
+ * instruction set, flags per instruction, jumps and delay slot pp.39-41. */
+#define OP(opcode, reg1, reg2) ((uint16_t)((opcode) << 10 | (reg1) << 5 | (reg2)))
+#define ADD_(rs, rd) OP(0, rs, rd)
+#define ADDQ_(n, rd) OP(2, (n) & 31, rd)
+#define SUBQ_(n, rd) OP(6, (n) & 31, rd)
+#define MOVEQ_(n, rd) OP(35, n, rd)
+#define MOVEI_(rd) OP(38, 0, rd)
+#define LOAD_(ra, rd) OP(41, ra, rd)
+#define STORE_(rd, ra) OP(47, ra, rd)
+#define JR_(condition, offset) OP(53, (offset) & 31, condition)
+#define NOP_ OP(57, 0, 0)
+
+/* Flags in the order of D_FLAGS bits 0-2 (p.108). */
+#define Z 1u
+#define C 2u
+#define N 4u
+#define ALL_FLAGS (Z | C | N)
+
+#define RAM 0xf1b000u
+#define DATA (RAM + 0x800u)
+/* Instructions in one work step under the emulator's policy. */
+#define PER_STEP 9u
+
+/* A machine whose 68000 branches to itself, with a DSP ready to be started. */
+static jw_machine *vector_machine(void)
+{
+    static guest g;
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    memset(&g, 0, sizeof(g));
+    emit(&g, 0x60fe); /* BRA.S itself */
+    if (!machine || !load(machine, &g)) return NULL;
+    machine->dsp.data_org = 0x00050005;
+    machine->dsp.pc = RAM;
+    machine->dsp.go = 1;
+    return machine;
+}
+
+static void poke(jw_machine *machine, uint32_t address, uint16_t word)
+{
+    uint32_t *slot = &machine->dsp.ram[(address - RAM) / 4];
+    *slot = address & 2 ? (*slot & 0xffff0000u) | word : (*slot & 0xffffu) | (uint32_t)word << 16;
+}
+
+static void poke_program(jw_machine *machine, uint32_t address, const uint16_t *words, size_t count)
+{
+    for (size_t i = 0; i < count; ++i) poke(machine, address + 2 * (uint32_t)i, words[i]);
+}
+
+/* A JR to itself and its delay slot. */
+static void poke_spin(jw_machine *machine, uint32_t address)
+{
+    poke(machine, address, JR_(0, -1));
+    poke(machine, address + 2, NOP_);
+}
+
+static jw_status step(jw_machine *machine, uint32_t steps)
+{
+    jw_advance_result result;
+    return jw_machine_advance(machine, steps, &no_input, &result);
+}
+
+/* Run one step in which `before` instructions (fewer than PER_STEP) lead into
+ * the spin at `spin`. The rest of the step alternates between the JR and its
+ * slot, which leaves the program counter on one of the two. */
+static int reaches_spin(jw_machine *machine, uint32_t before, uint32_t spin)
+{
+    const int in_slot = (PER_STEP - before) & 1u;
+    poke_spin(machine, spin);
+    return step(machine, 1) == JW_OK && !machine->state.fault && machine->dsp.go == 1 &&
+        machine->dsp.pc == spin + (in_slot ? 2u : 0u) && machine->dsp.slot == (in_slot ? 2u : 0u) &&
+        machine->dsp.target == spin;
+}
+
+static int arithmetic_vectors(void)
+{
+    static const struct {
+        uint16_t word;
+        uint32_t r1, r2, flags_in, result, flags;
+    } rows[] = {
+        /* ADD R1,R2: the result is in R2. */
+        {ADD_(1, 2), 1, 0xffffffffu, 0, 0, Z | C},
+        {ADD_(1, 2), 1, 0x7fffffffu, ALL_FLAGS, 0x80000000u, N},
+        {ADD_(1, 2), 1, 1, ALL_FLAGS, 2, 0},
+        {ADD_(1, 2), 0xffffffffu, 0xffffffffu, 0, 0xfffffffeu, C | N},
+        /* SUBQ n,R2: carry is the borrow. */
+        {SUBQ_(1, 2), 0, 0, 0, 0xffffffffu, C | N},
+        {SUBQ_(1, 2), 0, 1, ALL_FLAGS, 0, Z},
+        {SUBQ_(1, 2), 0, 5, ALL_FLAGS, 4, 0},
+        {SUBQ_(31, 2), 0, 31, ALL_FLAGS, 0, Z},
+        {ADDQ_(1, 2), 0, 0xffffffffu, 0, 0, Z | C},
+        {ADDQ_(31, 2), 0, 1, ALL_FLAGS, 32, 0},
+        /* The immediate is 1 to 32 (p.101). That an encoded 0 means 32 is an
+         * assumption; the manual does not state the encoding. */
+        {ADDQ_(0, 2), 0, 10, ALL_FLAGS, 42, 0},
+        {SUBQ_(0, 2), 0, 100, ALL_FLAGS, 68, 0},
+        {SUBQ_(0, 2), 0, 31, 0, 0xffffffffu, C | N},
+    };
+    for (unsigned i = 0; i < COUNT(rows); ++i) {
+        jw_machine *machine = vector_machine();
+        CHECK(machine);
+        machine->dsp.r[1] = rows[i].r1;
+        machine->dsp.r[2] = rows[i].r2;
+        machine->dsp.flags = rows[i].flags_in;
+        poke(machine, RAM, rows[i].word);
+        CHECK(reaches_spin(machine, 1, RAM + 2));
+        CHECK(machine->dsp.r[2] == rows[i].result && machine->dsp.r[1] == rows[i].r1);
+        CHECK(machine->dsp.flags == rows[i].flags);
+        jw_machine_destroy(machine);
+    }
+    return 0;
+}
+
+/* MOVEQ, MOVEI, LOAD, STORE, JR and NOP leave the flags alone. */
+static int transfer_vectors(void)
+{
+    static const uint16_t program[] = {
+        0x980a, 0xb100, 0x00f1,     /* MOVEI #$00F1B100,R10: low word first */
+        0xa541,                     /* LOAD (R10),R1 */
+        0x980b, 0xb800, 0x00f1,     /* MOVEI #$00F1B800,R11 */
+        0x8fe2,                     /* MOVEQ #31,R2 */
+        0xbd62                      /* STORE R2,(R11) */
+    };
+    static const uint32_t word_orders[2] = {0x00050005, 0x00040004};
+    for (unsigned order = 0; order < 2; ++order) {
+        for (uint32_t flags = 0; flags <= ALL_FLAGS; flags += ALL_FLAGS) {
+            jw_machine *machine = vector_machine();
+            CHECK(machine);
+            machine->dsp.data_org = word_orders[order];
+            machine->dsp.flags = flags;
+            machine->dsp.ram[0x100 / 4] = 0x89abcdefu;
+            poke_program(machine, RAM, program, COUNT(program));
+            poke(machine, RAM + 2 * (uint32_t)COUNT(program), NOP_);
+            /* Five instructions, MOVEI counting as one, and the NOP. */
+            CHECK(reaches_spin(machine, 6, RAM + 2 * (uint32_t)COUNT(program) + 2));
+            CHECK(machine->dsp.r[10] == 0x00f1b100 && machine->dsp.r[11] == 0x00f1b800);
+            CHECK(machine->dsp.r[1] == 0x89abcdefu && machine->dsp.r[2] == 31);
+            CHECK(machine->dsp.ram[0x800 / 4] == 31 && machine->dsp.ram[0x100 / 4] == 0x89abcdefu);
+            CHECK(machine->dsp.flags == flags);
+            jw_machine_destroy(machine);
+        }
+    }
+    return 0;
+}
+
+/* The loop of the sum program for N = 3: 3+2+1 and three iterations. */
+static int loop_vector(void)
+{
+    static const uint16_t program[] = {
+        0x0022,     /* ADD R1,R2 */
+        0x1821,     /* SUBQ #1,R1 */
+        0xd7a1,     /* JR NZ,-3 */
+        0x0823      /* ADDQ #1,R3 */
+    };
+    jw_machine *machine = vector_machine();
+    CHECK(machine);
+    machine->dsp.r[1] = 3;
+    poke_program(machine, RAM, program, COUNT(program));
+    poke_spin(machine, RAM + 8);
+    CHECK(step(machine, 4) == JW_OK);
+    CHECK(machine->dsp.r[1] == 0 && machine->dsp.r[2] == 6 && machine->dsp.r[3] == 3);
+    CHECK(machine->dsp.target == RAM + 8 && machine->dsp.go == 1);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* The defined condition codes (p.41). Bit f of `taken` says whether the jump
+ * is taken when the flags are f: Z is 1, C is 2 and N is 4. So Z is clear for
+ * the flag values in 0x55, C is clear in 0x33 and N is clear in 0x0f. */
+static const struct { uint8_t code, taken; } conditions[] = {
+    {0, 0xff},
+    {1, 0x55}, {2, 0xaa},                   /* NZ, Z */
+    {4, 0x33}, {5, 0x11}, {6, 0x22},        /* NC; NC NZ; NC Z */
+    {8, 0xcc}, {9, 0x44}, {10, 0x88},       /* C; C NZ; C Z */
+    {20, 0x0f}, {21, 0x05}, {22, 0x0a},     /* NN; NN NZ; NN Z */
+    {24, 0xf0}, {25, 0x50}, {26, 0xa0},     /* N; N NZ; N Z */
+    {31, 0x00}                              /* never */
+};
+
+static int condition_vectors(void)
+{
+    for (unsigned i = 0; i < COUNT(conditions); ++i) {
+        for (uint32_t flags = 0; flags <= ALL_FLAGS; ++flags) {
+            const int taken = conditions[i].taken >> flags & 1;
+            const uint16_t program[] = {
+                JR_(conditions[i].code, 2), ADDQ_(1, 3) /* slot */, ADDQ_(1, 1), ADDQ_(1, 2)
+            };
+            jw_machine *machine = vector_machine();
+            CHECK(machine);
+            machine->dsp.flags = flags;
+            poke_program(machine, RAM, program, COUNT(program));
+            CHECK(reaches_spin(machine, taken ? 3 : 4, RAM + 8));
+            CHECK(machine->dsp.r[1] == (taken ? 0u : 1u));
+            CHECK(machine->dsp.r[2] == 1 && machine->dsp.r[3] == 1);
+            jw_machine_destroy(machine);
+        }
+    }
+    return 0;
+}
+
+static int offset_vectors(void)
+{
+    /* +15 words from the instruction after a JR at 0 is 0x20. */
+    jw_machine *machine = vector_machine();
+    CHECK(machine);
+    poke(machine, RAM, 0xd5e0); /* JR +15 */
+    poke(machine, RAM + 2, NOP_);
+    for (uint32_t at = RAM + 4; at < RAM + 0x20; at += 2) poke(machine, at, ADDQ_(1, 1));
+    poke(machine, RAM + 0x20, ADDQ_(1, 2));
+    CHECK(reaches_spin(machine, 3, RAM + 0x22));
+    CHECK(machine->dsp.r[1] == 0 && machine->dsp.r[2] == 1);
+    jw_machine_destroy(machine);
+
+    /* -16 words from the instruction after a JR at 0x40 is 0x22. */
+    machine = vector_machine();
+    CHECK(machine);
+    machine->dsp.pc = RAM + 0x40;
+    poke(machine, RAM + 0x40, 0xd600); /* JR -16 */
+    poke(machine, RAM + 0x42, NOP_);
+    poke(machine, RAM + 0x20, ADDQ_(1, 1)); /* one word before the target */
+    poke(machine, RAM + 0x22, ADDQ_(1, 2));
+    CHECK(reaches_spin(machine, 3, RAM + 0x24));
+    CHECK(machine->dsp.r[1] == 0 && machine->dsp.r[2] == 1);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* A JR with a reserved condition stops at the JR and changes no DSP state. */
+static int rejects_condition(uint16_t word, uint32_t flags)
+{
+    static jw_dsp before;
+    jw_machine *machine = vector_machine();
+    CHECK(machine);
+    machine->dsp.flags = flags;
+    machine->dsp.r[1] = 0x12345678;
+    poke(machine, RAM, word);
+    before = machine->dsp;
+    CHECK(step(machine, 1) == JW_GUEST_FAULT);
+    CHECK(machine->state.fault == JW_FAULT_UNSUPPORTED_OPCODE);
+    CHECK(machine->state.fault_pc == RAM && machine->state.fault_address == RAM);
+    CHECK(machine->state.fault_opcode == word && machine->state.fault_opcode_valid == 1);
+    CHECK(!memcmp(&before, &machine->dsp, sizeof(before)));
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+static int reserved_conditions(void)
+{
+    /* Codes 3 and 16. */
+    for (uint32_t flags = 0; flags <= ALL_FLAGS; ++flags)
+        if (rejects_condition(0xd403, flags) || rejects_condition(0xd410, flags)) return 1;
+    /* Every code missing from the table above is reserved. */
+    unsigned next = 0, reserved = 0;
+    for (unsigned code = 0; code < 32; ++code) {
+        if (next < COUNT(conditions) && conditions[next].code == code) { ++next; continue; }
+        if (rejects_condition(JR_(code, 2), 0)) return 1;
+        ++reserved;
+    }
+    CHECK(reserved == 16);
+    return 0;
+}
+
+/* A step that ends on a JR leaves the slot pending; the next step runs the
+ * slot and then the target. */
+static int slot_across_steps(void)
+{
+    static const uint16_t tail[] = {JR_(0, 2), ADDQ_(1, 3), ADDQ_(1, 1), ADDQ_(1, 2)};
+    jw_machine *machine = vector_machine();
+    CHECK(machine);
+    for (uint32_t at = RAM; at < RAM + 0x10; at += 2) poke(machine, at, NOP_);
+    poke_program(machine, RAM + 0x10, tail, COUNT(tail));
+    poke_spin(machine, RAM + 0x18);
+    CHECK(step(machine, 1) == JW_OK);
+    CHECK(machine->dsp.pc == RAM + 0x12 && machine->dsp.slot == 2 && machine->dsp.target == RAM + 0x16);
+    CHECK(machine->dsp.r[3] == 0);
+    CHECK(step(machine, 1) == JW_OK);
+    CHECK(machine->dsp.r[1] == 0 && machine->dsp.r[2] == 1 && machine->dsp.r[3] == 1);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
 static int polling_guest(void)
 {
     static guest g;
@@ -150,6 +433,8 @@ static int polling_guest(void)
 
 int main(void)
 {
+    if (arithmetic_vectors() || transfer_vectors() || loop_vector() || condition_vectors() ||
+        offset_vectors() || reserved_conditions() || slot_across_steps()) return 1;
     if (polling_guest()) return 1;
     return 0;
 }
