@@ -37,6 +37,14 @@ enum {
     JW_LIBRETRO_MAX_FIELDS = 8
 };
 
+#ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+/* A run sends at most its exact length in output frames, rounded up. */
+_Static_assert((uint64_t)JW_LIBRETRO_AUDIO_BUFFER_FRAMES * JW_NTSC_SYSTEM_CLOCK_HZ >=
+                   (uint64_t)JW_LIBRETRO_RUN_TICKS * JW_SYSTEM_CLOCKS_PER_STEP *
+                       JW_LIBRETRO_AUDIO_RATE,
+               "the handoff audio buffer is shorter than one run");
+#endif
+
 typedef struct jw_libretro_core {
     retro_environment_t environment;
     retro_video_refresh_t video_refresh;
