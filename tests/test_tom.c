@@ -114,7 +114,7 @@ static int generated(jw_machine *m,const char *path)
             CHECK(jw_machine_inspect(m,&s)==JW_OK && !s.interrupt_entries && s.retired_instructions==5);
             CHECK(jw_machine_read_ram(m,0x1800,ram,4,&copied)==JW_OK && !ram[0] && !ram[1] && !ram[2] && !ram[3]);
             if(!variant) CHECK(!s.tom.pending && !s.tom.pit0 && s.idle_ticks==0 && r.stop_reason==JW_STOP_WAITING);
-            else CHECK(s.tom.pending && s.idle_ticks==35 && r.stop_reason==JW_STOP_BUDGET && s.tom.enabled==(variant==2));
+            else CHECK(s.tom.pending && s.idle_ticks==35 && r.stop_reason==JW_STOP_BUDGET && s.tom.enabled==(uint32_t)(variant==2));
         }
     }
     return 0;

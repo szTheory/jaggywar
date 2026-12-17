@@ -528,7 +528,7 @@ static void expect_refused(const char *id, jw_fault fault, uint32_t address,
     memcpy(before, machine, sizeof(*before));
     CHECK_ROW(id, jw_machine_advance(machine, 1, &input, &result) == JW_GUEST_FAULT);
     CHECK(jw_machine_inspect(machine, &state) == JW_OK);
-    CHECK_ROW(id, state.fault == (uint32_t)fault && state.fault_address == address);
+    CHECK_ROW(id, state.fault == fault && state.fault_address == address);
     CHECK_ROW(id, state.fault_pc == JW_HANDOFF_ROM_BASE + offset);
     before->state.fault = state.fault;
     before->state.fault_pc = state.fault_pc;
