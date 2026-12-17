@@ -1300,6 +1300,24 @@ static int entry_stack_faults(void)
     return 0;
 }
 
+/* A bad program counter faults before a latched interrupt is taken. */
+static int entry_pc_faults(void)
+{
+    static const uint32_t counters[] = {0, MAIN_CODE + 1u, RAM - 2u, RAM + 0x2000u};
+    static jw_machine expected;
+    for (unsigned i = 0; i < COUNT(counters); ++i) {
+        jw_machine *machine = interrupt_machine(0, NULL, 0);
+        CHECK(machine);
+        machine->dsp.latch = 1;
+        machine->dsp.pc = counters[i];
+        expected = *machine;
+        CHECK(faults_as(machine, &expected, JW_PROCESSOR_DSP, JW_FAULT_ADDRESS,
+                        counters[i], counters[i], 0, 0));
+        jw_machine_destroy(machine);
+    }
+    return 0;
+}
+
 /* A handler that stops the DSP leaves IMASK set. */
 static int stop_in_handler(void)
 {
@@ -1796,7 +1814,7 @@ int main(int argc, char **argv)
         stop_in_slot()) return 1;
     if (dsp_fault_rows() || slot_faults() || fault_order()) return 1;
     if (jump_vectors() || latch_edges() || flags_register()) return 1;
-    if (entry_address() || entry_uses_an_instruction() || entry_held_off() || entry_stack_faults() || stop_in_handler() ||
+    if (entry_address() || entry_uses_an_instruction() || entry_held_off() || entry_stack_faults() || entry_pc_faults() || stop_in_handler() ||
         transmit_stores()) return 1;
     if (multiply_vectors() || sequence_faults() || entry_after_group()) return 1;
     if (sound_interrupt_guest() || tone_pcm()) return 1;

@@ -105,10 +105,11 @@ static int dsp_step(jw_machine *machine)
 
     if ((d->data_org & JW_DSP_BIG_INSTR) != JW_DSP_BIG_INSTR)
         return dsp_fault(machine, JW_FAULT_STATUS, JW_DSP_END_ADDRESS, 0, 0);
+    /* Checked before entry, so that a bad value is never pushed. */
+    if (!local(pc, 2)) return dsp_fault(machine, JW_FAULT_ADDRESS, pc, 0, 0);
     /* Taken between instructions, never before a pending delay slot or inside a
      * multiply-accumulate group. */
     if (d->latch && d->enable && !d->imask && !d->slot && !d->mac) return enter_interrupt(machine);
-    if (!local(pc, 2)) return dsp_fault(machine, JW_FAULT_ADDRESS, pc, 0, 0);
     op = word_at(d, pc);
     opcode = op >> 10; reg1 = (op >> 5) & 31u; reg2 = op & 31u;
     next = pc + 2u;

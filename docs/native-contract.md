@@ -545,7 +545,8 @@ A running DSP takes a latched interrupt between instructions when the enable is
 set and IMASK is clear, but not before a pending delay slot or inside a
 multiply-accumulate group. Entry sets IMASK, lowers R31 by 4, stores there the
 address of the next instruction minus 2 and continues at `0xF1B010`. It uses one
-of the step's 9 instructions. A bad R31 faults with nothing changed.
+of the step's 9 instructions. A bad program counter faults before entry, and a
+bad R31 faults with nothing changed.
 
 A handler loads D_FLAGS before it changes a flag, adds 2 to the stored address,
 and stores D_FLAGS with bit 3 clear and bit 10 set to clear IMASK and the latch
