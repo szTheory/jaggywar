@@ -1122,6 +1122,12 @@ static void save_availability(void)
     CHECK_ROW("EE-M5", save_import(image, sizeof(image) - 1) == JW_NOT_READY);
     written = 99;
     CHECK_ROW("EE-M5", save_export(out, sizeof(out) - 1, &written) == JW_NOT_READY && !written);
+    /* The cartridge-content kind is refused before loaded content is checked. */
+    CHECK_ROW("EE-M5", jw_machine_media_import(machine, JW_MEDIA_CARTRIDGE, image,
+                           sizeof(image)) == JW_UNSUPPORTED);
+    written = 99;
+    CHECK_ROW("EE-M5", jw_machine_media_export(machine, JW_MEDIA_CARTRIDGE, out, sizeof(out),
+                           &written) == JW_UNSUPPORTED && !written);
     CHECK_ROW("EE-M5", !memcmp(out, kept, sizeof(out)) && same_machine(before, machine));
 
     begin();

@@ -373,7 +373,8 @@ static int run_guest(jw_machine *m, uint32_t address, const uint8_t expected[4])
     return 1;
 }
 
-/* A save written by one machine is what a guest reads on another. */
+/* A save written by one machine is what a guest reads on another. Reset keeps
+ * both a guest-written and an imported save. */
 static int save_round_trip(void)
 {
     static const uint8_t busy_ready[4]={0,0,0,1};
@@ -381,7 +382,7 @@ static int save_round_trip(void)
     static const uint8_t written_words[4]={0x12,0x34,0xa5,0xc3};
     static guest_image writer, reader;
     const jw_config c={JW_API_VERSION,JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM};
-    uint8_t save[JW_CARTRIDGE_SAVE_BYTES]={0};
+    uint8_t save[JW_CARTRIDGE_SAVE_BYTES]={0}, kept[JW_CARTRIDGE_SAVE_BYTES]={0};
     jw_profile p; jw_machine *m=NULL; size_t n=99,i;
 
     REQUIRE(jw_profile_query(c.profile_id,&p)==JW_OK && p.media_available==1);
@@ -401,6 +402,9 @@ static int save_round_trip(void)
     REQUIRE(jw_machine_load(m,writer.bytes,32+writer.count)==JW_OK);
     REQUIRE(run_guest(m,0x4004,busy_ready));
     REQUIRE(jw_machine_media_export(m,JW_MEDIA_CARTRIDGE_SAVE,save,sizeof(save),&n)==JW_OK && n==sizeof(save));
+    REQUIRE(jw_machine_reset(m)==JW_OK);
+    REQUIRE(jw_machine_media_export(m,JW_MEDIA_CARTRIDGE_SAVE,kept,sizeof(kept),&n)==JW_OK &&
+            !memcmp(kept,save,sizeof(save)));
     jw_machine_destroy(m); m=NULL;
     REQUIRE(save[0]==0x12 && save[1]==0x34 && save[126]==0xa5 && save[127]==0xc3);
     for(i=2;i<126;i++) REQUIRE(save[i]==0xff);
@@ -408,6 +412,8 @@ static int save_round_trip(void)
     REQUIRE(jw_machine_create(&c,&m)==JW_OK);
     REQUIRE(jw_machine_load(m,reader.bytes,32+reader.count)==JW_OK);
     REQUIRE(jw_machine_media_import(m,JW_MEDIA_CARTRIDGE_SAVE,save,sizeof(save))==JW_OK);
+    REQUIRE(run_guest(m,0x4000,written_words));
+    REQUIRE(jw_machine_reset(m)==JW_OK);
     REQUIRE(run_guest(m,0x4000,written_words));
     jw_machine_destroy(m);
     return 1;
