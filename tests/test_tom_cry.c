@@ -162,9 +162,9 @@ static const serial_case serial_cases[3] = {
     {19, 1280, 0, 5, 3, {147, 289, 431, 573, 716}, {143, 142, 142, 142, 143}, {76, 218, 360}},
 };
 
-/* A mismatch with the expected clock or the first SCLK 0 spacing is reported by
- * name, so a control can tell it from any other failure. */
-static int serial_clock_anchors(uint32_t clock, uint32_t first_spacing)
+/* A mismatch with the expected clock or a pair period is reported by name, so a
+ * control can tell it from any other failure. */
+static int serial_clock_anchors(uint32_t clock, const serial_case cases[3])
 {
     const jw_config config = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM};
     const jw_input input = {{0, 0}};
@@ -173,8 +173,8 @@ static int serial_clock_anchors(uint32_t clock, uint32_t first_spacing)
     uint8_t *image = malloc(JW_HANDOFF_CONTENT_BYTES);
     CHECK(image && jw_machine_create(&config, &machine) == JW_OK);
 
-    for (unsigned c = 0; c < sizeof(serial_cases) / sizeof(*serial_cases); ++c) {
-        const serial_case *expect = &serial_cases[c];
+    for (unsigned c = 0; c < 3; ++c) {
+        const serial_case *expect = &cases[c];
         unsigned pairs = 0, latches = 0;
         serial_handoff(image, expect->divider, 5);
         CHECK(jw_machine_load_cartridge_handoff(machine, image, JW_HANDOFF_CONTENT_BYTES) == JW_OK);
@@ -198,24 +198,23 @@ static int serial_clock_anchors(uint32_t clock, uint32_t first_spacing)
                 free(machine);
                 return 1;
             }
-            if (!expect->divider && !pairs && result.audio.frame_periods[0] != first_spacing) {
+            CHECK(result.audio.frames == 1 && result.audio.rate_denominator == expect->denominator &&
+                  result.audio.ticks_per_frame == expect->ticks_per_frame &&
+                  !result.audio.sample_rate && !result.audio.cadence_varies);
+            CHECK(machine->state.total_steps == expect->steps[pairs]);
+            if (result.audio.frame_periods[0] != expect->periods[pairs]) {
                 fprintf(stderr, "wrong_expectation: period\n");
                 free(image);
                 free(machine);
                 return 1;
             }
-            CHECK(result.audio.frames == 1 && result.audio.rate_denominator == expect->denominator &&
-                  result.audio.ticks_per_frame == expect->ticks_per_frame &&
-                  !result.audio.sample_rate && !result.audio.cadence_varies);
-            CHECK(machine->state.total_steps == expect->steps[pairs] &&
-                  result.audio.frame_periods[0] == expect->periods[pairs]);
             ++pairs;
         }
         CHECK(latches >= expect->latches);
     }
 
     /* The work budget does not change when a pair arrives. */
-    const serial_case *uneven = &serial_cases[2];
+    const serial_case *uneven = &cases[2];
     static const uint32_t budgets[3] = {1, 5, 1000};
     serial_handoff(image, uneven->divider, 5);
     CHECK(jw_machine_load_cartridge_handoff(machine, image, JW_HANDOFF_CONTENT_BYTES) == JW_OK);
@@ -363,12 +362,16 @@ int main(int argc, char **argv)
     if (argc > 1) {
         /* Controls: a wrong clock (26593900) and the wrong 64-step spacing. */
         if (argc == 2 && !strcmp(argv[1], "--expect-wrong-clock"))
-            return serial_clock_anchors(26593900, 8);
-        if (argc == 2 && !strcmp(argv[1], "--expect-wrong-period"))
-            return serial_clock_anchors(26590906, 64);
+            return serial_clock_anchors(26593900, serial_cases);
+        if (argc == 2 && !strcmp(argv[1], "--expect-wrong-period")) {
+            serial_case wrong[3];
+            memcpy(wrong, serial_cases, sizeof(wrong));
+            wrong[0].periods[0] = 64;
+            return serial_clock_anchors(26590906, wrong);
+        }
         return 2;
     }
-    if (serial_interrupt_enables() || serial_clock_anchors(26590906, 8) ||
+    if (serial_interrupt_enables() || serial_clock_anchors(26590906, serial_cases) ||
         serial_clock_field_pairs() || serial_clock_timebase_field_pairs())
         return 1;
     jw_machine *machine = calloc(1, sizeof(*machine));
