@@ -279,7 +279,8 @@ On Linux x86-64 the gate first runs a handoff lane in `build/verify-handoff`:
 the prepared-CI, support-document and Git-attribute checks, then a build with
 `JW_LIBRETRO_CARTRIDGE_HANDOFF` on and its original libretro tests. It fails if
 a named test is missing, skipped or not run. The Debug and Release trees keep
-the option off.
+the option off. The prepared-CI test fails on any host if the lane's guard,
+stages, option or test names leave `cmake/Verify.cmake`.
 
 The prepared workflow invokes the identical normal command on one ubuntu-24.04
 job. It has pinned official actions, read-only contents permission, bounded time
