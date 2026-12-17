@@ -15,8 +15,11 @@ function(normalize out text)
   # the value, where # is not a YAML comment, so they are kept as written.
   set(block -1)
   foreach(line IN LISTS lines)
-    string(REGEX MATCH "^ *" indent "${line}")
-    string(LENGTH "${indent}" indent)
+    # CMake before 4.1 rejects a pattern that can match nothing.
+    string(REGEX REPLACE "^ +" "" unindented "${line}")
+    string(LENGTH "${line}" indent)
+    string(LENGTH "${unindented}" length)
+    math(EXPR indent "${indent} - ${length}")
     if(block GREATER -1 AND (indent GREATER block OR line MATCHES "^ *$"))
       string(APPEND result "${line}\n")
       continue()
