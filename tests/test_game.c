@@ -114,8 +114,8 @@ static int update(guest_capture *c,game *g,uint32_t mask)
     n=g->event==1?32:g->event==2?16:0;
     CHECK(gc_step(c,1,&in)==GC_OK&&jw_machine_inspect(c->machine,&s)==JW_OK&&!s.video_mode);
     for(j=0;j<n;j++){
-        size_t old=c->pair_count;do{CHECK(gc_step(c,game_chunk,&in)==GC_OK);}while(c->pair_count==old);CHECK(c->pair_count==old+1);
-        {const gc_pair *p=&c->pairs[old];const int16_t *v=g->event==1?catch_samples:miss_samples;unsigned z=g->event==1?8:4;
+        size_t seen=c->pair_count;do{CHECK(gc_step(c,game_chunk,&in)==GC_OK);}while(c->pair_count==seen);CHECK(c->pair_count==seen+1);
+        {const gc_pair *p=&c->pairs[seen];const int16_t *v=g->event==1?catch_samples:miss_samples;unsigned z=g->event==1?8:4;
          CHECK(p->samples[0]==v[(2*j)%z]&&p->samples[1]==v[(2*j+1)%z]&&p->period==2048&&p->rate_numerator==48000&&p->rate_denominator==32&&p->sample_rate==1500);}
         CHECK(base+c->tick==field+15+(uint64_t)(j+1)*2048);
     }
