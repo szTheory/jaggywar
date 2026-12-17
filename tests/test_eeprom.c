@@ -480,13 +480,16 @@ static void refused_accesses(void)
         {0x4a39, 0xf14800}, {0x4a39, 0xf15000},     /* TST.B */
         {0x4ab9, 0xf14800}, {0x4ab9, 0xf15000},     /* TST.L */
         {0x4a79, 0xf14802}, {0x4a79, 0xf14ffe}, {0x4a79, 0xf15002}, {0x4a79, 0xf15ffe},
-        {0x13c0, 0xf14800}, {0x13c0, 0xf15000},     /* MOVE.B D0 */
+        {0x13c3, 0xf14800}, {0x13c3, 0xf15000},     /* MOVE.B D3 */
     };
     size_t i;
 
+    /* Each case starts where a correct clock would be legal: read-out for the
+     * reads, a pulse for the writes, whose D3 supplies DI = 1. */
     for (i = 0; i < sizeof(wrong) / sizeof(wrong[0]); ++i) {
         begin();
-        command(EWEN);
+        if (wrong[i].op == 0x13c3) pulse();
+        else command(READ_AT(0));
         fault_absolute("EE-W5", wrong[i].op, wrong[i].address);
     }
     {
