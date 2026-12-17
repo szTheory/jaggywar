@@ -282,23 +282,42 @@ a named test is missing, skipped or not run. The Debug and Release trees keep
 the option off. The prepared-CI test fails on any host if the lane's guard,
 stages, option or test names leave `cmake/Verify.cmake`.
 
-The prepared workflow invokes the identical normal command on one ubuntu-24.04
-job. It has pinned official actions, read-only contents permission, bounded time
+The pull-request workflow invokes the identical normal command on one ubuntu-24.04
+build job. It has pinned official actions, read-only contents permission, bounded time
 and a nonbinary evidence allowlist. Failure evidence uses the documented
 [`!cancelled()` condition](https://docs.github.com/en/actions/reference/workflows-and-actions/expressions)
 and [artifact retention inputs](https://docs.github.com/en/actions/tutorials/store-and-share-data).
 Local source-policy and weakening checks validate this constrained file; they are
-not GitHub's YAML parser or an actual hosted run. Hosted execution/upload is unrun.
+not GitHub's YAML parser or an actual hosted run.
 
 The tested local POSIX route includes file-backed CLI/A/V, installed consumption,
 baseline and archive checks. The Windows native/refusal configuration lists
 positive file/package routes and `jw_development_guest_controls` as unavailable;
 native API, guest execution and boundary tests remain required. The excluded
 control suite depends on POSIX compiler flags and symlink creation. This inventory
-does not imply a Windows I/O subsystem or Windows runtime qualification, and
-Windows configure/runtime itself is unrun. No full CPU/devices, physical board,
-retail boot, gameplay, PAL, expansions, host playback, adapter or stable ABI claim
-follows from this diagnostic milestone.
+does not imply a Windows I/O subsystem or Windows runtime qualification. No full
+CPU/devices, physical board, retail boot, gameplay, PAL, expansions, host
+playback, adapter or stable ABI claim follows from this diagnostic milestone.
+
+## Platform and release gates
+
+Pull requests run Linux only. A passing pull request is not evidence for macOS or
+Windows. Its one branch-protection check is `required`, which passes only when
+every pull-request job succeeded.
+
+`platform.yml` runs the same verification command on macOS 15 (arm64) and
+Windows Server 2025 (MSVC). `platform-weekly.yml` calls it each week, skipping a
+scheduled run only when its latest completed run succeeded on the same `main`
+commit, and on manual dispatch, which never skips. GitHub disables schedules in a public
+repository after 60 days without activity.
+
+A release must pass `release-gate.yml`: it runs Linux, macOS and Windows on the
+caller's commit, reuses no earlier result, and fails if any of the three is
+failed, skipped or missing. A publish workflow calls it as a job and makes its
+publishing job `needs:` that job and check out the job's `sha` output, the
+commit that was verified. No workflow here publishes, tags or creates a
+release. The Windows run omits the file-route tests named above, so it is
+narrower evidence than the Linux and macOS runs.
 
 ## Gameplay support v1
 

@@ -37,7 +37,11 @@ function(jw_c_target target)
   if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Werror)
   elseif(MSVC)
-    target_compile_options(${target} PRIVATE /W4 /WX)
+    # C4701 is a flow-analysis guess about values set under a later-checked flag;
+    # C4223 rejects indexing an array in a returned struct, which C11 allows.
+    target_compile_options(${target} PRIVATE /W4 /WX /wd4701 /wd4223)
+    # fopen and friends are standard C here; MSVC otherwise rejects them (C4996).
+    target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS)
   endif()
   if(JW_ENABLE_SANITIZERS)
     if(NOT CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")

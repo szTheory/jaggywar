@@ -107,7 +107,7 @@ jw_status jw_machine_load_cartridge_handoff(jw_machine *machine, const uint8_t *
             if (be16(timing + 2*n) > mask) return JW_MALFORMED_CONTENT;
         }
         if (be16(timing + 2*JW_TOM_TIMING_REGISTERS) > 0x3ffu) return JW_MALFORMED_CONTENT;
-        const uint16_t vi = be16(timing + 2*(JW_TOM_TIMING_REGISTERS+1));
+        const uint16_t vi = (uint16_t)be16(timing + 2*(JW_TOM_TIMING_REGISTERS+1));
         if (vi > 0x7ffu || (vi && !(vi&1u))) return JW_MALFORMED_CONTENT;
     }
 
@@ -173,9 +173,9 @@ jw_status jw_machine_reset(jw_machine *machine)
         if (machine->handoff_header_bytes == JW_HANDOFF_TIMED_HEADER_BYTES) {
             const uint8_t *timing = bytes + JW_HANDOFF_HEADER_BYTES;
             for (size_t n = 0; n < JW_TOM_TIMING_REGISTERS; ++n)
-                machine->devices.tom_timing[n] = be16(timing + 2*n);
-            machine->devices.tom_heq = be16(timing + 2*JW_TOM_TIMING_REGISTERS);
-            machine->devices.vi_compare = be16(timing + 2*(JW_TOM_TIMING_REGISTERS+1));
+                machine->devices.tom_timing[n] = (uint16_t)be16(timing + 2*n);
+            machine->devices.tom_heq = (uint16_t)be16(timing + 2*JW_TOM_TIMING_REGISTERS);
+            machine->devices.vi_compare = (uint16_t)be16(timing + 2*(JW_TOM_TIMING_REGISTERS+1));
         }
         return JW_OK;
     }
@@ -554,7 +554,7 @@ jw_status jw_machine_media_import(jw_machine *machine, jw_media_kind kind, const
     if (status != JW_OK) return status;
     if (size != JW_CARTRIDGE_SAVE_BYTES) return JW_MALFORMED_CONTENT;
     for (size_t n = 0; n < JW_EEPROM_WORDS; ++n)
-        machine->eeprom_cells[n] = be16(bytes + 2*n);
+        machine->eeprom_cells[n] = (uint16_t)be16(bytes + 2*n);
     return JW_OK;
 }
 jw_status jw_machine_media_export(const jw_machine *machine, jw_media_kind kind, uint8_t *bytes, size_t capacity, size_t *written)

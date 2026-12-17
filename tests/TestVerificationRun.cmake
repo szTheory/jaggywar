@@ -24,7 +24,9 @@ if(NOT JW_FAIL_STAGE)
 
   # Trailing whitespace keeps the JSON valid, so only the size changes.
   file(READ "${directory}/receipt.json" valid)
-  string(LENGTH "${valid}" valid_length)
+  # Size from the bytes on disk: Windows writes two for each newline.
+  file(WRITE "${directory}/at-bound.json" "${valid}")
+  file(SIZE "${directory}/at-bound.json" valid_length)
   math(EXPR padding "131072-${valid_length}")
   string(REPEAT " " ${padding} spaces)
   file(WRITE "${directory}/at-bound.json" "${valid}${spaces}")

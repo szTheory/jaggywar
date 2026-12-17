@@ -208,3 +208,11 @@ if(JW_CHECK_RUN_ONLY)
   endif()
   jw_check_run("${JW_RUN_FILE}" "${JW_EXPECTED_RUN}" ${required_stages})
 endif()
+
+# Only Windows lacks the file route. A false flag elsewhere would drop its
+# receipts silently.
+function(jw_require_file_route available windows)
+  if(NOT available AND NOT windows)
+    message(FATAL_ERROR "file route unavailable on a host that must provide it")
+  endif()
+endfunction()
