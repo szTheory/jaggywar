@@ -11,6 +11,7 @@ on:
       sha:
         value: ${{ jobs.gate.outputs.sha }}
   workflow_dispatch:
+  pull_request: # TEMPORARY
 permissions:
   contents: read
 jobs:
