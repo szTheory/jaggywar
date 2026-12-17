@@ -284,8 +284,8 @@ committed work and cannot exceed total committed steps.
 | INT1 `0xF000E0` | 16-bit read/write | Profile 5 accepts mask `0x0D0D`. Reads report pending VI (bit 0), object (bit 2) and PIT (bit 3), independent of their enable bits. Writes replace VI/object/PIT enables in bits 0/2/3 and acknowledge only VI/object/PIT with bits 8/10/11. Other widths and reserved bits fault before commit. Profiles 1–4 retain mask `0x0C0C`. |
 | INT2 `0xF000E2` | 16-bit write only | A word write sets the existing `priority_restored` bookkeeping flag; vector-64 entry clears it. Reads and other widths fault. This does not model physical interrupt arbitration or resume stalls. |
 | Display-window registers | No guest read or write | Fixed profile parameters; writes fault. HBB/HBE=144/16, HDB1/HDB2/HDE=32/32/128 output clocks; VBB/VBE=230/10 and VDB/VDE=16/224 half-lines. |
-| BORD1 `0xF0002A` | 16-bit write only while disabled | Low byte is the border red byte; high byte is green. |
-| BORD2 `0xF0002C` | 16-bit write only while disabled | Low byte is blue; the high byte must be zero. |
+| BORD1 `0xF0002A` | 16-bit write while disabled; also while the diagnostic handoff CRY beam runs | Low byte is the border red byte; high byte is green. With a handoff installed, a 32-bit write at `0xF0002A` sets BORD1 and BORD2 together. A change while the beam runs takes effect from the next rendered line. |
+| BORD2 `0xF0002C` | Same enable rule as BORD1 | Low byte is blue; the high byte must be zero. |
 | BG `0xF00058` | 16-bit write only | Accepted while enabled or disabled. Reads remain unsupported. BGEN samples BG after a successful STOP field and uses it for the following field. |
 
 These video registers are write-only; attempts to read them fault. Invalid
@@ -658,8 +658,9 @@ follow the corpus described below.
 
 The forms added for profiles 2 and 3 validate complete extensions, operand
 accesses and the successor PC before committing the candidate state and a bounded list of up to
-16 writes, applied together. Multiple-register transfers, PEA, JSR, RTS, CLR.L
-and ADDQ.L to abs.L reach RAM only. Failed instructions also preserve input, EA
+16 writes, applied together. Multiple-register transfers, PEA, JSR, RTS, CLR (all
+sizes) and ADDQ.L to abs.L reach RAM only. TST reads its memory operand through
+the device bus, so it may read a readable device register, and writes nothing. Failed instructions also preserve input, EA
 increments, device state and work counters; only documented fault metadata
 changes.
 

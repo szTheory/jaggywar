@@ -99,6 +99,19 @@ int main(void)
     put_phrase(machine, list, 4);
     CHECK(jw_cry_scanline(machine, 8, 2, 2));
     CHECK(machine->devices.pixels[2 * JW_CRY_WIDTH + 20] == 0x009abcde);
+    /* A guest MOVE.L #imm,abs.l takes the CPU route to both registers. */
+    const uint32_t code = 0x3000;
+    store_be(machine->ram + code, 2, 0x23fc);
+    store_be(machine->ram + code + 2, 4, 0x13570024);
+    store_be(machine->ram + code + 6, 4, 0x00f0002a);
+    machine->state.content = JW_LOADED;
+    machine->state.fault = 0; /* left by the bad descriptor above */
+    machine->state.pc = code;
+    machine->state.sr = 0x2700;
+    const jw_input input = {{0, 0}};
+    CHECK(jw_machine_advance(machine, 1, &input, &result) == JW_OK &&
+          result.retired_instructions == 1);
+    CHECK(machine->devices.tom_bord1 == 0x1357 && machine->devices.tom_bord2 == 0x0024);
     CHECK(!jw_devices_writable(machine, 0xf0002a, 4, 0x00000100));
     CHECK(!jw_devices_writable(machine, 0xf0002c, 2, 0x0100));
     CHECK(!jw_devices_writable(machine, 0xf0002c, 4, 0));
