@@ -5,6 +5,7 @@
  * literal numbers by the tests; nothing here builds one from an opcode. */
 
 #include "machine_internal.h"
+#include "cartridge_handoff.h"
 #include "machine_compare.h"
 #include <stdio.h>
 #include <string.h>
@@ -69,6 +70,36 @@ static inline int load(jw_machine *machine, guest *g)
     put_be(g->bytes + 20, 4, 0x200000); put_be(g->bytes + 24, 4, (uint32_t)g->count);
     put_be(g->bytes + 28, 4, 0);
     return jw_machine_load(machine, g->bytes, 32 + g->count) == JW_OK;
+}
+
+/* Where the cartridge bytes sit in a handoff image. */
+static inline uint8_t *handoff_rom(uint8_t *image)
+{
+    return image + JW_HANDOFF_HEADER_BYTES + JW_ARENA_BYTES;
+}
+
+/* A machine loaded from `image`, a zeroed JW_HANDOFF_CONTENT_BYTES buffer in
+ * which the caller has placed cartridge bytes after the first two. Those two
+ * become the 68000's branch to itself. The DSP is ready to be started. */
+static inline jw_machine *handoff_machine(uint8_t *image)
+{
+    const uint32_t sp = 0x1000;
+    uint8_t *ram = image + JW_HANDOFF_HEADER_BYTES;
+    jw_machine *machine = create();
+    memcpy(image, "JWH1", 4);
+    put_be(image + 64, 4, sp);
+    put_be(image + 72, 4, JW_HANDOFF_ROM_BASE);
+    put_be(image + 76, 4, 0x2700);
+    put_be(ram, 4, sp);
+    put_be(ram + 4, 4, JW_HANDOFF_ROM_BASE);
+    put_be(handoff_rom(image), 2, 0x60fe);
+    if (!machine ||
+        jw_machine_load_cartridge_handoff(machine, image, JW_HANDOFF_CONTENT_BYTES) != JW_OK)
+        return NULL;
+    machine->dsp.data_org = 0x00050005;
+    machine->dsp.pc = RAM;
+    machine->dsp.go = 1;
+    return machine;
 }
 
 /* A machine whose 68000 branches to itself, with a DSP ready to be started. */

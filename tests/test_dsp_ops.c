@@ -6,6 +6,7 @@
  * value is the emulator's own policy and its row cites no page. */
 
 #include "dsp_vectors.h"
+#include <stdlib.h>
 
 /* One instruction at the start of local RAM with R1 = s and R2 = d. A two
  * operand word names R1 as reg1 and R2 as reg2; a single operand word names R2
@@ -507,6 +508,431 @@ static int alu(void)
         move_pc_in_slot();
 }
 
+/* ---- memory: every load and store form ----
+ *
+ * Loads and stores change no flag (TRM pp.103, 107). Test bytes and addresses
+ * are the project's own. */
+
+/* The base words: LOADB, LOADW and LOAD (Rs),Rd and STOREB, STOREW and STORE
+ * with R1 as the address and R2 as the data (TRM pp.103, 107). */
+#define LOADB_1_2 0x9c22u
+#define LOADW_1_2 0xa022u
+#define LOAD_1_2 0xa422u
+#define STOREB_2_AT_1 0xb422u
+#define STOREW_2_AT_1 0xb822u
+#define STORE_2_AT_1 0xbc22u
+
+/* The long at `address` in main DRAM or local RAM, big-endian. */
+static uint32_t long_at(const jw_machine *machine, uint32_t address)
+{
+    const uint8_t *p;
+    if (address >= RAM) return machine->dsp.ram[(address - RAM) / 4];
+    p = machine->ram + address;
+    return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+}
+
+static void set_long(jw_machine *machine, uint32_t address, uint32_t value)
+{
+    if (address >= RAM) machine->dsp.ram[(address - RAM) / 4] = value;
+    else put_be(machine->ram + address, 4, value);
+}
+
+/* Run the one instruction `word` with R1 = address; R2 = data before it. */
+static int access_runs(jw_machine *machine, uint16_t word, uint32_t address, uint32_t data)
+{
+    machine->dsp.r[1] = address;
+    machine->dsp.r[2] = data;
+    machine->dsp.flags = ALL_FLAGS;
+    poke(machine, RAM, word);
+    return reaches_spin(machine, 1, RAM + 2) && machine->dsp.r[1] == address &&
+        machine->dsp.flags == ALL_FLAGS;
+}
+
+/* A load sees `before`, the long at `at`, and returns `result` in R2. */
+static int loads(uint16_t word, uint32_t address, uint32_t at, uint32_t before, uint32_t result)
+{
+    jw_machine *machine = vector_machine();
+    int matched;
+    if (!machine) return 0;
+    set_long(machine, at, before);
+    matched = access_runs(machine, word, address, 0xffffffffu) &&
+        machine->dsp.r[2] == result && long_at(machine, at) == before;
+    jw_machine_destroy(machine);
+    return matched;
+}
+
+/* A store of 11223344 turns the long at `at` from `before` into `after`. */
+static int stores(uint16_t word, uint32_t address, uint32_t at, uint32_t before, uint32_t after)
+{
+    jw_machine *machine = vector_machine();
+    int matched;
+    if (!machine) return 0;
+    set_long(machine, at, before);
+    matched = access_runs(machine, word, address, 0x11223344u) &&
+        machine->dsp.r[2] == 0x11223344u && long_at(machine, at) == after;
+    jw_machine_destroy(machine);
+    return matched;
+}
+
+typedef struct access {
+    uint16_t word;
+    uint32_t address, at, before, after; /* `after` is R2 for a load */
+} access;
+
+static const access load_rows[] = {
+    /* Main DRAM: byte and word loads are zero-extended (TRM p.103). */
+    {LOADB_1_2, 0x3000, 0x3000, 0x89abcdefu, 0x89},
+    {LOADB_1_2, 0x3003, 0x3000, 0x89abcdefu, 0xef},
+    {LOADW_1_2, 0x3002, 0x3000, 0x89abcdefu, 0xcdef},
+    {LOAD_1_2, 0x3000, 0x3000, 0x89abcdefu, 0x89abcdefu},
+    {LOADB_1_2, 0x1fffff, 0x1ffffc, 0x89abcdefu, 0xef},
+    {LOADW_1_2, 0x1ffffe, 0x1ffffc, 0x89abcdefu, 0xcdef},
+    {LOAD_1_2, 0x1ffffc, 0x1ffffc, 0x89abcdefu, 0x89abcdefu},
+    /* Local RAM is read 32 bits wide at every width (TRM p.103). */
+    {LOADB_1_2, 0xf1b800, 0xf1b800, 0x89abcdefu, 0x89abcdefu},
+    {LOADW_1_2, 0xf1b800, 0xf1b800, 0x89abcdefu, 0x89abcdefu},
+    {LOAD_1_2, 0xf1cffc, 0xf1cffc, 0x89abcdefu, 0x89abcdefu},
+    {LOADB_1_2, 0xf1cffc, 0xf1cffc, 0x01234567u, 0x01234567u},
+};
+
+static const access store_rows[] = {
+    /* Main DRAM, big-endian (TRM p.107). */
+    {STOREB_2_AT_1, 0x3000, 0x3000, 0x89abcdefu, 0x44abcdefu},
+    {STOREB_2_AT_1, 0x3001, 0x3000, 0x89abcdefu, 0x8944cdefu},
+    {STOREW_2_AT_1, 0x3002, 0x3000, 0x89abcdefu, 0x89ab3344u},
+    {STORE_2_AT_1, 0x3000, 0x3000, 0x89abcdefu, 0x11223344u},
+    {STOREB_2_AT_1, 0x1fffff, 0x1ffffc, 0x89abcdefu, 0x89abcd44u},
+    {STOREW_2_AT_1, 0x1ffffe, 0x1ffffc, 0x89abcdefu, 0x89ab3344u},
+    {STORE_2_AT_1, 0x1ffffc, 0x1ffffc, 0x89abcdefu, 0x11223344u},
+    /* Local RAM is written 32 bits wide at every width (TRM p.107). */
+    {STOREB_2_AT_1, 0xf1b800, 0xf1b800, 0x89abcdefu, 0x11223344u},
+    {STOREW_2_AT_1, 0xf1b800, 0xf1b800, 0x89abcdefu, 0x11223344u},
+    {STORE_2_AT_1, 0xf1cffc, 0xf1cffc, 0x89abcdefu, 0x11223344u},
+};
+
+static int plain_accesses(void)
+{
+    for (unsigned i = 0; i < COUNT(load_rows); ++i) {
+        const access *a = &load_rows[i];
+        if (!loads(a->word, a->address, a->at, a->before, a->after)) {
+            fprintf(stderr, "%s:%d: load row %u\n", __FILE__, __LINE__, i);
+            return 1;
+        }
+    }
+    for (unsigned i = 0; i < COUNT(store_rows); ++i) {
+        const access *a = &store_rows[i];
+        if (!stores(a->word, a->address, a->at, a->before, a->after)) {
+            fprintf(stderr, "%s:%d: store row %u\n", __FILE__, __LINE__, i);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* A byte store reaches no byte of the neighboring longs. */
+static int store_neighbors(void)
+{
+    jw_machine *machine = vector_machine();
+    CHECK(machine);
+    CHECK(access_runs(machine, STOREB_2_AT_1, 0x3004, 0x11223344u));
+    CHECK(long_at(machine, 0x3000) == 0 && long_at(machine, 0x3004) == 0x44000000u);
+    CHECK(long_at(machine, 0x3008) == 0);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+static void emit_move_long(guest *g, uint32_t value, uint32_t address)
+{
+    emit(g, 0x23fc); /* MOVE.L #,abs.L */
+    emit(g, (uint16_t)(value >> 16)); emit(g, (uint16_t)value);
+    emit(g, (uint16_t)(address >> 16)); emit(g, (uint16_t)address);
+}
+
+/* Through the public API: the 68000 loads a DSP program and a long, the DSP
+ * copies the long within main DRAM and stops, and the host reads the copy.
+ *   MOVEI #$3000,R1 / LOAD (R1),R2 / MOVEI #$3100,R3 / STORE R2,(R3)
+ *   MOVEI #$F1A114,R4 / MOVEQ #0,R5 / STORE R5,(R4) / NOP */
+static int host_sees_copy(void)
+{
+    static const uint32_t program[] = {
+        0x98013000u, 0x0000a422u, 0x98033100u, 0x0000bc62u,
+        0x9804a114u, 0x00f18c05u, 0xbc85e400u
+    };
+    static const uint8_t wanted[4] = {0x89, 0xab, 0xcd, 0xef};
+    static guest g;
+    uint8_t bytes[4] = {0};
+    size_t copied = 0;
+    jw_machine *machine = create();
+    memset(&g, 0, sizeof(g));
+    emit_move_long(&g, 0x89abcdefu, 0x3000);
+    for (unsigned i = 0; i < COUNT(program); ++i)
+        emit_move_long(&g, program[i], RAM + 4 * i);
+    emit_move_long(&g, 0x00050005, 0xf1a10c);
+    emit_move_long(&g, RAM, 0xf1a110);
+    emit_move_long(&g, 1, 0xf1a114);
+    emit(&g, 0x60fe); /* BRA.S itself */
+    CHECK(machine && load(machine, &g));
+    CHECK(step(machine, 100) == JW_OK);
+    CHECK(jw_machine_read_ram(machine, 0x3100, bytes, 4, &copied) == JW_OK && copied == 4);
+    CHECK(!memcmp(bytes, wanted, 4));
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* One access that must fault with the data address and change nothing. */
+static int access_faults(uint16_t word, uint32_t address, uint32_t data)
+{
+    if (word_faults(word, address, data, JW_FAULT_ADDRESS, address)) return 1;
+    fprintf(stderr, "%s:%d: word %04x at %06x did not fault\n", __FILE__, __LINE__,
+            (unsigned)word, (unsigned)address);
+    return 0;
+}
+
+static int memory_faults(void)
+{
+    static const uint16_t all[] = {
+        LOADB_1_2, LOADW_1_2, LOAD_1_2, STOREB_2_AT_1, STOREW_2_AT_1, STORE_2_AT_1
+    };
+    for (unsigned i = 0; i < COUNT(all); ++i) {
+        /* Just past main DRAM; there is no mirror (emulator policy). */
+        CHECK(access_faults(all[i], 0x200000, 0x11223344u));
+        /* Local RAM off a long boundary: emulator policy. */
+        CHECK(access_faults(all[i], 0xf1b801, 0x11223344u));
+        CHECK(access_faults(all[i], 0xf1b802, 0x11223344u));
+    }
+    /* A word on an odd address and a long off a long boundary (TRM pp.103,
+     * 107 require the alignment; faulting is emulator policy). */
+    CHECK(access_faults(LOADW_1_2, 0x3001, 0));
+    CHECK(access_faults(STOREW_2_AT_1, 0x3001, 1));
+    CHECK(access_faults(LOAD_1_2, 0x3001, 0));
+    CHECK(access_faults(LOAD_1_2, 0x3002, 0));
+    CHECK(access_faults(STORE_2_AT_1, 0x3002, 1));
+    /* Registers take long accesses only, and only the modeled ones: all
+     * emulator policy. */
+    CHECK(access_faults(LOADB_1_2, D_FLAGS, 0));
+    CHECK(access_faults(LOADW_1_2, D_FLAGS, 0));
+    CHECK(access_faults(STOREB_2_AT_1, D_FLAGS, 0));
+    CHECK(access_faults(STOREW_2_AT_1, D_FLAGS, 0));
+    CHECK(access_faults(STOREB_2_AT_1, 0xf1a114, 0));
+    CHECK(access_faults(STOREW_2_AT_1, 0xf1a114, 0));
+    CHECK(access_faults(STOREB_2_AT_1, 0xf1a148, 1));
+    CHECK(access_faults(STOREW_2_AT_1, 0xf1a148, 1));
+    CHECK(access_faults(STORE_2_AT_1, 0xf1a114, 1));
+    CHECK(access_faults(LOAD_1_2, 0xf1a10c, 0));
+    CHECK(access_faults(LOAD_1_2, 0xf1a110, 0));
+    CHECK(access_faults(LOAD_1_2, 0xf1d000, 0)); /* wave table ROM */
+    CHECK(access_faults(LOAD_1_2, 0xf00000, 0)); /* TOM */
+    CHECK(access_faults(STORE_2_AT_1, 0xf00000, 1));
+    CHECK(access_faults(LOADW_1_2, 0xf14000, 0)); /* joystick */
+    CHECK(access_faults(LOAD_1_2, 0xf14000, 0));
+    /* No cartridge was handed to this machine. */
+    CHECK(access_faults(LOADB_1_2, 0x800000, 0));
+    CHECK(access_faults(LOAD_1_2, 0x800000, 0));
+    return 0;
+}
+
+/* D_FLAGS still takes a long load and store. */
+static int flags_accesses(void)
+{
+    jw_machine *machine = vector_machine();
+    CHECK(machine);
+    CHECK(access_runs(machine, LOAD_1_2, D_FLAGS, 0));
+    CHECK(machine->dsp.r[2] == ALL_FLAGS);
+    jw_machine_destroy(machine);
+
+    machine = vector_machine();
+    CHECK(machine);
+    machine->dsp.r[1] = D_FLAGS;
+    machine->dsp.r[2] = 5;
+    poke(machine, RAM, STORE_2_AT_1);
+    CHECK(reaches_spin(machine, 1, RAM + 2));
+    CHECK(machine->dsp.flags == 5);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* The cartridge is read-only and ends at 9FFFFF. */
+static int cartridge_accesses(void)
+{
+    static const access rows[] = {
+        /* The first four bytes are the branch word and A5 5A. */
+        {LOADB_1_2, 0x800000, 0, 0, 0x60},
+        {LOADB_1_2, 0x800001, 0, 0, 0xfe},
+        {LOADW_1_2, 0x800000, 0, 0, 0x60fe},
+        {LOAD_1_2, 0x800000, 0, 0, 0x60fea55au},
+        /* The last four are 01 23 45 67. */
+        {LOADB_1_2, 0x9fffff, 0, 0, 0x67},
+        {LOADW_1_2, 0x9ffffe, 0, 0, 0x4567},
+        {LOAD_1_2, 0x9ffffc, 0, 0, 0x01234567u},
+    };
+    static const uint32_t targets[] = {0x800000, 0x800004, 0x9ffffc};
+    static const uint16_t writes[] = {STOREB_2_AT_1, STOREW_2_AT_1, STORE_2_AT_1};
+    static jw_machine expected;
+    uint8_t *image = calloc(1, JW_HANDOFF_CONTENT_BYTES);
+    CHECK(image);
+    put_be(handoff_rom(image) + 2, 2, 0xa55a);
+    put_be(handoff_rom(image) + JW_HANDOFF_ROM_BYTES - 4, 4, 0x01234567u);
+
+    for (unsigned i = 0; i < COUNT(rows); ++i) {
+        jw_machine *machine = handoff_machine(image);
+        CHECK(machine);
+        if (!access_runs(machine, rows[i].word, rows[i].address, 0xffffffffu) ||
+            machine->dsp.r[2] != rows[i].after) {
+            fprintf(stderr, "%s:%d: cartridge row %u\n", __FILE__, __LINE__, i);
+            return 1;
+        }
+        jw_machine_destroy(machine);
+    }
+    for (unsigned w = 0; w < COUNT(writes) + 1; ++w) {
+        for (unsigned t = 0; t < COUNT(targets); ++t) {
+            /* The last pass reads past the end instead. */
+            const int past = w == COUNT(writes);
+            const uint16_t word = past ? LOADB_1_2 : writes[w];
+            const uint32_t address = past ? 0xa00000u : targets[t];
+            jw_machine *machine = handoff_machine(image);
+            CHECK(machine);
+            machine->dsp.r[1] = address;
+            machine->dsp.r[2] = 0x11223344u;
+            poke(machine, RAM, word);
+            expected = *machine;
+            /* Reset keeps the loaded image, so it can be compared after. */
+            CHECK(faults_as(machine, &expected, JW_FAULT_ADDRESS, RAM, address, word));
+            CHECK(!memcmp(machine->handoff, image, JW_HANDOFF_CONTENT_BYTES));
+            jw_machine_destroy(machine);
+        }
+    }
+    free(image);
+    return 0;
+}
+
+/* The eight indexed forms. LOAD (R14+n) and (R15+n) count long words, a field
+ * of 0 being 32 (TRM p.103; the field's 0 is emulator policy); (R14+Rs) and
+ * (R15+Rs) add a byte offset (TRM pp.103, 107). Stores name the offset in reg1
+ * and the data in reg2. R1 is the register offset and R2 the loaded or stored
+ * register. */
+static const struct {
+    uint16_t word;
+    int store;
+    uint32_t r1, r14, r15, address;
+} indexed_rows[] = {
+    {0xac22, 0, 0, 0x3000, 0x5000, 0x3004},          /* LOAD (R14+1),R2 */
+    {0xafe2, 0, 0, 0x3000, 0x5000, 0x307c},          /* LOAD (R14+31),R2 */
+    {0xac02, 0, 0, 0x3000, 0x5000, 0x3080},          /* LOAD (R14+32),R2 */
+    {0xb042, 0, 0, 0x3000, 0x5000, 0x5008},          /* LOAD (R15+2),R2 */
+    {0xc422, 1, 0, 0x3000, 0x5000, 0x3004},          /* STORE R2,(R14+1) */
+    {0xc402, 1, 0, 0x3000, 0x5000, 0x3080},          /* STORE R2,(R14+32) */
+    {0xc842, 1, 0, 0x3000, 0x5000, 0x5008},          /* STORE R2,(R15+2) */
+    {0xe822, 0, 8, 0x3000, 0x5000, 0x3008},          /* LOAD (R14+R1),R2 */
+    {0xec22, 0, 12, 0x3000, 0x5000, 0x500c},         /* LOAD (R15+R1),R2 */
+    {0xf022, 1, 16, 0x3000, 0x5000, 0x3010},         /* STORE R2,(R14+R1) */
+    {0xf422, 1, 20, 0x3000, 0x5000, 0x5014},         /* STORE R2,(R15+R1) */
+    /* The sum wraps at 32 bits. */
+    {0xe822, 0, 0x3008, 0xfffffffcu, 0x5000, 0x3004},
+    {0xf422, 1, 0xfffffffcu, 0x3000, 0x5008, 0x5004},
+};
+
+static int indexed_accesses(void)
+{
+    for (unsigned i = 0; i < COUNT(indexed_rows); ++i) {
+        const uint32_t address = indexed_rows[i].address;
+        jw_machine *machine = vector_machine();
+        CHECK(machine);
+        machine->dsp.r[1] = indexed_rows[i].r1;
+        machine->dsp.r[2] = 0x11223344u;
+        machine->dsp.r[14] = indexed_rows[i].r14;
+        machine->dsp.r[15] = indexed_rows[i].r15;
+        machine->dsp.flags = ALL_FLAGS;
+        set_long(machine, address, 0x89abcdefu);
+        poke(machine, RAM, indexed_rows[i].word);
+        if (!reaches_spin(machine, 1, RAM + 2) || machine->dsp.flags != ALL_FLAGS ||
+            machine->dsp.r[1] != indexed_rows[i].r1 ||
+            machine->dsp.r[2] != (indexed_rows[i].store ? 0x11223344u : 0x89abcdefu) ||
+            long_at(machine, address) != (indexed_rows[i].store ? 0x11223344u : 0x89abcdefu)) {
+            fprintf(stderr, "%s:%d: indexed row %u, word %04x\n", __FILE__, __LINE__, i,
+                    (unsigned)indexed_rows[i].word);
+            return 1;
+        }
+        jw_machine_destroy(machine);
+    }
+    return 0;
+}
+
+/* A misaligned indexed sum faults with the sum. R14 and R15 are `base`. */
+static int indexed_faults(void)
+{
+    static const struct {
+        uint16_t word;
+        uint32_t r1, base, address;
+    } rows[] = {
+        {0xac22, 0, 0x3002, 0x3006}, {0xb042, 0, 0x3001, 0x3009},
+        {0xc422, 0, 0x3002, 0x3006}, {0xc842, 0, 0x3001, 0x3009},
+        {0xe822, 2, 0x3000, 0x3002}, {0xec22, 1, 0x3000, 0x3001},
+        {0xf022, 2, 0x3000, 0x3002}, {0xf422, 3, 0x3000, 0x3003},
+    };
+    static jw_machine expected;
+    for (unsigned i = 0; i < COUNT(rows); ++i) {
+        jw_machine *machine = vector_machine();
+        CHECK(machine);
+        machine->dsp.r[1] = rows[i].r1;
+        machine->dsp.r[2] = 0x11223344u;
+        machine->dsp.r[14] = machine->dsp.r[15] = rows[i].base;
+        poke(machine, RAM, rows[i].word);
+        expected = *machine;
+        if (!faults_as(machine, &expected, JW_FAULT_ADDRESS, RAM, rows[i].address, rows[i].word)) {
+            fprintf(stderr, "%s:%d: indexed fault row %u\n", __FILE__, __LINE__, i);
+            return 1;
+        }
+        jw_machine_destroy(machine);
+    }
+    return 0;
+}
+
+/* R14 comes from the active bank (TRM p.42). STORE R2,(R1) selects bank 1;
+ * MOVEI #$3000,R14; LOAD (R14+1),R3; MOVETA R3,R4. */
+static int indexed_bank(void)
+{
+    static const uint16_t program[] = {0xbc22, 0x980e, 0x3000, 0x0000, 0xac23, 0x9064};
+    jw_machine *machine = vector_machine();
+    CHECK(machine);
+    machine->dsp.r[1] = D_FLAGS;
+    machine->dsp.r[2] = 0x4000;
+    machine->dsp.r[14] = 0x4000;
+    set_long(machine, 0x3004, 0x89abcdefu);
+    set_long(machine, 0x4004, 0x01234567u);
+    poke_program(machine, RAM, program, COUNT(program));
+    CHECK(reaches_spin(machine, 4, RAM + 2 * COUNT(program)));
+    CHECK(machine->dsp.r[4] == 0x89abcdefu);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* A load and a store in the delay slot of JR +2 execute. */
+static int slot_accesses(void)
+{
+    static const uint16_t words[2] = {LOAD_1_2, STORE_2_AT_1};
+    for (unsigned i = 0; i < COUNT(words); ++i) {
+        jw_machine *machine = vector_machine();
+        CHECK(machine);
+        machine->dsp.r[1] = 0x3000;
+        machine->dsp.r[2] = 0x11223344u;
+        set_long(machine, 0x3000, 0x89abcdefu);
+        poke(machine, RAM, 0xd440);
+        poke(machine, RAM + 2, words[i]);
+        CHECK(reaches_spin(machine, 2, RAM + 6));
+        CHECK(machine->dsp.r[2] == (i ? 0x11223344u : 0x89abcdefu));
+        CHECK(long_at(machine, 0x3000) == (i ? 0x11223344u : 0x89abcdefu));
+        jw_machine_destroy(machine);
+    }
+    return 0;
+}
+
+static int memory(void)
+{
+    return plain_accesses() || store_neighbors() || flags_accesses() || host_sees_copy() ||
+        memory_faults() || cartridge_accesses() || indexed_accesses() || indexed_faults() ||
+        indexed_bank() || slot_accesses();
+}
+
 /* ---- negative controls ---- */
 
 /* The unchanged core check passes and the changed row must not. */
@@ -521,7 +947,7 @@ static int planted(row changed, const char *what)
 static const struct {
     const char *name;
     int (*run)(void);
-} groups[] = {{"core", core}, {"alu", alu}};
+} groups[] = {{"core", core}, {"alu", alu}, {"memory", memory}};
 
 int main(int argc, char **argv)
 {

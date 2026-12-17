@@ -537,11 +537,11 @@ static const fault_row fault_rows[] = {
     BAD_WORD(OP(57, 0, 1)),         /* 0xE401: NOP with a field set */
     BAD_WORD(OP(38, 1, 0)),         /* 0x9820: MOVEI with reg1 set */
     BAD_DATA(LOAD_(1, 2), DATA + 2u),
-    BAD_DATA(LOAD_(1, 2), 0x1000u),
+    BAD_DATA(LOAD_(1, 2), 0x200000u),
     BAD_DATA(LOAD_(1, 2), 0xf1a148u),
     BAD_DATA(LOAD_(1, 2), 0xf1a114u),
     BAD_DATA(STORE_(2, 1), DATA + 2u),
-    BAD_DATA(STORE_(2, 1), 0x1000u),
+    BAD_DATA(STORE_(2, 1), 0x200000u),
     BAD_DATA(STORE_(2, 1), 0xf1a150u),
     BAD_DATA(STORE_(2, 1), 0xf1a114u)  /* R2 is 1: only a zero stops the DSP */
 };
