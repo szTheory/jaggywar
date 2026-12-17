@@ -1532,8 +1532,7 @@ static int tenth_faults(jw_machine *machine, const uint16_t *words, size_t count
 }
 
 /* MMULT may not follow a load or a store (TRM p.42, V10 p.48), also not one
- * that ran in the previous work step or in a jump's delay slot. Faulting is
- * emulator policy. */
+ * that ran in the previous work step. Faulting is emulator policy. */
 static int matrix_after_access(void)
 {
     static const uint16_t accesses[] = {
@@ -1542,20 +1541,85 @@ static int matrix_after_access(void)
     };
     uint16_t program[9];
     for (unsigned i = 0; i < 8; ++i) program[i] = NOP_WORD;
-    for (unsigned i = 0; i <= COUNT(accesses); ++i) {
-        const int in_slot = i == COUNT(accesses);
+    for (unsigned i = 0; i < COUNT(accesses); ++i) {
         jw_machine *machine = matrix_machine(3, 0x400);
         CHECK(machine);
         machine->dsp.r[1] = 4;
         machine->dsp.r[14] = machine->dsp.r[15] = machine->dsp.r[20] = 0x3000;
-        /* JR +1 with a LOAD in its slot lands on the MMULT. */
-        program[7] = in_slot ? 0xd420 : NOP_WORD;
-        program[8] = in_slot ? 0xa696 : accesses[i];
+        program[8] = accesses[i];
         if (!tenth_faults(machine, program, COUNT(program), 0xd883)) {
             fprintf(stderr, "%s:%d: matrix after access %u\n", __FILE__, __LINE__, i);
             return 1;
         }
     }
+    return 0;
+}
+
+/* A load or a store in a jump's delay slot does not hold back an MMULT at the
+ * target: emulator policy. */
+static int matrix_after_slot_access(void)
+{
+    /* JR +1 with LOAD (R20),R22 or STORE R21,(R20) in its slot, then MMULT. */
+    static const uint16_t accesses[] = {0xa696, 0xbe95};
+    for (unsigned i = 0; i < COUNT(accesses); ++i) {
+        const uint16_t program[] = {0xd420, accesses[i], 0xd883};
+        jw_machine *machine = matrix_machine(3, 0x400);
+        CHECK(machine);
+        machine->dsp.r[20] = 0x3000;
+        CHECK(runs(machine, PROG, program, COUNT(program)) && machine->dsp.r[3] == 0x38);
+        jw_machine_destroy(machine);
+    }
+    return 0;
+}
+
+/* The next instruction run takes the sound interrupt, with R31 as the stack. */
+static void raise_sound_interrupt(jw_machine *machine)
+{
+    machine->dsp.r[31] = RAM + 0x900u;
+    machine->dsp.enable = 1;
+    machine->dsp.latch = 1;
+}
+
+/* The interrupt is taken just before an MMULT, and the handler returns with the
+ * D_FLAGS store in the delay slot of its jump (TRM pp.38-39). The MMULT runs:
+ * emulator policy. */
+static int matrix_after_return(void)
+{
+    /* LOAD (R31),R24; ADDQ #2,R24; ADDQ #4,R31; JUMP (R24); STORE R25,(R26). */
+    static const uint16_t handler[] = {0xa7f8, 0x0858, 0x089f, 0xd300, 0xbf59};
+    jw_machine *machine = matrix_machine(3, 0x400);
+    CHECK(machine);
+    poke_program(machine, RAM + 0x10u, handler, COUNT(handler));
+    machine->dsp.r[25] = 0x420; /* clear the latch, keep the enable */
+    machine->dsp.r[26] = D_FLAGS;
+    raise_sound_interrupt(machine);
+    restart(machine, PROG);
+    poke(machine, PROG, 0xd883);
+    CHECK(runs_to_spin(machine, 1, PROG + 2));
+    CHECK(machine->dsp.r[3] == 0x38 && machine->dsp.r[31] == RAM + 0x900u);
+    CHECK(!machine->dsp.imask && !machine->dsp.latch);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* A handler that starts with MMULT runs it although a load ran just before the
+ * interrupt: emulator policy. */
+static int matrix_at_entry(void)
+{
+    uint16_t program[9];
+    jw_machine *machine = matrix_machine(3, 0x400);
+    CHECK(machine);
+    for (unsigned i = 0; i < 8; ++i) program[i] = NOP_WORD;
+    program[8] = 0xa696; /* LOAD (R20),R22 ends the work step */
+    machine->dsp.r[20] = 0x3000;
+    restart(machine, PROG);
+    poke_program(machine, PROG, program, COUNT(program));
+    CHECK(step(machine, 1) == JW_OK && !machine->state.fault && machine->dsp.pc == PROG + 18);
+    raise_sound_interrupt(machine);
+    poke(machine, RAM + 0x10u, 0xd883);
+    CHECK(runs_to_spin(machine, 1, RAM + 0x12u));
+    CHECK(machine->dsp.imask == 1 && machine->dsp.r[3] == 0x38);
+    jw_machine_destroy(machine);
     return 0;
 }
 
@@ -1743,7 +1807,8 @@ static int math(void)
     CHECK(word_faults(0xa822, 1, 2, JW_FAULT_UNSUPPORTED_OPCODE, RAM));
     return jump_runs() || register_values() || register_accesses() || matrices() ||
         matrix_top_registers() || matrix_under_regpage() || matrix_after() ||
-        matrix_after_access() || group_refuses() || matrix_faults() || matrix_in_slot();
+        matrix_after_access() || matrix_after_slot_access() || matrix_after_return() ||
+        matrix_at_entry() || group_refuses() || matrix_faults() || matrix_in_slot();
 }
 
 /* Opcodes 0 to 63 each ran somewhere above, except 62, which faults. Only the
