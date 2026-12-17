@@ -22,6 +22,7 @@ static int dsp_fault(jw_machine *machine, jw_fault kind, uint32_t address, uint3
 {
     jw_state *s = &machine->state;
     s->fault = kind;
+    s->fault_processor = JW_PROCESSOR_DSP;
     s->fault_pc = machine->dsp.pc;
     s->fault_address = address;
     s->fault_opcode = opcode;

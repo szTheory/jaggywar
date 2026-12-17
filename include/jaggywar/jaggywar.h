@@ -92,6 +92,10 @@ typedef enum jw_fault {
     JW_FAULT_DIVIDE_BY_ZERO, JW_FAULT_EXCEPTION_DELIVERY
 } jw_fault;
 
+/* Values of jw_state.fault_processor. */
+#define JW_PROCESSOR_68000 UINT32_C(0)
+#define JW_PROCESSOR_DSP UINT32_C(1)
+
 typedef struct jw_tom_state {
     uint32_t pit0, pit1, pending, enabled, priority_restored;
     uint32_t object_pending, object_enabled;
@@ -126,6 +130,10 @@ typedef struct jw_state {
     jw_fault fault;
     uint32_t fault_pc, fault_address, fault_opcode, fault_opcode_valid;
     uint32_t inactive_sp;
+    /* Which processor the fault record describes: fault_pc, fault_address and
+     * fault_opcode refer to that processor. Meaningful only when fault is not
+     * JW_FAULT_NONE. */
+    uint32_t fault_processor;
 } jw_state;
 
 typedef struct jw_input { uint32_t pads[2]; } jw_input;
@@ -166,6 +174,9 @@ typedef struct jw_audio {
     uint32_t rate_numerator, rate_denominator, ticks_per_frame, cadence_varies;
     const uint32_t *frame_periods;
 } jw_audio;
+/* A DSP fault stops the call with JW_GUEST_FAULT. The work step it occurs in
+ * counts but devices do not tick in it, earlier DSP instructions keep their
+ * effects and the faulting instruction changes nothing. */
 typedef struct jw_advance_result {
     jw_status status;
     jw_stop_reason stop_reason;

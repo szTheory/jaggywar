@@ -166,6 +166,7 @@ static int same_state(const jw_state *a, const jw_state *b)
         a->virtual_ticks != b->virtual_ticks || a->fault != b->fault ||
         a->fault_pc != b->fault_pc || a->fault_address != b->fault_address ||
         a->fault_opcode != b->fault_opcode || a->fault_opcode_valid != b->fault_opcode_valid ||
+        a->fault_processor != b->fault_processor ||
         memcmp(a->d, b->d, sizeof(a->d)) || memcmp(a->a, b->a, sizeof(a->a))) return 0;
     for (i = 0; i < 2; ++i) {
         if (a->pads[i] != b->pads[i]) return 0;

@@ -381,7 +381,10 @@ static int rejects_condition(uint16_t word, uint32_t flags)
     CHECK(machine->state.fault == JW_FAULT_UNSUPPORTED_OPCODE);
     CHECK(machine->state.fault_pc == RAM && machine->state.fault_address == RAM);
     CHECK(machine->state.fault_opcode == word && machine->state.fault_opcode_valid == 1);
+    CHECK(machine->state.fault_processor == JW_PROCESSOR_DSP);
     CHECK(!memcmp(&before, &machine->dsp, sizeof(before)));
+    CHECK(jw_machine_reset(machine) == JW_OK && machine->state.fault == JW_FAULT_NONE);
+    CHECK(machine->state.fault_processor == JW_PROCESSOR_68000);
     jw_machine_destroy(machine);
     return 0;
 }

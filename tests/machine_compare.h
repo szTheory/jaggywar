@@ -42,6 +42,7 @@ static int same_machine(const jw_machine *a, const jw_machine *b)
         a->state.fault_address == b->state.fault_address && a->state.fault_opcode == b->state.fault_opcode &&
         a->state.fault_opcode_valid == b->state.fault_opcode_valid &&
         a->state.inactive_sp == b->state.inactive_sp &&
+        a->state.fault_processor == b->state.fault_processor &&
         a->devices.joystick == b->devices.joystick &&
         !memcmp(a->devices.palette, b->devices.palette, sizeof(a->devices.palette)) &&
         !memcmp(a->devices.pixels, b->devices.pixels, sizeof(a->devices.pixels)) &&

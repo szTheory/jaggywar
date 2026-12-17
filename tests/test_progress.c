@@ -19,7 +19,8 @@ static int equal(const jw_state *a,const jw_state *b)
       a->tom.countdown==b->tom.countdown && a->tom.pending==b->tom.pending &&
       a->tom.enabled==b->tom.enabled && a->tom.priority_restored==b->tom.priority_restored &&
       a->fault==b->fault && a->fault_pc==b->fault_pc && a->fault_address==b->fault_address &&
-      a->fault_opcode==b->fault_opcode && a->fault_opcode_valid==b->fault_opcode_valid;
+      a->fault_opcode==b->fault_opcode && a->fault_opcode_valid==b->fault_opcode_valid &&
+      a->fault_processor==b->fault_processor;
 }
 static int outcome(jw_machine *m,uint32_t marker,uint32_t idle,const jw_input *input,jw_state *state)
 {

@@ -200,6 +200,7 @@ jw_status jw_machine_reset(jw_machine *machine)
     machine->state.fault_pc = machine->state.fault_address = 0;
     machine->state.fault_opcode = machine->state.fault_opcode_valid = 0;
     machine->state.inactive_sp = 0;
+    machine->state.fault_processor = JW_PROCESSOR_68000;
     if (machine->state.content == JW_LOADED) {
         memcpy(machine->ram + machine->state.load_address, machine->payload, machine->state.payload_bytes);
     }
