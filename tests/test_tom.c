@@ -663,9 +663,9 @@ static int tom_contract(void)
       put_move_l(serial,&count,5,0xf1a154);serial[count++]=0x60fe;
       CHECK(load_profile(m,5,serial,count)==JW_OK);
       CHECK(jw_machine_advance(m,100,&input,&r)==JW_OK && r.stop_reason==JW_STOP_OUTPUT && r.audio.valid && r.audio.frames==1);
-      CHECK(r.actual_steps==69 && m->devices.tom_h==69 && m->state.total_steps==69);
+      CHECK(r.actual_steps==13 && m->devices.tom_h==13 && m->state.total_steps==13);
       CHECK(jw_machine_advance(m,1,&input,&r)==JW_OK && r.actual_steps==1 && r.stop_reason==JW_STOP_BUDGET &&
-            !r.audio.frames && m->devices.tom_h==70 && m->state.total_steps==70); }
+            !r.audio.frames && m->devices.tom_h==14 && m->state.total_steps==14); }
 
     /* A refused staged MMIO write faults before committing its instruction or clock. */
     { jw_machine *before=malloc(sizeof(*before));jw_input fault_input={{JW_PAD_A,JW_PAD_B}};CHECK(before);

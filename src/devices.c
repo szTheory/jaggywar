@@ -327,30 +327,40 @@ static int16_t signed_word(uint32_t word)
 static int audio_tick(jw_machine *machine,jw_advance_result *out)
 {
     jw_state *s=&machine->state;jw_devices *d=&machine->devices;
-    uint32_t period=64*(s->audio_divider+1),phase=s->audio_phase+1;
+    /* The serial clock follows the system clock on profile 5. The earlier
+     * profiles keep one unit per work step. */
+    const int system_clocked=machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM;
+    const uint32_t increment=system_clocked ? JW_SYSTEM_CLOCKS_PER_STEP : 1u;
+    const uint32_t period=64*(s->audio_divider+1);
+    const uint32_t before=s->audio_phase;
+    uint32_t after=before+increment;
     if(d->audio_restart) {d->audio_restart=0;return 1;}
     if(!s->audio_mode)return 1;
-    if(phase==period/2) {d->shifter[1]=d->tx[1];d->unconsumed[1]=0;}
-    if(phase==period) {
+    if(before<period/2 && after>=period/2) {d->shifter[1]=d->tx[1];d->unconsumed[1]=0;}
+    if(after>=period) {
         size_t frame=out->audio.frames;
+        const uint32_t numerator=system_clocked ? JW_NTSC_SYSTEM_CLOCK_HZ : 48000u;
+        const uint32_t denominator=system_clocked ? period : s->audio_divider+1;
         if(frame>=JW_MAX_AUDIO_FRAMES) {
             s->fault=JW_FAULT_DEVICE;s->fault_pc=s->pc;s->fault_address=0xf1a154;
             s->fault_opcode=s->fault_opcode_valid=0;return 0;
         }
+        after-=period; /* The remainder carries into the next pair. */
         d->samples[2*frame]=signed_word(d->tx[0]);d->samples[2*frame+1]=signed_word(d->shifter[1]);
-        d->periods[frame]=period;d->shifter[0]=d->tx[0];d->unconsumed[0]=0;
+        d->periods[frame]=(period+after)/increment;d->shifter[0]=d->tx[0];d->unconsumed[0]=0;
         if(!frame) {
             out->audio.samples=d->samples;out->audio.frame_periods=d->periods;
             out->audio.valid=1;out->audio.channels=2;out->audio.format=JW_AUDIO_S16_INTERLEAVED;
-            out->audio.rate_numerator=48000;out->audio.rate_denominator=s->audio_divider+1;
-            out->audio.ticks_per_frame=period;
-            out->audio.sample_rate=48000%(s->audio_divider+1) ? 0 : 48000/(s->audio_divider+1);
-        } else if(out->audio.cadence_varies || out->audio.ticks_per_frame!=period) {
+            out->audio.rate_numerator=numerator;out->audio.rate_denominator=denominator;
+            out->audio.ticks_per_frame=period%increment ? 0 : period/increment;
+            out->audio.sample_rate=numerator%denominator ? 0 : numerator/denominator;
+        } else if(out->audio.cadence_varies || out->audio.rate_denominator!=denominator) {
             out->audio.cadence_varies=1;out->audio.rate_numerator=out->audio.rate_denominator=0;
             out->audio.ticks_per_frame=out->audio.sample_rate=0;
         }
-        ++out->audio.frames;++s->audio_pairs;s->audio_phase=0;
-    } else s->audio_phase=phase;
+        ++out->audio.frames;++s->audio_pairs;
+    }
+    s->audio_phase=after;
     return 1;
 }
 static int cry_beam_tick(jw_machine *machine,jw_advance_result *out)
@@ -361,7 +371,7 @@ static int cry_beam_tick(jw_machine *machine,jw_advance_result *out)
     const unsigned limit=d->tom_timing[JW_TOM_VP];
     /* Diagnostic clock ratio. Preserve programmed edge order with nine
      * video counter steps per guest tick. CPU execution is still synthetic. */
-    const unsigned clocks=period>=9u ? 9u : 1u;
+    const unsigned clocks=period>=JW_SYSTEM_CLOCKS_PER_STEP ? JW_SYSTEM_CLOCKS_PER_STEP : 1u;
     d->tom_h=(uint16_t)(d->tom_h+clocks);
     if(d->tom_h<period) return 1;
     d->tom_h=(uint16_t)(d->tom_h-period);

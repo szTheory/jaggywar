@@ -22,6 +22,10 @@ extern "C" {
 #define JW_MAX_WORK_STEPS UINT32_C(1000000)
 #define JW_MAX_AUDIO_FRAMES UINT32_C(15626)
 #define JW_PAD_MASK UINT32_C(0x001fffff)
+/* NTSC Jaguar system clock in Hz, from a secondary source (the public Virtual
+ * Jaguar emulator header; 3,579,545 x 52/7 = 26,590,905.71, which rounds to it),
+ * not a measurement. PAL is not modeled. */
+#define JW_NTSC_SYSTEM_CLOCK_HZ UINT32_C(26590906)
 /* Exact size of a JW_MEDIA_CARTRIDGE_SAVE image. */
 #define JW_CARTRIDGE_SAVE_BYTES UINT32_C(128)
 
@@ -115,6 +119,8 @@ typedef struct jw_state {
     jw_tom_state tom;
     uint32_t video_olp, video_mode, video_phase;
     uint64_t video_fields;
+    /* audio_phase counts system clocks on profile 5 and work steps on
+     * profiles 1 to 4. */
     uint32_t audio_mode, audio_divider, audio_phase;
     uint64_t audio_pairs;
     jw_fault fault;
@@ -142,8 +148,21 @@ typedef struct jw_audio {
     size_t frames;
     uint32_t sample_rate, channels, valid;
     jw_audio_format format;
-    /* Nominal software transport, not physical Jaguar rate. Mixed cadence
-     * clears scalar rate/period fields; every pair retains its active period. */
+    /* The exact pair rate is rate_numerator / rate_denominator in Hz. SCLK is
+     * the guest's serial clock divider.
+     * - Profiles 1 to 4 keep the nominal software rate 48000 / (SCLK+1), which
+     *   is not a physical Jaguar rate.
+     * - On profile 5 rate_numerator is JW_NTSC_SYSTEM_CLOCK_HZ and
+     *   rate_denominator is 64(SCLK+1), the system clocks per pair, not reduced.
+     * sample_rate is 0 unless the fraction is a whole number, which never
+     * happens on profile 5 with this clock. ticks_per_frame is the work steps
+     * per pair when that is a whole number (on profile 5, when 64(SCLK+1) is a
+     * multiple of 9), else 0. frame_periods[i] is the work steps since the
+     * previous pair, or since the register write that restarted the serial
+     * clock; on profile 5 the values differ by at most one step and sum exactly
+     * over time. cadence_varies marks a register-driven rate change within one
+     * result, never this one-step spacing difference; it clears the scalar
+     * rate and period fields. */
     uint32_t rate_numerator, rate_denominator, ticks_per_frame, cadence_varies;
     const uint32_t *frame_periods;
 } jw_audio;

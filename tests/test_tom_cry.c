@@ -83,12 +83,16 @@ static int serial_interrupt_enables(void)
         /* The second pass starts from a reset and gives the same output. */
         for (unsigned pass = 0; pass < 2; ++pass) {
             CHECK(jw_machine_advance(machine, 1000, &input, &result) == JW_OK &&
-                  result.stop_reason == JW_STOP_OUTPUT && result.actual_steps == 68);
-            CHECK(result.audio.frames == 1 && result.audio.ticks_per_frame == 64 &&
+                  result.stop_reason == JW_STOP_OUTPUT && result.actual_steps == 12);
+            CHECK(result.audio.frames == 1 && result.audio.ticks_per_frame == 0 &&
+                  result.audio.frame_periods[0] == 8 &&
+                  result.audio.rate_numerator == 26590906 && result.audio.rate_denominator == 64 &&
+                  result.audio.sample_rate == 0 &&
                   result.audio.samples[0] == 16384 && result.audio.samples[1] == -16384);
             CHECK(machine->state.audio_mode == accepted[i] && !machine->state.fault);
             CHECK(jw_machine_advance(machine, 1000, &input, &result) == JW_OK &&
-                  result.actual_steps == 64 && result.audio.frames == 1);
+                  result.actual_steps == 7 && result.audio.frames == 1 &&
+                  result.audio.frame_periods[0] == 7);
             CHECK(jw_machine_reset(machine) == JW_OK && !machine->state.audio_mode &&
                   !machine->state.audio_phase && !machine->state.audio_pairs);
         }

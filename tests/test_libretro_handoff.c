@@ -15,6 +15,30 @@ static struct {
     char loaded[256], fault[256];
 } observed;
 
+#define AUDIO_CAPTURE_FRAMES 20000
+
+static struct {
+    unsigned batches;
+    size_t last, frames;
+    bool capturing, overflow;
+    int16_t samples[2 * AUDIO_CAPTURE_FRAMES];
+} audio;
+
+static size_t audio_batch(const int16_t *data, size_t frames)
+{
+    ++audio.batches;
+    audio.last = frames;
+    if (audio.capturing) {
+        if (frames > AUDIO_CAPTURE_FRAMES - audio.frames) {
+            audio.overflow = true;
+        } else {
+            memcpy(audio.samples + 2 * audio.frames, data, 2 * frames * sizeof(*data));
+            audio.frames += frames;
+        }
+    }
+    return frames;
+}
+
 static void log_message(enum retro_log_level level, const char *format, ...)
 {
     char message[256];
@@ -201,6 +225,24 @@ static void waiting_reader_guest(program_writer *out)
     show_registers(out);
 }
 
+/* MOVE.L #value,abs.L */
+static void emit_move_long(program_writer *out, uint32_t value, uint32_t address)
+{
+    const uint16_t words[5] = {0x23fc, (uint16_t)(value >> 16), (uint16_t)value,
+                               (uint16_t)(address >> 16), (uint16_t)address};
+    emit(out, words, 5);
+}
+
+/* A constant tone: left 12288, right -12288, one pair per 1280 system clocks. */
+static void tone_guest(program_writer *out)
+{
+    emit_move_long(out, 0x3000, 0xf1a148);
+    emit_move_long(out, 0xd000, 0xf1a14c);
+    emit_move_long(out, 19, 0xf1a150);
+    emit_move_long(out, 5, 0xf1a154);
+    emit_word(out, 0x60fe);
+}
+
 /* The XRGB8888 pixel for an RGB16 background word. */
 static uint32_t background_pixel(uint32_t word)
 {
@@ -293,6 +335,9 @@ int main(int argc, char **argv)
     void (*get_system_info)(struct retro_system_info *);
     bool (*load_game)(const struct retro_game_info *);
     void (*unload_game)(void);
+    void (*set_audio_sample_batch)(retro_audio_sample_batch_t);
+    void (*get_system_av_info)(struct retro_system_av_info *);
+    struct retro_system_av_info av;
     void *(*memory_data)(unsigned);
     size_t (*memory_size)(unsigned);
     uint8_t saved[JW_CARTRIDGE_SAVE_BYTES];
@@ -315,9 +360,12 @@ int main(int argc, char **argv)
     LOAD_SYMBOL(unload_game, "retro_unload_game");
     LOAD_SYMBOL(memory_data, "retro_get_memory_data");
     LOAD_SYMBOL(memory_size, "retro_get_memory_size");
+    LOAD_SYMBOL(set_audio_sample_batch, "retro_set_audio_sample_batch");
+    LOAD_SYMBOL(get_system_av_info, "retro_get_system_av_info");
 
     set_environment(environment);
     set_video_refresh(video_refresh);
+    set_audio_sample_batch(audio_batch);
     init();
     initialized = true;
     get_system_info(&info);
@@ -509,6 +557,35 @@ int main(int argc, char **argv)
     CHECK(!memcmp(save, saved, sizeof(saved)));
     run();
     CHECK(observed.faults == faults + 1 && !memcmp(save, saved, sizeof(saved)));
+
+    /* The guest's serial clock follows the system clock: a run lasts 131072
+     * steps of 9 clocks at 26,590,906 Hz, and the tone plays at 48 kHz with no
+     * gap. Its first pair is complete 1323 clocks in, at output frame 3. */
+    faults = observed.faults;
+    build_handoff(content, tone_guest);
+    CHECK(load_game(&game));
+    get_system_av_info(&av);
+    {
+        const double difference = av.timing.fps - 26590906.0 / 1179648.0;
+        CHECK(difference < 1e-9 && difference > -1e-9);
+    }
+    CHECK(av.timing.sample_rate == 48000.0);
+    audio.capturing = true;
+    for (unsigned i = 0; i < 8; ++i) {
+        const unsigned batches = audio.batches;
+        run();
+        CHECK(audio.batches == batches + 1 && (audio.last == 2129 || audio.last == 2130));
+        CHECK(i || audio.last == 2130);
+    }
+    CHECK(!audio.overflow && audio.frames == 17036 && observed.faults == faults);
+    for (size_t i = 0; i < 17036; ++i) {
+        const int left = i < 3 ? 0 : 12288, right = i < 3 ? 0 : -12288;
+        if (audio.samples[2 * i] != left || audio.samples[2 * i + 1] != right) {
+            fprintf(stderr, "cartridge handoff: audio frame %zu is %d, %d\n", i,
+                    audio.samples[2 * i], audio.samples[2 * i + 1]);
+            goto done;
+        }
+    }
     result = 0;
 
 done:
