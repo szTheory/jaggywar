@@ -21,6 +21,11 @@ enum {
  * as emulator policy; it is not bus or pipeline time. */
 #define JW_DSP_INSTRUCTIONS_PER_STEP 9u
 /* DSP local RAM, in long words (TRM rev. 8 "Memory Map"). */
+/* DSP registers: flags, big/little-endian, program counter, control/status. */
+#define JW_DSP_FLAGS_ADDRESS UINT32_C(0xf1a100)
+#define JW_DSP_END_ADDRESS UINT32_C(0xf1a10c)
+#define JW_DSP_PC_ADDRESS UINT32_C(0xf1a110)
+#define JW_DSP_CTRL_ADDRESS UINT32_C(0xf1a114)
 #define JW_DSP_RAM_BASE UINT32_C(0xf1b000)
 #define JW_DSP_RAM_WORDS UINT32_C(2048)
 

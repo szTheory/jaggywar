@@ -79,7 +79,7 @@ int jw_devices_read(const jw_machine *machine,const jw_state *candidate,uint32_t
     }
     /* TRM rev. 8 pp.110-111 "DSP Control/Status Register": version 2 in bits
      * 12-15 and DSPGO in bit 0. No other bit is modeled. */
-    if(width==4 && address==0xf1a114 && machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM) {
+    if(width==4 && address==JW_DSP_CTRL_ADDRESS && machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM) {
         *value=0x2000u|machine->dsp.go;return 1;
     }
     if(width!=2 || (address!=0xf14000 && address!=0xf14002)) return 0;
@@ -119,9 +119,9 @@ int jw_devices_writable(const jw_machine *machine,uint32_t address,uint32_t widt
          * 68000 may set them only while the DSP is stopped. */
         if(width==4) {
             const int idle=!machine->dsp.go;
-            if(address==0xf1a10c || address==0xf1a110) return idle;
-            if(address==0xf1a100) return idle && !value;
-            if(address==0xf1a114) return idle && value<=1;
+            if(address==JW_DSP_END_ADDRESS || address==JW_DSP_PC_ADDRESS) return idle;
+            if(address==JW_DSP_FLAGS_ADDRESS) return idle && !value;
+            if(address==JW_DSP_CTRL_ADDRESS) return idle && value<=1;
         }
         if(machine->handoff) {
             if(address>=JW_TOM_TIMING_BASE && address<=JW_TOM_TIMING_LAST && !(address&1)) {
@@ -160,7 +160,7 @@ int jw_devices_writable(const jw_machine *machine,uint32_t address,uint32_t widt
      * workload stops Tom and Jerry (G_CTRL, D_CTRL) and sets the background
      * (BG). No GPU or background behavior is modeled. Profile 5 has handled
      * D_CTRL above. */
-    if(width==4 && (address==0xf02114 || address==0xf1a114))
+    if(width==4 && (address==0xf02114 || address==JW_DSP_CTRL_ADDRESS))
         return !value && jw_profile_lookup(machine->profile_id)->development;
     if(width!=2) return 0;
     if(address==0xf00058) return jw_profile_lookup(machine->profile_id)->development;
@@ -197,10 +197,10 @@ void jw_devices_write(jw_machine *machine,jw_state *candidate,uint32_t address,u
     }
     else if(address==0xf00054) machine->devices.tom_heq=(uint16_t)value;
     else if(address==0xf0210c) machine->devices.gpu_data_org=value;
-    else if(address==0xf1a10c) machine->dsp.data_org=value;
-    else if(address==0xf1a100) machine->dsp.flags=0;
-    else if(address==0xf1a110) machine->dsp.pc=value;
-    else if(address==0xf1a114) machine->dsp.go=value;
+    else if(address==JW_DSP_END_ADDRESS) machine->dsp.data_org=value;
+    else if(address==JW_DSP_FLAGS_ADDRESS) machine->dsp.flags=0;
+    else if(address==JW_DSP_PC_ADDRESS) machine->dsp.pc=value;
+    else if(address==JW_DSP_CTRL_ADDRESS) machine->dsp.go=value;
     else if(address>=JW_DSP_RAM_BASE && address-JW_DSP_RAM_BASE<4u*JW_DSP_RAM_WORDS)
         machine->dsp.ram[(address-JW_DSP_RAM_BASE)/4]=value;
     else if(address>=0xf00400 && address<=0xf007fe)

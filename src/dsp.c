@@ -5,8 +5,6 @@
  * (p.100). Each instruction is checked before any DSP state changes, so a
  * faulting one changes nothing. */
 
-#define JW_DSP_CTRL_ADDRESS UINT32_C(0xf1a114)
-#define JW_DSP_END_ADDRESS UINT32_C(0xf1a10c)
 /* BIG_INSTR in both halves of D_END (pp.109-110). */
 #define JW_DSP_BIG_INSTR UINT32_C(0x00040004)
 
