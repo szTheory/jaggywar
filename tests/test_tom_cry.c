@@ -4,6 +4,7 @@
 #include "machine_compare.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define CHECK(condition) do { \
     if (!(condition)) { \
@@ -46,8 +47,8 @@ static void put_long_move(uint8_t *p, uint32_t value, uint32_t address)
 }
 
 /* A handoff image whose program sets both transmit words and the serial clock,
- * writes `mode` to SMODE and stops. */
-static void serial_handoff(uint8_t *image, uint32_t mode)
+ * writes `mode` to SMODE in step 4 and stops. */
+static void serial_handoff(uint8_t *image, uint32_t divider, uint32_t mode)
 {
     const uint32_t sp = 0x1000, pc = JW_HANDOFF_ROM_BASE;
     uint8_t *ram = image + JW_HANDOFF_HEADER_BYTES, *rom = ram + JW_ARENA_BYTES;
@@ -60,7 +61,7 @@ static void serial_handoff(uint8_t *image, uint32_t mode)
     store_be(ram + 4, 4, pc);
     put_long_move(rom, 0x4000, 0xf1a148);
     put_long_move(rom + 10, 0xc000, 0xf1a14c);
-    put_long_move(rom + 20, 0, 0xf1a150);
+    put_long_move(rom + 20, divider, 0xf1a150);
     put_long_move(rom + 30, mode, 0xf1a154);
     store_be(rom + 40, 4, 0x4e722700); /* STOP #$2700 */
 }
@@ -78,17 +79,21 @@ static int serial_interrupt_enables(void)
 
     static const uint32_t accepted[8] = {0x05, 0x0d, 0x15, 0x1d, 0x25, 0x2d, 0x35, 0x3d};
     for (unsigned i = 0; i < 8; ++i) {
-        serial_handoff(image, accepted[i]);
+        serial_handoff(image, 0, accepted[i]);
         CHECK(jw_machine_load_cartridge_handoff(machine, image, JW_HANDOFF_CONTENT_BYTES) == JW_OK);
         /* The second pass starts from a reset and gives the same output. */
         for (unsigned pass = 0; pass < 2; ++pass) {
             CHECK(jw_machine_advance(machine, 1000, &input, &result) == JW_OK &&
-                  result.stop_reason == JW_STOP_OUTPUT && result.actual_steps == 68);
-            CHECK(result.audio.frames == 1 && result.audio.ticks_per_frame == 64 &&
+                  result.stop_reason == JW_STOP_OUTPUT && result.actual_steps == 12);
+            CHECK(result.audio.frames == 1 && result.audio.ticks_per_frame == 0 &&
+                  result.audio.frame_periods[0] == 8 &&
+                  result.audio.rate_numerator == 26590906 && result.audio.rate_denominator == 64 &&
+                  result.audio.sample_rate == 0 &&
                   result.audio.samples[0] == 16384 && result.audio.samples[1] == -16384);
             CHECK(machine->state.audio_mode == accepted[i] && !machine->state.fault);
             CHECK(jw_machine_advance(machine, 1000, &input, &result) == JW_OK &&
-                  result.actual_steps == 64 && result.audio.frames == 1);
+                  result.actual_steps == 7 && result.audio.frames == 1 &&
+                  result.audio.frame_periods[0] == 7);
             CHECK(jw_machine_reset(machine) == JW_OK && !machine->state.audio_mode &&
                   !machine->state.audio_phase && !machine->state.audio_pairs);
         }
@@ -105,14 +110,14 @@ static int serial_interrupt_enables(void)
     for (unsigned i = 0; i < sizeof(refused) / sizeof(*refused); ++i)
         CHECK(!jw_devices_writable(machine, 0xf1a154, 4, refused[i]));
     CHECK(!jw_devices_writable(machine, 0xf1a154, 2, 0x15));
-    serial_handoff(image, 0x11);
+    serial_handoff(image, 0, 0x11);
     CHECK(jw_machine_load_cartridge_handoff(machine, image, JW_HANDOFF_CONTENT_BYTES) == JW_OK);
     CHECK(jw_machine_advance(machine, 1000, &input, &result) == JW_GUEST_FAULT &&
           result.actual_steps == 3 && !machine->state.audio_mode && !result.audio.frames);
 
     /* Loading other content clears the mode; without a handoff, and on the
      * earlier profiles, only 0 and 5 are accepted. */
-    serial_handoff(image, 0x15);
+    serial_handoff(image, 0, 0x15);
     CHECK(jw_machine_load_cartridge_handoff(machine, image, JW_HANDOFF_CONTENT_BYTES) == JW_OK);
     CHECK(jw_machine_advance(machine, 4, &input, &result) == JW_OK && machine->state.audio_mode == 0x15);
     uint8_t stop_only[36] = {0};
@@ -138,9 +143,236 @@ static int serial_interrupt_enables(void)
     return 0;
 }
 
-int main(void)
+/* Profile 5 counts 64(SCLK+1) system clocks per pair at nine clocks per work
+ * step, carrying the remainder. With the SMODE write in step 4, pair m arrives
+ * at step 4 + ceil(64m(SCLK+1) / 9) and its right word is latched at step
+ * 4 + ceil(32(2m-1)(SCLK+1) / 9). */
+typedef struct serial_case {
+    uint32_t divider, denominator, ticks_per_frame;
+    unsigned pairs, latches;
+    uint32_t steps[19], periods[19], latch_steps[3];
+} serial_case;
+
+static const serial_case serial_cases[3] = {
+    {0, 64, 0, 19, 3,
+     {12, 19, 26, 33, 40, 47, 54, 61, 68, 76, 83, 90, 97, 104, 111, 118, 125, 132, 140},
+     {8, 7, 7, 7, 7, 7, 7, 7, 7, 8, 7, 7, 7, 7, 7, 7, 7, 7, 8},
+     {8, 15, 22}},
+    {8, 576, 64, 2, 2, {68, 132}, {64, 64}, {36, 100}},
+    {19, 1280, 0, 5, 3, {147, 289, 431, 573, 716}, {143, 142, 142, 142, 143}, {76, 218, 360}},
+};
+
+/* A mismatch with the expected clock or a pair period is reported by name, so a
+ * control can tell it from any other failure. */
+static int serial_clock_anchors(uint32_t clock, const serial_case cases[3])
 {
-    if (serial_interrupt_enables())
+    const jw_config config = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM};
+    const jw_input input = {{0, 0}};
+    jw_advance_result result;
+    jw_machine *machine = NULL;
+    uint8_t *image = malloc(JW_HANDOFF_CONTENT_BYTES);
+    CHECK(image && jw_machine_create(&config, &machine) == JW_OK);
+
+    for (unsigned c = 0; c < 3; ++c) {
+        const serial_case *expect = &cases[c];
+        unsigned pairs = 0, latches = 0;
+        serial_handoff(image, expect->divider, 5);
+        CHECK(jw_machine_load_cartridge_handoff(machine, image, JW_HANDOFF_CONTENT_BYTES) == JW_OK);
+        CHECK(jw_machine_advance(machine, 4, &input, &result) == JW_OK && result.actual_steps == 4 &&
+              machine->state.audio_mode == 5 && machine->devices.unconsumed[1] == 1);
+        while (pairs < expect->pairs) {
+            CHECK(machine->state.total_steps < 1000);
+            CHECK(jw_machine_advance(machine, 1, &input, &result) == JW_OK && result.actual_steps == 1);
+            /* The guest writes nothing more: rearm the flag to see each latch. */
+            if (!machine->devices.unconsumed[1]) {
+                if (latches < expect->latches)
+                    CHECK(machine->state.total_steps == expect->latch_steps[latches]);
+                ++latches;
+                machine->devices.unconsumed[1] = 1;
+            }
+            if (!result.audio.frames)
+                continue;
+            if (result.audio.rate_numerator != clock) {
+                fprintf(stderr, "wrong_expectation: clock\n");
+                free(image);
+                free(machine);
+                return 1;
+            }
+            CHECK(result.audio.frames == 1 && result.audio.rate_denominator == expect->denominator &&
+                  result.audio.ticks_per_frame == expect->ticks_per_frame &&
+                  !result.audio.sample_rate && !result.audio.cadence_varies);
+            CHECK(machine->state.total_steps == expect->steps[pairs]);
+            if (result.audio.frame_periods[0] != expect->periods[pairs]) {
+                fprintf(stderr, "wrong_expectation: period\n");
+                free(image);
+                free(machine);
+                return 1;
+            }
+            ++pairs;
+        }
+        CHECK(latches >= expect->latches);
+    }
+
+    /* The work budget does not change when a pair arrives. */
+    const serial_case *uneven = &cases[2];
+    static const uint32_t budgets[3] = {1, 5, 1000};
+    serial_handoff(image, uneven->divider, 5);
+    CHECK(jw_machine_load_cartridge_handoff(machine, image, JW_HANDOFF_CONTENT_BYTES) == JW_OK);
+    for (unsigned b = 0; b < 3; ++b) {
+        unsigned pairs = 0;
+        CHECK(jw_machine_reset(machine) == JW_OK && !machine->state.audio_phase);
+        while (machine->state.total_steps < 716) {
+            const uint32_t left = (uint32_t)(716 - machine->state.total_steps);
+            CHECK(jw_machine_advance(machine, left < budgets[b] ? left : budgets[b],
+                                     &input, &result) == JW_OK && result.actual_steps);
+            if (result.audio.frames) {
+                CHECK(pairs < uneven->pairs && machine->state.total_steps == uneven->steps[pairs] &&
+                      result.audio.frame_periods[0] == uneven->periods[pairs]);
+                ++pairs;
+            }
+        }
+        CHECK(pairs == uneven->pairs);
+    }
+    /* A reset in mid-pair discards the phase. */
+    CHECK(jw_machine_advance(machine, 10, &input, &result) == JW_OK && machine->state.audio_phase);
+    CHECK(jw_machine_reset(machine) == JW_OK && !machine->state.audio_phase);
+    CHECK(jw_machine_advance(machine, 1000, &input, &result) == JW_OK &&
+          result.stop_reason == JW_STOP_OUTPUT && result.actual_steps == 147);
+
+    jw_machine_destroy(machine);
+    free(image);
+    return 0;
+}
+
+/* Advance until four fields have completed, checking the step that completes
+ * each and the pairs delivered up to and including that step. */
+static int four_fields(jw_machine *machine, const uint32_t steps[4], const unsigned pairs[4])
+{
+    const jw_input input = {{0, 0}};
+    jw_advance_result result;
+    unsigned field = 0, count = 0;
+    while (field < 4) {
+        if (machine->state.total_steps > steps[3] ||
+            jw_machine_advance(machine, JW_MAX_WORK_STEPS, &input, &result) != JW_OK ||
+            result.stop_reason != JW_STOP_OUTPUT)
+            return 0;
+        count += (unsigned)result.audio.frames;
+        if (!result.video.valid)
+            continue;
+        if (machine->state.total_steps != steps[field] || count != pairs[field]) {
+            fprintf(stderr, "field %u: step %llu, %u pairs\n", field + 1,
+                    (unsigned long long)machine->state.total_steps, count);
+            return 0;
+        }
+        count = 0;
+        ++field;
+    }
+    return 1;
+}
+
+/* The handoff CRY beam: (844 + 1) x (523 + 1) = 442780 clocks per field,
+ * counted from the VMODE write in step 2. SMODE is written in step 6. */
+static int serial_clock_field_pairs(void)
+{
+    static const uint16_t timing[] = {
+        844, 0, 0, 0, 0, 205, 205, 0x0687, 523, 500, 0, 0, 54, 511, 0, 0, 0, 519
+    };
+    static const uint32_t steps[4] = {49199, 98397, 147595, 196793};
+    static const uint32_t dividers[2] = {19, 0};
+    static const unsigned pairs[2][4] = {{345, 346, 346, 346}, {6917, 6919, 6918, 6919}};
+    const jw_config config = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM};
+    const uint32_t sp = 0x1000, pc = JW_HANDOFF_ROM_BASE;
+    jw_machine *machine = NULL;
+    uint8_t *image = malloc(JW_HANDOFF_TIMED_CONTENT_BYTES);
+    CHECK(image && jw_machine_create(&config, &machine) == JW_OK);
+    uint8_t *ram = image + JW_HANDOFF_TIMED_HEADER_BYTES, *rom = ram + JW_ARENA_BYTES;
+
+    for (unsigned c = 0; c < 2; ++c) {
+        memset(image, 0, JW_HANDOFF_TIMED_CONTENT_BYTES);
+        memcpy(image, "JWH2", 4);
+        store_be(image + 64, 4, sp);
+        store_be(image + 72, 4, pc);
+        store_be(image + 76, 4, 0x2700);
+        for (unsigned i = 0; i < sizeof(timing) / sizeof(*timing); ++i)
+            store_be(image + JW_HANDOFF_HEADER_BYTES + 2 * i, 2, timing[i]);
+        store_be(ram, 4, sp);
+        store_be(ram + 4, 4, pc);
+        store_be(ram + 0x1004, 4, 4);                /* STOP object at $1000 */
+        put_long_move(rom, 0x10000000, 0xf00020);    /* OLP, word swapped */
+        store_be(rom + 10, 2, 0x33fc);               /* MOVE.W #$06c1,VMODE */
+        store_be(rom + 12, 2, JW_TOM_CRY_MODE);
+        store_be(rom + 14, 4, 0xf00028);
+        put_long_move(rom + 18, 0x4000, 0xf1a148);
+        put_long_move(rom + 28, 0xc000, 0xf1a14c);
+        put_long_move(rom + 38, dividers[c], 0xf1a150);
+        put_long_move(rom + 48, 5, 0xf1a154);
+        store_be(rom + 58, 4, 0x4e722700);           /* STOP #$2700 */
+        CHECK(jw_machine_load_cartridge_handoff(machine, image,
+                  JW_HANDOFF_TIMED_CONTENT_BYTES) == JW_OK);
+        CHECK(four_fields(machine, steps, pairs[c]));
+    }
+
+    jw_machine_destroy(machine);
+    free(image);
+    return 0;
+}
+
+/* Profile 5 without a handoff has a synthetic time base, not a video standard
+ * field: 80 x 240 steps = 172800 clocks, counted from the VMODE write. */
+static int serial_clock_timebase_field_pairs(void)
+{
+    static const uint32_t steps[4] = {19201, 38401, 57601, 76801};
+    static const uint32_t dividers[2] = {19, 0};
+    static const unsigned pairs[2][4] = {{134, 135, 135, 135}, {2699, 2700, 2700, 2700}};
+    const jw_config config = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM};
+    jw_machine *machine = NULL;
+    CHECK(jw_machine_create(&config, &machine) == JW_OK);
+
+    for (unsigned c = 0; c < 2; ++c) {
+        uint8_t image[32 + 62] = {0};
+        uint8_t *code = image + 32;
+        memcpy(image, "JGD1", 4);
+        store_be(image + 4, 2, 1);
+        store_be(image + 6, 2, 32);
+        store_be(image + 8, 4, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+        store_be(image + 12, 4, 0x1000);
+        store_be(image + 16, 4, 0x1000);
+        store_be(image + 20, 4, 0x200000);
+        store_be(image + 24, 4, 62);
+        put_long_move(code, 0x30000000, 0xf00020);   /* OLP, word swapped */
+        store_be(code + 10, 2, 0x33fc);              /* MOVE.W #7,VMODE */
+        store_be(code + 12, 2, 7);
+        store_be(code + 14, 4, 0xf00028);
+        put_long_move(code + 18, 0x4000, 0xf1a148);
+        put_long_move(code + 28, 0xc000, 0xf1a14c);
+        put_long_move(code + 38, dividers[c], 0xf1a150);
+        put_long_move(code + 48, 5, 0xf1a154);
+        store_be(code + 58, 4, 0x4e722700);          /* STOP #$2700 */
+        CHECK(jw_machine_load(machine, image, sizeof(image)) == JW_OK);
+        put_phrase(machine, 0x3000, 4);              /* STOP object */
+        CHECK(four_fields(machine, steps, pairs[c]));
+    }
+
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc > 1) {
+        /* Controls: a wrong clock (26593900) and the wrong 64-step spacing. */
+        if (argc == 2 && !strcmp(argv[1], "--expect-wrong-clock"))
+            return serial_clock_anchors(26593900, serial_cases);
+        if (argc == 2 && !strcmp(argv[1], "--expect-wrong-period")) {
+            serial_case wrong[3];
+            memcpy(wrong, serial_cases, sizeof(wrong));
+            wrong[0].periods[0] = 64;
+            return serial_clock_anchors(26590906, wrong);
+        }
+        return 2;
+    }
+    if (serial_interrupt_enables() || serial_clock_anchors(26590906, serial_cases) ||
+        serial_clock_field_pairs() || serial_clock_timebase_field_pairs())
         return 1;
     jw_machine *machine = calloc(1, sizeof(*machine));
     CHECK(machine != NULL);

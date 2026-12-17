@@ -3,6 +3,7 @@
 
 #ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
 #include "../cartridge_handoff.h"
+#include "../machine_internal.h"
 #include "../tom_cry.h"
 #include <inttypes.h>
 #endif
@@ -24,9 +25,25 @@ enum {
         JW_LIBRETRO_TICK_RATE / JW_LIBRETRO_AUDIO_RATE,
     JW_LIBRETRO_AUDIO_FRAMES =
         JW_LIBRETRO_RUN_TICKS / JW_LIBRETRO_AUDIO_FRAME_TICKS,
-    JW_LIBRETRO_MAX_ADVANCES = 4096,
+    /* A handoff run at the fastest serial clock yields 18432 audio pairs and a
+     * few fields. The work-step budget still bounds guest work. */
+    JW_LIBRETRO_MAX_ADVANCES = 20000,
+#ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+    /* A handoff run lasts about 2129.4 output frames: 2129 or 2130. */
+    JW_LIBRETRO_AUDIO_BUFFER_FRAMES = 2130,
+#else
+    JW_LIBRETRO_AUDIO_BUFFER_FRAMES = JW_LIBRETRO_AUDIO_FRAMES,
+#endif
     JW_LIBRETRO_MAX_FIELDS = 8
 };
+
+#ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+/* A run sends at most its exact length in output frames, rounded up. */
+_Static_assert((uint64_t)JW_LIBRETRO_AUDIO_BUFFER_FRAMES * JW_NTSC_SYSTEM_CLOCK_HZ >=
+                   (uint64_t)JW_LIBRETRO_RUN_TICKS * JW_SYSTEM_CLOCKS_PER_STEP *
+                       JW_LIBRETRO_AUDIO_RATE,
+               "the handoff audio buffer is shorter than one run");
+#endif
 
 typedef struct jw_libretro_core {
     retro_environment_t environment;
@@ -37,7 +54,9 @@ typedef struct jw_libretro_core {
     retro_log_printf_t log;
     jw_machine *machine;
     uint32_t pixels[JW_LIBRETRO_PIXEL_COUNT];
-    int16_t audio[JW_LIBRETRO_AUDIO_FRAMES * 2];
+    int16_t audio[JW_LIBRETRO_AUDIO_BUFFER_FRAMES * 2];
+    uint64_t run_index;  /* runs of loaded content since load or reset */
+    uint32_t run_frames; /* output frames in the current run */
     uint64_t machine_ticks;
     uint64_t audio_frame_cursor;
     uint64_t audio_hold_start;
@@ -82,6 +101,7 @@ static void clear_output_state(void)
 static void reset_timeline(void)
 {
     core.machine_ticks = 0;
+    core.run_index = 0;
     clear_output_state();
 #ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
     core.video_width = JW_LIBRETRO_WIDTH;
@@ -90,6 +110,20 @@ static void reset_timeline(void)
     core.first_frame_logged = false;
 #endif
 }
+
+#ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+/* On the handoff path machine time is system clocks. This is the first output
+ * frame at or after `clocks`. Splitting off the whole seconds keeps the product
+ * in range. */
+static uint64_t system_samples_at(uint64_t clocks)
+{
+    const uint64_t whole = clocks / JW_NTSC_SYSTEM_CLOCK_HZ;
+    const uint64_t rest = clocks % JW_NTSC_SYSTEM_CLOCK_HZ;
+    return whole * JW_LIBRETRO_AUDIO_RATE +
+        (rest * JW_LIBRETRO_AUDIO_RATE + JW_NTSC_SYSTEM_CLOCK_HZ - 1) /
+        JW_NTSC_SYSTEM_CLOCK_HZ;
+}
+#endif
 
 static void destroy_machine(void)
 {
@@ -152,7 +186,7 @@ static void refresh_video(void)
 static void send_audio(void)
 {
     if (core.audio_sample_batch)
-        (void)core.audio_sample_batch(core.audio, JW_LIBRETRO_AUDIO_FRAMES);
+        (void)core.audio_sample_batch(core.audio, core.run_frames);
 }
 
 static bool input_pressed(unsigned id)
@@ -176,7 +210,7 @@ static bool video_output_is_valid(const jw_video *video)
 static void fill_audio_frames(uint64_t start, uint64_t end,
                               int16_t left, int16_t right)
 {
-    uint64_t run_end = core.audio_frame_cursor + JW_LIBRETRO_AUDIO_FRAMES;
+    uint64_t run_end = core.audio_frame_cursor + core.run_frames;
     uint64_t first = start > core.audio_frame_cursor
         ? start : core.audio_frame_cursor;
     uint64_t last = end < run_end ? end : run_end;
@@ -192,7 +226,7 @@ static void fill_audio_frames(uint64_t start, uint64_t end,
 
 static void commit_audio_until(uint64_t limit)
 {
-    uint64_t run_end = core.audio_frame_cursor + JW_LIBRETRO_AUDIO_FRAMES;
+    uint64_t run_end = core.audio_frame_cursor + core.run_frames;
     uint64_t end = limit < run_end ? limit : run_end;
     if (core.audio_hold_valid && core.audio_hold_start < end &&
         core.audio_hold_until > core.audio_frame_cursor) {
@@ -204,29 +238,62 @@ static void commit_audio_until(uint64_t limit)
     }
 }
 
+/* Output frames [*start, *end) covered by a pair delivered at the current
+ * machine time, on the nominal time base: whole frames per pair. */
+static bool nominal_span(const jw_audio *audio, uint64_t *start, uint64_t *end)
+{
+    const uint32_t period = audio->frame_periods[0];
+    uint64_t duration_frames;
+    if (!period || period % JW_LIBRETRO_AUDIO_FRAME_TICKS != 0 ||
+        core.machine_ticks > UINT64_MAX - (JW_LIBRETRO_AUDIO_FRAME_TICKS - 1))
+        return false;
+    *start = (core.machine_ticks + JW_LIBRETRO_AUDIO_FRAME_TICKS - 1) /
+             JW_LIBRETRO_AUDIO_FRAME_TICKS;
+    duration_frames = period / JW_LIBRETRO_AUDIO_FRAME_TICKS;
+    if (duration_frames > UINT64_MAX - *start)
+        return false;
+    *end = *start + duration_frames;
+    return true;
+}
+
+#ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+/* The same on the handoff path, in system-clock time. A pair holds until the
+ * next one replaces it. The extra step covers the one-step difference in pair
+ * spacing, so a running stream has no gap and a stopped one ends in silence. */
+static bool system_span(const jw_audio *audio, uint64_t *start, uint64_t *end)
+{
+    const uint64_t hold = (uint64_t)audio->rate_denominator + JW_SYSTEM_CLOCKS_PER_STEP;
+    uint64_t clocks;
+    if (audio->rate_numerator != JW_NTSC_SYSTEM_CLOCK_HZ || !audio->rate_denominator ||
+        core.machine_ticks > UINT64_MAX / JW_SYSTEM_CLOCKS_PER_STEP)
+        return false;
+    clocks = core.machine_ticks * JW_SYSTEM_CLOCKS_PER_STEP;
+    if (clocks > UINT64_MAX - hold)
+        return false;
+    *start = system_samples_at(clocks);
+    *end = system_samples_at(clocks + hold);
+    return true;
+}
+#endif
+
 static bool accept_audio_output(const jw_audio *audio)
 {
-    uint32_t period;
     uint64_t start_frame;
-    uint64_t duration_frames;
     uint64_t end_frame;
+    bool spanned;
     if (!audio->valid || !audio->samples || !audio->frame_periods ||
         audio->frames != 1 || audio->channels != 2 ||
         audio->format != JW_AUDIO_S16_INTERLEAVED)
         return false;
 
-    period = audio->frame_periods[0];
-    if (!period || period % JW_LIBRETRO_AUDIO_FRAME_TICKS != 0 ||
-        core.machine_ticks > UINT64_MAX - (JW_LIBRETRO_AUDIO_FRAME_TICKS - 1))
-        return false;
-    start_frame = (core.machine_ticks + JW_LIBRETRO_AUDIO_FRAME_TICKS - 1) /
-                  JW_LIBRETRO_AUDIO_FRAME_TICKS;
-    duration_frames = period / JW_LIBRETRO_AUDIO_FRAME_TICKS;
-    if (duration_frames > UINT64_MAX - start_frame)
-        return false;
-    end_frame = start_frame + duration_frames;
-    if (start_frame < core.audio_frame_cursor ||
-        start_frame > core.audio_frame_cursor + JW_LIBRETRO_AUDIO_FRAMES)
+#ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+    if (core.cartridge_handoff)
+        spanned = system_span(audio, &start_frame, &end_frame);
+    else
+#endif
+        spanned = nominal_span(audio, &start_frame, &end_frame);
+    if (!spanned || start_frame < core.audio_frame_cursor ||
+        start_frame > core.audio_frame_cursor + core.run_frames)
         return false;
 
     commit_audio_until(start_frame);
@@ -273,16 +340,30 @@ static bool process_run(void)
     jw_input input = {{ 0, 0 }};
     uint64_t run_start = core.machine_ticks;
     uint64_t target;
+    uint64_t end_frame;
     unsigned advances = 0;
     unsigned fields = 0;
     bool left;
     bool right;
     bool action;
 
-    if (run_start > UINT64_MAX - JW_LIBRETRO_RUN_TICKS ||
-        run_start % JW_LIBRETRO_AUDIO_FRAME_TICKS != 0)
+    if (run_start > UINT64_MAX - JW_LIBRETRO_RUN_TICKS)
         return false;
     target = run_start + JW_LIBRETRO_RUN_TICKS;
+#ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+    if (core.cartridge_handoff) {
+        if (target > UINT64_MAX / JW_SYSTEM_CLOCKS_PER_STEP)
+            return false;
+        core.audio_frame_cursor = system_samples_at(run_start * JW_SYSTEM_CLOCKS_PER_STEP);
+        end_frame = system_samples_at(target * JW_SYSTEM_CLOCKS_PER_STEP);
+    } else
+#endif
+    {
+        if (run_start % JW_LIBRETRO_AUDIO_FRAME_TICKS != 0)
+            return false;
+        core.audio_frame_cursor = run_start / JW_LIBRETRO_AUDIO_FRAME_TICKS;
+        end_frame = target / JW_LIBRETRO_AUDIO_FRAME_TICKS;
+    }
     left = input_pressed(RETRO_DEVICE_ID_JOYPAD_LEFT);
     right = input_pressed(RETRO_DEVICE_ID_JOYPAD_RIGHT);
     action = input_pressed(RETRO_DEVICE_ID_JOYPAD_A);
@@ -293,7 +374,6 @@ static bool process_run(void)
     if (action)
         input.pads[0] |= JW_PAD_A;
 
-    core.audio_frame_cursor = run_start / JW_LIBRETRO_AUDIO_FRAME_TICKS;
     memset(core.audio, 0, sizeof(core.audio));
 
     while (core.machine_ticks < target && advances < JW_LIBRETRO_MAX_ADVANCES) {
@@ -350,8 +430,8 @@ static bool process_run(void)
 
     if (core.machine_ticks != target)
         return false;
-    commit_audio_until(target / JW_LIBRETRO_AUDIO_FRAME_TICKS);
-    core.audio_frame_cursor += JW_LIBRETRO_AUDIO_FRAMES;
+    commit_audio_until(end_frame);
+    core.audio_frame_cursor += core.run_frames;
     return true;
 }
 
@@ -445,6 +525,11 @@ RETRO_API void retro_get_system_av_info(struct retro_system_av_info *info)
 #endif
     info->geometry.aspect_ratio = 4.0f / 3.0f;
     info->timing.fps = (double)JW_LIBRETRO_TICK_RATE / JW_LIBRETRO_RUN_TICKS;
+#ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+    if (core.cartridge_handoff)
+        info->timing.fps = (double)JW_NTSC_SYSTEM_CLOCK_HZ /
+            ((double)JW_SYSTEM_CLOCKS_PER_STEP * JW_LIBRETRO_RUN_TICKS);
+#endif
     info->timing.sample_rate = JW_LIBRETRO_AUDIO_RATE;
 }
 
@@ -523,6 +608,16 @@ RETRO_API void retro_run(void)
 {
     if (!core.loaded)
         return;
+    /* Counted from the run index, so a run after a fault sends as many frames. */
+    core.run_frames = JW_LIBRETRO_AUDIO_FRAMES;
+#ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+    if (core.cartridge_handoff) {
+        const uint64_t clocks = (uint64_t)JW_LIBRETRO_RUN_TICKS * JW_SYSTEM_CLOCKS_PER_STEP;
+        core.run_frames = (uint32_t)(system_samples_at((core.run_index + 1) * clocks) -
+                                     system_samples_at(core.run_index * clocks));
+    }
+#endif
+    ++core.run_index;
     if (core.input_poll)
         core.input_poll();
     if (!core.runtime_fault && !run_machine())

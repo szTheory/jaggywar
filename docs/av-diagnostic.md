@@ -137,8 +137,10 @@ this profile does not qualify analog receiver routing or JOYSTICK mute.
 The holding words, shifters, unconsumed flags and phase are instance-owned.
 Before enable, writes are setup. While active, overwriting an unconsumed channel
 faults rather than guessing an unspecified queue. The right word transfers at
-the first rising half-edge,32*(N+1) virtual ticks; the left at the falling edge,
-64*(N+1), which emits [left,right]. The held word repeats without a replacement.
+the first rising half-edge,32*(N+1) serial clock units; the left at the falling
+edge,64*(N+1), which emits [left,right]. A unit is a virtual tick on profiles 1
+to 4 and a system clock on profile 5, where each transfer happens on the first
+work step that crosses its threshold. The held word repeats without a replacement.
 Mode/divider writes reset phase, discard an incomplete pair, retain holding
 values and rearm both channels as unconsumed; their instruction-end tick skips
 serial decrement. Disable emits nothing; enable restarts a full period. Active
@@ -147,8 +149,10 @@ committed work step; an earlier event fault stops later events in that tick.
 
 Signed S16 conversion is an API receiver policy preserving all16 source bits:
 4000/C000 ->[16384,-16384],2000/A000 ->[8192,-24576],8000/FFFF ->[-32768,-1].
-The nominal software transport reference is3,072,000 virtual ticks/sec, unrelated
-to a physical Jaguar clock. Pair period=64*(N+1), exact rate=48000/(N+1).
+On profiles 1 to 4 the nominal software transport reference is 3,072,000 virtual
+ticks/sec, unrelated to a physical Jaguar clock. On those profiles the pair
+period is 64*(N+1) ticks and the exact rate is 48000/(N+1); profile 5 follows the
+[system clock](#profile-5-serial-clock) instead.
 Uniform output supplies numerator48000, denominatorN+1 and exact period;
 legacy sample_rate is the exact integer rate only when divisible, otherwise0
 (e.g.48000/7). Every emitted pair also has a uint32 frame_periods entry. Mixed
@@ -173,6 +177,37 @@ isolation. Different loaded instances use different words/dividers/input/palette
 Combined seeded event tests check both outputs at one boundary and preserve
 prior complete audio on a later malformed OP event. These are diagnostic software
 semantics; no physical serial/DAC, playback or timing qualification follows.
+
+### Profile 5 serial clock
+
+On profile 5 the serial clock follows the NTSC system clock, taken as
+26,590,906 Hz. That value comes from the public Virtual Jaguar emulator header
+(3,579,545 x 52/7 = 26,590,905.71, which rounds to it). It was not measured, and
+the reference manual used here does not state it. PAL is not modeled.
+
+A stereo pair lasts 64*(N+1) system clocks and the exact rate is
+26590906 / (64*(N+1)) Hz. One work step counts as 9 system clocks. That ratio is
+emulator policy, not bus timing. The remainder carries into the next pair, the
+right word is taken at the first step that crosses half a period, and a mode or
+divider write restarts the period.
+
+| N | Before: work steps per pair, rate in Hz | Now: work steps per pair, rate in Hz |
+|---|---|---|
+| 0 | 64, 48000/1 | 8 then eight 7s (64 steps per 9 pairs), 26590906/64, about 415,482.9 |
+| 8 | 576, 48000/9 | 64, 26590906/576, about 46,164.8 |
+| 19 | 1,280, 48000/20 | 142 or 143, 26590906/1280, about 20,774.1 |
+
+Profiles 1 to 4 keep the "Before" column. On profile 5 transmit words are
+consumed about nine times sooner, so some writes that used to fault as
+overwrites are now accepted.
+
+With a cartridge handoff and the CRY timing HP=844, VP=523, a field is 442,780
+system clocks (about 60.054 Hz) and holds 345 or 346 pairs at N=19. The profile 5
+field without a handoff (80x240 ticks, 172,800 clocks) holds 2,700 pairs at N=0
+and 135 at N=19. It is a synthetic time base, not an NTSC field.
+
+`jw_tom_cry` checks these spacings and field counts, and the handoff libretro
+ABI test checks pitch and duration. Neither is physical timing evidence.
 
 ## Original combined guest and bounded capture
 

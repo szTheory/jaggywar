@@ -14,6 +14,9 @@ enum {
     JW_TOM_TIMING_REGISTERS
 };
 #define JW_TOM_CRY_MODE UINT32_C(0x06c1)
+/* System clocks in one work step, shared by serial audio and the CRY beam. This
+ * is emulator policy, not hardware bus timing. */
+#define JW_SYSTEM_CLOCKS_PER_STEP 9u
 /* DSP local RAM, in long words (TRM rev. 8 "Memory Map"). */
 #define JW_DSP_RAM_BASE UINT32_C(0xf1b000)
 #define JW_DSP_RAM_WORDS UINT32_C(2048)

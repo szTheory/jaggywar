@@ -269,7 +269,10 @@ rollover. Logical input and the existing JERRY serial audio path remain
 available. SDL and libretro continue to select profile 2.
 
 The synthetic clock uses the manual's counter units but has no hardware clock
-rate, physical raster or timing qualification. HP is fixed at 79, meaning 80
+rate, physical raster or timing qualification. The one stated rate is serial
+audio, which on this profile follows an NTSC system clock of 26,590,906 Hz from a
+secondary source; see the
+[profile 5 serial clock](av-diagnostic.md#profile-5-serial-clock). HP is fixed at 79, meaning 80
 output clocks per half-line; VP is fixed at 239, meaning 240 half-lines per
 field. One enabled logical step samples the current coordinate and then advances
 the beam. The 19,200th clock completes a timing field and returns the beam to
@@ -1167,10 +1170,19 @@ successful execution. API refusal has zero work and empty result descriptors.
 No new field means an empty descriptor, including zero-work with stored pixels.
 
 
-Raw audio includes complete new stereo pairs, exact uniform rational rate/period
-and per-pair active periods. Mixed rates clear the scalar fields and mark varied
-cadence. No-new-pair results are empty. The nominal transport rate is software
-policy, not a physical Jaguar clock or playback claim. The
+Raw audio includes complete new stereo pairs. The exact pair rate is
+`rate_numerator`/`rate_denominator` in Hz: 48000/(SCLK+1) on profiles 1 to 4, and
+26590906/(64*(SCLK+1)), not reduced, on profile 5, where the clock is
+26,590,906 Hz. The legacy `sample_rate` is 0 unless that fraction is a whole
+number, which does not happen on profile 5. `ticks_per_frame` is the work steps
+per pair only when that is a whole number, else 0. `frame_periods` holds each
+pair's whole work steps since the previous pair or the restarting register
+write; on profile 5 they differ by at most one step and sum exactly over time.
+`cadence_varies` marks a register-driven rate change within one result, never
+that spacing difference, and clears the scalar rate and period fields. On
+profile 5 the state field `audio_phase` counts system clocks; on profiles 1 to 4
+it counts ticks. No-new-pair results are empty. The profiles 1 to 4 rate is
+software policy. No rate here is a measured clock or a playback claim. The
 [serial contract](av-diagnostic.md#implemented-serial-raw-audio) defines long-write
 widths, half-edge/restart/overwrite rules, finite storage and borrowed lifetimes.
 
