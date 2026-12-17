@@ -935,6 +935,23 @@ static int access_while_idle(void)
     return 0;
 }
 
+/* Writing SCLK or SMODE leaves a latched interrupt. SMODE 5 enables neither
+ * edge, so nothing latches it again. */
+static int latch_across_serial_writes(void)
+{
+    static const struct { uint32_t address, value; } writes[] = {{0xf1a150, 19}, {0xf1a154, 0x05}};
+    for (unsigned i = 0; i < COUNT(writes); ++i) {
+        jw_machine *machine = vector_machine();
+        CHECK(machine);
+        machine->dsp.go = 0;
+        machine->dsp.latch = 1;
+        CHECK(probe(machine, PROBE_WRITE_LONG, writes[i].address, writes[i].value) == JW_OK);
+        CHECK(probe(machine, PROBE_READ_LONG, 0xf1a114, 0) == JW_OK && machine->state.d[0] == 0x2080);
+        jw_machine_destroy(machine);
+    }
+    return 0;
+}
+
 /* A stopped DSP keeps its registers and needs a new program counter. Reset and
  * load clear it. */
 static int restart_reset_and_load(void)
@@ -1787,7 +1804,7 @@ int main(int argc, char **argv)
     if (polling_guest() || stopped_guests() || handoff_guest() || handoff_without_order() ||
         budgets_agree() ||
         interleaved_instances()) return 1;
-    if (access_while_running() || access_while_idle() || restart_reset_and_load() ||
+    if (access_while_running() || access_while_idle() || latch_across_serial_writes() || restart_reset_and_load() ||
         earlier_profiles()) return 1;
     return 0;
 }
