@@ -332,6 +332,32 @@ static const row rows[] = {
     {.name = "lea -3(PC,A7.w),A3", .diagnostic = OPCODE,
      .words = {0x47fb, 0xf0fd}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1004,
      .regs_after = {{A3, 0xffff8fff}}},
+    /* MOVE from a register to an absolute destination, PRM section 4 "MOVE". */
+    {.name = "move.b D0,abs.w", .diagnostic = OPCODE,
+     .words = {0x11c0, 0x2468}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1004,
+     .ram_after = {{0x2468, 1, 0x44}}},
+    {.name = "move.b D7,abs.l", .diagnostic = OPCODE,
+     .words = {0x13c7, 0x0000, 0x2469}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1006,
+     .ram = {{0x2469, 1, 0xff}},
+     .ram_after = {{0x2469, 1, 0}}},
+    {.name = "move.w D0,abs.w", .diagnostic = OPCODE,
+     .words = {0x31c0, 0x2468}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1004,
+     .ram_after = {{0x2468, 2, 0x3344}}},
+    {.name = "move.w A0,abs.w", .diagnostic = OPCODE,
+     .words = {0x31c8, 0x2468}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1004,
+     .ram_after = {{0x2468, 2, 0x1800}}},
+    {.name = "move.w A7,abs.l", .diagnostic = OPCODE,
+     .words = {0x33cf, 0x0000, 0x2468}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1006,
+     .ram_after = {{0x2468, 2, 0x8000}}},
+    {.name = "move.l D0,abs.w", .diagnostic = OPCODE,
+     .words = {0x21c0, 0x2468}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1004,
+     .ram_after = {{0x2468, 4, 0x11223344}}},
+    {.name = "move.l A7,abs.w", .diagnostic = OPCODE,
+     .words = {0x21cf, 0x2468}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1004,
+     .ram_after = {{0x2468, 4, 0x8000}}},
+    {.name = "move.l A0,abs.l", .diagnostic = OPCODE,
+     .words = {0x23c8, 0x0000, 0x2468}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1006,
+     .ram_after = {{0x2468, 4, 0x1800}}},
     /* CLR and SWAP, PRM section 4: N and Z, V and C cleared, X kept. */
     {.name = "clr.w D0", .diagnostic = OPCODE,
      .words = {0x4240}, .sr = 0x271f, .sr_after = 0x2714, .pc_after = 0x1002,
@@ -758,7 +784,8 @@ static const row rows[] = {
 static const uint16_t unlisted[] = {
     0x101f, 0x1ec0,                 /* byte moves of older forms keep A0-A6 */
     0x2ec0, 0x3017, 0x3e80, 0x3ed7,
-    0x3008, 0x2038, 0x2090, 0x3048, 0x207c, 0x31c0, 0x21c0,
+    0x3008, 0x2038, 0x2090, 0x3048, 0x207c,
+    0x11c8, 0x13c8,                 /* MOVE.B has no address register source */
     0x41c0, 0x43c8, 0x45d8, 0x47e0, 0x49fc, 0x4ffd, /* LEA from non-control modes */
     0x4250, 0x4280,                 /* CLR.W (An), CLR.L Dn */
     0x4890, 0x48d0, 0x4ce8,         /* Unlisted MOVEM modes */
@@ -786,6 +813,10 @@ static const uint16_t unlisted[] = {
 };
 
 static const failure failures[] = {
+    {.name = "move.l A0,abs.w to a sign-extended address outside the map", .words = {0x21c8, 0x8000},
+     .fault = JW_FAULT_ADDRESS, .address = 0xffff8000},
+    {.name = "move.w D0,abs.w to an odd address", .words = {0x31c0, 0x1801},
+     .fault = JW_FAULT_ADDRESS, .address = 0x1801},
     {.name = "lea abs.w whose extension word is outside RAM", .words = {0x43f8}, .pc = 0x1ffffe,
      .fault = JW_FAULT_ADDRESS, .address = 0x200000},
     {.name = "movem push below address zero", .words = {0x48e7, 0xe000}, .regs = {{A7, 8}},
