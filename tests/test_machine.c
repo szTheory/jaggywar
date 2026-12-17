@@ -117,7 +117,9 @@ static int test_development_loader_boundaries(void)
         CHECK(jw_machine_create(&config, &machine) == JW_OK);
         CHECK(jw_machine_load(machine, image, 76) == JW_OK);
         CHECK(jw_machine_advance(machine, 68, &input, &result) == JW_OK);
-        CHECK(result.audio.valid && result.audio.frames == 1 && result.audio.frame_periods[0] == 64);
+        /* 64 system clocks take 8 work steps on profile 5. */
+        CHECK(result.audio.valid && result.audio.frames == 1 &&
+              result.audio.frame_periods[0] == (profile == JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM ? 8u : 64u));
         borrowed_samples = result.audio.samples;
         borrowed_periods = result.audio.frame_periods;
         memcpy(saved_samples, borrowed_samples, sizeof(saved_samples));
