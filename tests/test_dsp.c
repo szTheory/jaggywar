@@ -527,9 +527,12 @@ static int slot_faults(void)
     return 0;
 }
 
-/* One serial pair is due in this step. */
-static void arm_audio(jw_machine *machine)
+/* A running timer and video beam, and one serial pair due in this step. */
+static void arm_devices(jw_machine *machine)
 {
+    machine->state.tom.pit0 = 1;
+    machine->state.tom.period = machine->state.tom.countdown = 5;
+    machine->state.video_mode = 7;
     machine->state.audio_mode = 5;
     machine->state.audio_divider = 0;
     machine->state.audio_phase = 64 - 9;
@@ -542,16 +545,17 @@ static int fault_order(void)
     jw_advance_result result;
     jw_machine *machine = vector_machine();
     CHECK(machine);
-    arm_audio(machine);
+    arm_devices(machine);
     poke_spin(machine, RAM);
     CHECK(jw_machine_advance(machine, 1, &no_input, &result) == JW_OK && result.audio.frames == 1);
+    CHECK(machine->state.tom.countdown == 4 && machine->devices.tom_h == 1);
     jw_machine_destroy(machine);
 
     /* The same step with a bad second instruction keeps the first one and
-     * publishes no frame. */
+     * ticks no device: no timer count, beam position or frame. */
     machine = vector_machine();
     CHECK(machine);
-    arm_audio(machine);
+    arm_devices(machine);
     poke(machine, RAM, MOVEQ_(7, 4));
     poke(machine, RAM + 2, OP(1, 0, 0));
     expected = *machine;
