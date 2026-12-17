@@ -59,6 +59,17 @@ static void tom_fixture(uint8_t *bytes)
     put32(bytes + 20, 0x200000); put32(bytes + 24, sizeof(words));
     for (i = 0; i < sizeof(words)/sizeof(words[0]); ++i) put16(bytes + 32 + 2*i, words[i]);
 }
+/* Profile 5 code that sets the DSP program counter and starts it without
+ * writing D_END, so the DSP faults before its first fetch. */
+static void dsp_fault_fixture(uint8_t *bytes)
+{
+    static const uint16_t words[] = {0x23fc,0x00f1,0xb000,0x00f1,0xa110,
+        0x23fc,0,1,0x00f1,0xa114};
+    size_t i;
+    tom_fixture(bytes);
+    put32(bytes + 24, sizeof(words));
+    for (i = 0; i < sizeof(words)/sizeof(words[0]); ++i) put16(bytes + 32 + 2*i, words[i]);
+}
 static int test_development_loader_boundaries(void)
 {
     uint8_t *image = calloc(1, (size_t)JW_MAX_CONTENT_BYTES + 1);
@@ -575,6 +586,7 @@ int main(int argc, char **argv)
             else if (!strcmp(argv[3], "endian")) { bytes[4] = 1; bytes[5] = 0; }
             else if (!strcmp(argv[3], "oversize")) length = (size_t)JW_MAX_CONTENT_BYTES+1;
             else if (!strcmp(argv[3], "tom")) { tom_fixture(bytes); length = 54; }
+            else if (!strcmp(argv[3], "dsp-fault")) { dsp_fault_fixture(bytes); length = 52; }
             else return 2;
         }
         file = fopen(argv[2], "wb");
