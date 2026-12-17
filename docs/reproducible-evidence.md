@@ -98,7 +98,7 @@ The checked-in source, build-recipe identity and recorded-byte fixture are
 authoritatively pinned in `fixtures/development/provenance.cmake`; the current
 recipe digest is repeated in each generated manifest. The production recipe
 rechecks those identities, records tool and output hashes, and runs the image
-through the public v2 API to a literal D0=42 checkpoint. Required controls
+through the public v3 API to a literal D0=42 checkpoint. Required controls
 exercise changed source, layout, byte receipts, image digests, tool identity
 and target, child-process failure and timeout, outside-root output, symlink
 output, preflight log-directory and stdout/stderr leaf symlinks, and a wrong
@@ -436,7 +436,7 @@ pending. Public reference availability grants no redistribution rights.
 {
   "schema": 1,
   "archive_kind": "jaggywar-gameplay-local",
-  "api_version": 2, "profile_id": 2, "samples": 42, "fields": 43, "pairs": 112, "events": 155,
+  "api_version": 3, "profile_id": 2, "samples": 42, "fields": 43, "pairs": 112, "events": 155,
   "paths": {
     "prefix": "prefix", "consumer": "consumer", "image": "guest/catch.jgd",
     "assembly": "source/fixtures/development/catch.s", "hex": "source/fixtures/development/catch.hex",

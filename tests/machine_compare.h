@@ -5,7 +5,8 @@
 #include <string.h>
 
 /* Compare meaningful machine state without depending on struct padding. The
- * EEPROM serial state is all uint32_t fields, so it has none. */
+ * EEPROM serial state and the DSP state are all uint32_t fields, so they have
+ * none. */
 static int same_machine(const jw_machine *a, const jw_machine *b)
 {
     size_t i;
@@ -41,7 +42,11 @@ static int same_machine(const jw_machine *a, const jw_machine *b)
         a->state.fault_address == b->state.fault_address && a->state.fault_opcode == b->state.fault_opcode &&
         a->state.fault_opcode_valid == b->state.fault_opcode_valid &&
         a->state.inactive_sp == b->state.inactive_sp &&
+        a->state.fault_processor == b->state.fault_processor &&
         a->devices.joystick == b->devices.joystick &&
+        a->devices.tom_h == b->devices.tom_h && a->devices.tom_v == b->devices.tom_v &&
+        a->devices.tom_fields == b->devices.tom_fields &&
+        a->devices.vi_pending == b->devices.vi_pending &&
         !memcmp(a->devices.palette, b->devices.palette, sizeof(a->devices.palette)) &&
         !memcmp(a->devices.pixels, b->devices.pixels, sizeof(a->devices.pixels)) &&
         !memcmp(a->devices.tx, b->devices.tx, sizeof(a->devices.tx)) &&
@@ -51,7 +56,7 @@ static int same_machine(const jw_machine *a, const jw_machine *b)
         !memcmp(a->devices.samples, b->devices.samples, sizeof(a->devices.samples)) &&
         !memcmp(a->devices.periods, b->devices.periods, sizeof(a->devices.periods)) &&
         !memcmp(&a->devices.eeprom, &b->devices.eeprom, sizeof(a->devices.eeprom)) &&
-        !memcmp(a->devices.dsp_ram, b->devices.dsp_ram, sizeof(a->devices.dsp_ram)) &&
+        !memcmp(&a->dsp, &b->dsp, sizeof(a->dsp)) &&
         !memcmp(a->eeprom_cells, b->eeprom_cells, sizeof(a->eeprom_cells)) &&
         !memcmp(a->ram, b->ram, sizeof(a->ram)) &&
         !memcmp(a->payload, b->payload, sizeof(a->payload));

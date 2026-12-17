@@ -242,7 +242,7 @@ static int replay(const char *path,int changed,int wrong)
             client.fields,client.pairs,client.events,rules.score);
         return 1;
     }
-    printf("{\"schema\":1,\"status\":\"passed\",\"api_version\":2,\"profile_id\":2,\"mode\":\"%s\",\"fields\":%u,\"pairs\":%u,\"events\":%u,\"samples\":42,\"full_pixels_checked\":true,\"state_checked\":true,\"cadence_checked\":true,\"ordered_events_checked\":true,\"final\":{\"update\":%u,\"phase\":%u,\"paddle\":%u,\"ball_x\":%u,\"ball_y\":%u,\"score\":%u,\"misses\":%u,\"lane\":%u,\"a\":%u}%s}\n",
+    printf("{\"schema\":1,\"status\":\"passed\",\"api_version\":3,\"profile_id\":2,\"mode\":\"%s\",\"fields\":%u,\"pairs\":%u,\"events\":%u,\"samples\":42,\"full_pixels_checked\":true,\"state_checked\":true,\"cadence_checked\":true,\"ordered_events_checked\":true,\"final\":{\"update\":%u,\"phase\":%u,\"paddle\":%u,\"ball_x\":%u,\"ball_y\":%u,\"score\":%u,\"misses\":%u,\"lane\":%u,\"a\":%u}%s}\n",
         changed?"changed-input":"standard",client.fields,client.pairs,client.events,rules.update,rules.phase,rules.paddle,rules.ball_x,rules.ball_y,rules.score,rules.misses,rules.lane,rules.a,
         changed?",\"first_divergence_update\":10,\"changed_miss_update\":17,\"game_over_update\":33":"");
     return 0;

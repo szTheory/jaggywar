@@ -160,12 +160,12 @@ static int run_guest(int argc,char **argv)
            ",\"pc\":%" PRIu32 ",\"sp\":%" PRIu32 ",\"sr\":%" PRIu32 ",\"pad0\":%" PRIu32 ",\"pad1\":%" PRIu32
            ",\"pit0\":%" PRIu32 ",\"pit1\":%" PRIu32 ",\"timer_period\":%" PRIu64 ",\"timer_countdown\":%" PRIu64
            ",\"timer_pending\":%" PRIu32 ",\"timer_enabled\":%" PRIu32 ",\"priority_restored\":%" PRIu32
-           ",\"fault\":%u,\"fault_pc\":%" PRIu32 ",\"fault_address\":%" PRIu32 ",\"fault_opcode\":%" PRIu32
+           ",\"fault\":%u,\"fault_processor\":%" PRIu32 ",\"fault_pc\":%" PRIu32 ",\"fault_address\":%" PRIu32 ",\"fault_opcode\":%" PRIu32
            ",\"fault_opcode_valid\":%" PRIu32 ",\"video_valid\":%s,\"audio_valid\":%s,\"observed\":\"",
            jw_status_string(status),result.retired_instructions ? "true" : "false",stop_name(result.stop_reason),
            result.actual_steps,result.retired_instructions,result.interrupt_entries,result.idle_ticks,result.virtual_ticks,state.total_steps,
            state.pc,state.sp,state.sr,state.pads[0],state.pads[1],state.tom.pit0,state.tom.pit1,state.tom.period,state.tom.countdown,
-           state.tom.pending,state.tom.enabled,state.tom.priority_restored,(unsigned)state.fault,state.fault_pc,state.fault_address,state.fault_opcode,state.fault_opcode_valid,result.video.valid ? "true" : "false",result.audio.valid ? "true" : "false");
+           state.tom.pending,state.tom.enabled,state.tom.priority_restored,(unsigned)state.fault,state.fault_processor,state.fault_pc,state.fault_address,state.fault_opcode,state.fault_opcode_valid,result.video.valid ? "true" : "false",result.audio.valid ? "true" : "false");
     for(i=0;i<count;++i) printf("%02x",(unsigned)observed[i]);
     printf("\",\"expectation_checked\":%s,\"expectation_match\":%s,\"completed\":%s,\"bounded_capture\":%s,\"video_fields\":%" PRIu64 ",\"audio_pairs\":%" PRIu64,
            has_expectation ? "true" : "false",has_expectation && match ? "true" : "false",

@@ -166,6 +166,7 @@ static int same_state(const jw_state *a, const jw_state *b)
         a->virtual_ticks != b->virtual_ticks || a->fault != b->fault ||
         a->fault_pc != b->fault_pc || a->fault_address != b->fault_address ||
         a->fault_opcode != b->fault_opcode || a->fault_opcode_valid != b->fault_opcode_valid ||
+        a->fault_processor != b->fault_processor ||
         memcmp(a->d, b->d, sizeof(a->d)) || memcmp(a->a, b->a, sizeof(a->a))) return 0;
     for (i = 0; i < 2; ++i) {
         if (a->pads[i] != b->pads[i]) return 0;
@@ -390,6 +391,9 @@ int main(int argc, char **argv)
     config.profile_id = JW_PROFILE_DEVELOPMENT_DIRECT_LOAD;
     if (jw_machine_create(&config, &machine) != JW_UNSUPPORTED || machine != NULL)
         return semantic_mismatch("API v1 did not refuse creation with a null machine output");
+    config.api_version = 2;
+    if (jw_machine_create(&config, &machine) != JW_UNSUPPORTED || machine != NULL)
+        return semantic_mismatch("API v2 did not refuse creation with a null machine output");
     config.api_version = UINT32_MAX;
     if (jw_machine_create(&config, &machine) != JW_UNSUPPORTED || machine != NULL)
         return semantic_mismatch("unknown API version did not refuse creation with a null output");

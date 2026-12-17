@@ -1,6 +1,6 @@
 # What Jaggywar supports
 
-The native API is experimental (version 2, no stable ABI). This page is the
+The native API is experimental (version 3, no stable ABI). This page is the
 single place that states the support boundary; the finer detail lives in the
 linked documents, and a statement here is no wider than those documents.
 
@@ -89,16 +89,19 @@ enable and acknowledgment, and level-2 delivery through vector 64. Its fixed
 STOP-window and opaque RGB16 field output remain bounded to the documented
 synthetic contract. On profiles 2, 3 and 4 a 16-bit write to the background
 register and 32-bit zero writes to the GPU and DSP control registers are
-accepted and discarded. With a handoff, profile 5 stores long words written to
-DSP local RAM and reads them back; nothing executes them. A handoff also
+accepted and discarded. Profile 5, with or without a handoff, also runs a first
+[DSP route](native-contract.md#profile-5-dsp): the guest loads a program into
+DSP local RAM, starts it and reads its results. The DSP instructions are ADD,
+ADDQ, SUBQ, MOVEQ, MOVEI, LOAD, STORE, JR and NOP. A handoff also
 accepts the serial mode with its interrupt enables; the sound is the same and no
 interrupt is delivered. Profile 5 serial audio follows the NTSC system clock of
 26,590,906 Hz, a secondary-source value; profiles 1 to 4 keep the software rate.
 See the [profile 5 serial clock](av-diagnostic.md#profile-5-serial-clock).
 
-**Not supported:** GPU, DSP and blitter behavior, interrupt arbitration or bus
-stalls, background color outside the profile-5 BGEN fill, and physical audio or
-video accuracy. Profile 5's one-value STOP fill does not model the general
+**Not supported:** GPU and blitter behavior, DSP instructions outside the listed
+set, DSP interrupts, audio produced by the DSP, DSP timing, interrupt
+arbitration or bus stalls, background color outside the profile-5 BGEN fill, and
+physical audio or video accuracy. Profile 5's one-value STOP fill does not model the general
 background generator. Its programmed VI values and field rollover are software
 clock checks, not physical raster qualification; see the [profile-5 contract](native-contract.md#profile-5-tom-time-base).
 

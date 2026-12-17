@@ -113,6 +113,7 @@ static inline int gc_same_state(const jw_state *a,const jw_state *b)
     GC_STATE(video_olp);GC_STATE(video_mode);GC_STATE(video_phase);GC_STATE(video_fields);
     GC_STATE(audio_mode);GC_STATE(audio_divider);GC_STATE(audio_phase);GC_STATE(audio_pairs);
     GC_STATE(fault);GC_STATE(fault_pc);GC_STATE(fault_address);GC_STATE(fault_opcode);GC_STATE(fault_opcode_valid);
+    GC_STATE(fault_processor);
 #undef GC_STATE
     return 1;
 }

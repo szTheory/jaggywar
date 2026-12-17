@@ -555,4 +555,13 @@ jw_child(build "${CMAKE_COMMAND}" --build "${client_build}" --config "${JW_CONFI
 set(client "${client_build}/jaggywar-installed-client")
 execute_process(COMMAND "${client}" "${root}/av-a.jgd" RESULT_VARIABLE result OUTPUT_FILE "${root}/report.json" ERROR_FILE "${root}/client.log" TIMEOUT 10)
 jw_check_installed_report("${root}/report.json" "${result}")
+# The DSP guests' result, then the same check against a wrong sum.
+execute_process(COMMAND "${client}" --dsp-expect 500500 RESULT_VARIABLE result ERROR_VARIABLE errors TIMEOUT 10)
+if(NOT result STREQUAL "0")
+  message(FATAL_ERROR "installed boundary: DSP result: ${result}\n${errors}")
+endif()
+execute_process(COMMAND "${client}" --dsp-expect 500501 RESULT_VARIABLE result ERROR_VARIABLE errors TIMEOUT 10)
+if(NOT result STREQUAL "1" OR NOT errors MATCHES "JW_CONSUMER_SEMANTIC_MISMATCH")
+  message(FATAL_ERROR "installed boundary: wrong DSP sum accepted: ${result}\n${errors}")
+endif()
 file(WRITE "${root}/qualification.cmake" "set(JW_INSTALLED_CLIENT [==[${client}]==])\nset(JW_INSTALLED_PREFIX [==[${prefix}]==])\nset(JW_INSTALLED_REPORT [==[${root}/report.json]==])\n")

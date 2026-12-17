@@ -141,6 +141,12 @@ static int development_consumer(int argc, char **argv)
         fprintf(stderr, "installed consumer API v1 refusal mismatch\n");
         return 4;
     }
+    config.api_version = 2;
+    machine = (jw_machine *)(uintptr_t)1;
+    if (jw_machine_create(&config, &machine) != JW_UNSUPPORTED || machine != NULL) {
+        fprintf(stderr, "installed consumer API v2 refusal mismatch\n");
+        return 4;
+    }
     config.api_version = UINT32_MAX;
     machine = (jw_machine *)(uintptr_t)1;
     if (jw_machine_create(&config, &machine) != JW_UNSUPPORTED || machine != NULL) {
@@ -419,6 +425,127 @@ static int save_round_trip(void)
     return 1;
 }
 
+/* DSP guests for profile 5. The 68000 loads a program into DSP RAM, starts it
+ * and reads two longs the program leaves there: the sum of 1000 down to 1 and
+ * the number of loop iterations. */
+static void emit_move_long(guest_image *g, uint32_t value, uint32_t address)
+{
+    emit(g,0x23fc); emit(g,(uint16_t)(value>>16)); emit(g,(uint16_t)value);
+    emit(g,(uint16_t)(address>>16)); emit(g,(uint16_t)address);
+}
+
+/* Through D1: profile 5 does not accept a memory-to-memory long move. */
+static void emit_dsp_results(guest_image *g)
+{
+    emit_absolute(g,0x2239,0xf1b104); emit(g,0x21c1); emit(g,0x3000);
+    emit_absolute(g,0x2239,0xf1b108); emit(g,0x21c1); emit(g,0x3004);
+}
+
+static void emit_dsp_start(guest_image *g)
+{
+    static const uint32_t program[12]={
+        0x980ab100,0x00f1a541,0x8c028c03,0x980bb104,0x00f10022,0x1821d7a1,
+        0x0823bd62,0x088bbd63,0x980ca114,0x00f18c0d,0xbd8de400,0xe400e400};
+    uint32_t i;
+    for(i=0;i<12;i++) emit_move_long(g,program[i],0xf1b000+4*i);
+    emit_move_long(g,1000,0xf1b100);
+    emit_move_long(g,0x00050005,0xf1a10c);         /* D_END: word order */
+    emit_move_long(g,0,0xf1a100);                  /* D_FLAGS */
+    emit_move_long(g,0xf1b000,0xf1a110);           /* D_PC */
+    emit_move_long(g,1,0xf1a114);                  /* D_CTRL: start */
+}
+
+/* The 68000 polls D_CTRL until the DSP has stopped itself. */
+static void build_dsp_polling(guest_image *g)
+{
+    emit_dsp_start(g);
+    emit_absolute(g,0x2039,0xf1a114);              /* MOVE.L D_CTRL,D0 */
+    emit(g,0x0c80); emit(g,0); emit(g,0x2000);     /* CMPI.L #$2000,D0 */
+    emit(g,0x66f2);                                /* BNE.S back */
+    emit_dsp_results(g);
+    finish_image(g);
+}
+
+/* The 68000 stops and the timer wakes it until the DSP has stopped itself. */
+static void build_dsp_stopped(guest_image *g)
+{
+    size_t vector=g->count+2;                      /* handler address, set below */
+    emit_move_long(g,0,0x100);
+    emit(g,0x33fc); emit(g,999); emit(g,0x00f0); emit(g,0x0050);  /* PIT0 */
+    emit(g,0x33fc); emit(g,0); emit(g,0x00f0); emit(g,0x0052);    /* PIT1 */
+    emit(g,0x33fc); emit(g,8); emit(g,0x00f0); emit(g,0x00e0);    /* INT1: timer */
+    emit_dsp_start(g);
+    emit(g,0x4e72); emit(g,0x2000);                /* STOP #$2000 */
+    emit(g,0x60fa);                                /* BRA.S to the STOP */
+    put_be(g->bytes+32+vector,4,0x1000+(uint32_t)g->count);
+    emit(g,0x33fc); emit(g,0x0808); emit(g,0x00f0); emit(g,0x00e0); /* acknowledge */
+    emit(g,0x33fc); emit(g,0); emit(g,0x00f0); emit(g,0x00e2);
+    emit_absolute(g,0x2039,0xf1a114);
+    emit(g,0x0c80); emit(g,0); emit(g,0x2000);
+    emit(g,0x6620);                                /* BNE.S to the RTE */
+    emit(g,0x33fc); emit(g,0); emit(g,0x00f0); emit(g,0x0050);    /* timer off */
+    emit_dsp_results(g);
+    emit(g,0x4e72); emit(g,0x2700);                /* STOP #$2700 */
+    emit(g,0x4e73);                                /* RTE */
+    finish_image(g);
+}
+
+/* A fresh profile 5 machine, no cartridge handoff, run until it waits. */
+static int run_dsp_guest(const guest_image *g, uint32_t *sum, uint32_t *count, uint64_t *retired)
+{
+    const jw_config c={JW_API_VERSION,JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM};
+    jw_input input={{0,0}}; jw_advance_result r={0}; jw_state s;
+    jw_machine *m=NULL; uint8_t stored[8]; size_t copied=0; unsigned calls; int okay=0;
+    if(jw_machine_create(&c,&m)==JW_OK && jw_machine_load(m,g->bytes,32+g->count)==JW_OK) {
+        for(calls=0;calls<16 && r.stop_reason!=JW_STOP_WAITING;calls++)
+            if(jw_machine_advance(m,JW_MAX_WORK_STEPS,&input,&r)!=JW_OK) break;
+        if(r.stop_reason==JW_STOP_WAITING && jw_machine_inspect(m,&s)==JW_OK && s.fault==JW_FAULT_NONE &&
+           jw_machine_read_ram(m,0x3000,stored,8,&copied)==JW_OK && copied==8) {
+            *sum=guest_be32(stored); *count=guest_be32(stored+4);
+            *retired=s.retired_instructions; okay=1;
+        }
+    }
+    jw_machine_destroy(m);
+    return okay;
+}
+
+/* 0 when both guests read expected_sum, 1 when only the sum differs, 8 for any
+ * other failure. */
+static int dsp_round_trip(uint32_t expected_sum)
+{
+    static guest_image polling, stopped;
+    uint32_t sum[2], count[2]; uint64_t retired[2]; int i;
+    polling.count=stopped.count=0;
+    build_dsp_polling(&polling);
+    build_dsp_stopped(&stopped);
+    if(!run_dsp_guest(&polling,&sum[0],&count[0],&retired[0]) ||
+       !run_dsp_guest(&stopped,&sum[1],&count[1],&retired[1]) ||
+       count[0]!=1000 || count[1]!=1000 || retired[1]>=100) {
+        fprintf(stderr,"semantic: DSP guest did not complete\n"); return 8;
+    }
+    for(i=0;i<2;i++) if(sum[i]!=expected_sum) {
+        fprintf(stderr,"JW_CONSUMER_SEMANTIC_MISMATCH: expected DSP sum=%lu but guest read %lu\n",
+                (unsigned long)expected_sum,(unsigned long)sum[i]);
+        return 1;
+    }
+    return 0;
+}
+
+static int parse_u32(const char *text, uint32_t *value)
+{
+    uint32_t parsed=0;
+    if(!*text) return 0;
+    for(;*text;++text) {
+        uint32_t digit;
+        if(*text<'0' || *text>'9') return 0;
+        digit=(uint32_t)(*text-'0');
+        if(parsed>(UINT32_MAX-digit)/10u) return 0;
+        parsed=parsed*10u+digit;
+    }
+    *value=parsed;
+    return 1;
+}
+
 static size_t state_values(const jw_state *s, uint64_t *v)
 {
     v[0]=s->content;
@@ -546,10 +673,17 @@ int main(int argc, char **argv)
     static const char *names[5]={"released","fresh","reset","chunked","a_only"};
     static const uint32_t chunks[5]={1,29,61,2,27};
     if (argc > 1 && !strcmp(argv[1], "--development")) return development_consumer(argc, argv);
+    if (argc > 1 && !strcmp(argv[1], "--dsp-expect")) {
+        uint32_t sum;
+        if (argc != 3 || !parse_u32(argv[2], &sum)) { fprintf(stderr,"usage: jaggywar-installed-client --dsp-expect N\n"); return 2; }
+        return dsp_round_trip(sum);
+    }
     if(argc!=2 && (argc!=3 || strcmp(argv[2],"--benchmark"))) { fprintf(stderr,"usage: jaggywar-installed-client IMAGE [--benchmark]\n"); return 2; }
     if(!read_image(argv[1],bytes,&size)) return 3;
     if(jw_profile_query(1,&p)!=JW_OK || strcmp(p.name,"jaggywar-diagnostic-ntsc") || !p.execution_available || !p.input_available || !p.video_available || !p.audio_available || p.media_available || p.snapshots_available) return 4;
     if(!save_round_trip()) return 7;
+    int dsp=dsp_round_trip(500500);
+    if(dsp) return dsp;
     if(jw_machine_create(&c,&m)!=JW_OK) return 4;
     if(jw_machine_load(m,bytes,size)!=JW_OK) { fprintf(stderr,"semantic: content refused\n"); goto done; }
     for(i=0;i<5;i++) {

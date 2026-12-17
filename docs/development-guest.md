@@ -1,6 +1,6 @@
 # Assembled development guest
 
-This guide records the source-to-image path for experimental API version 2 and
+This guide records the source-to-image path for experimental API version 3 and
 profile 2, `jaggywar-development-direct-load`, beginning with two original
 68000 instructions linked for the software direct-load envelope. The authored
 guests are original project material. The [Compiled C guest](#compiled-c-guest)

@@ -21,7 +21,10 @@ static uint32_t selected_keys(uint32_t pads,uint32_t row,int buttons)
     return value;
 }
 void jw_devices_reset(jw_machine *machine)
-{ memset(&machine->devices,0,sizeof(machine->devices)); }
+{
+    memset(&machine->devices,0,sizeof(machine->devices));
+    memset(&machine->dsp,0,sizeof(machine->dsp));
+}
 
 /* The opt-in handoff stores the TOM startup timing words. A longword on the
  * 68000 bus is two big-endian word writes. Check both before committing either. */
@@ -32,8 +35,7 @@ void jw_devices_reset(jw_machine *machine)
 /* TRM rev. 8 and SRM "SMODE". INTERNAL|WSEN runs the 16-bit transmitter, the
  * only transmission modeled. RISING, FALLING and EVERYWORD only enable
  * interrupt requests, so every accepted non-zero value transmits alike in
- * audio_tick. Neither interrupt recipient is modeled: no DSP executes, and the
- * JERRY interrupt control register faults. */
+ * audio_tick. No serial interrupt recipient is modeled. */
 #define JW_SMODE_TRANSMIT UINT32_C(0x05)
 #define JW_SMODE_INTERRUPTS UINT32_C(0x38)
 
@@ -59,10 +61,10 @@ static void timing_word_write(jw_devices *devices,uint32_t address,uint32_t valu
 }
 
 /* TRM rev. 8 "External CPU Access": DSP local RAM is accessed as long words.
- * Mapped on the handoff only. */
+ * Mapped on profile 5, also while the DSP runs. */
 static int dsp_ram_long(const jw_machine *machine,uint32_t address,uint32_t width)
 {
-    return machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM && machine->handoff &&
+    return machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM &&
         width==4 && !(address&3) && address>=JW_DSP_RAM_BASE &&
         address-JW_DSP_RAM_BASE<4u*JW_DSP_RAM_WORDS;
 }
@@ -73,7 +75,12 @@ int jw_devices_read(const jw_machine *machine,const jw_state *candidate,uint32_t
         *value=machine->devices.palette[((address-0xf00400)&0x1ff)/2];return 1;
     }
     if(dsp_ram_long(machine,address,width)) {
-        *value=machine->devices.dsp_ram[(address-JW_DSP_RAM_BASE)/4];return 1;
+        *value=machine->dsp.ram[(address-JW_DSP_RAM_BASE)/4];return 1;
+    }
+    /* TRM rev. 8 pp.110-111 "DSP Control/Status Register": version 2 in bits
+     * 12-15 and DSPGO in bit 0. No other bit is modeled. */
+    if(width==4 && address==JW_DSP_CTRL_ADDRESS && machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM) {
+        *value=0x2000u|machine->dsp.go;return 1;
     }
     if(width!=2 || (address!=0xf14000 && address!=0xf14002)) return 0;
     if(address==0xf14000 && (control&0x8000)) result=(result&0xff00)|(control&0xfe)|1u;
@@ -108,6 +115,14 @@ int jw_devices_writable(const jw_machine *machine,uint32_t address,uint32_t widt
         if(width==2 && address==0xf0002a) return border_open;
         if(width==2 && address==0xf0002c) return border_open && !(value&0xff00);
         if(width==2 && address==0xf00058) return 1;
+        /* The DSP's end, flags, program counter and control registers. The
+         * 68000 may set them only while the DSP is stopped. */
+        if(width==4) {
+            const int idle=!machine->dsp.go;
+            if(address==JW_DSP_END_ADDRESS || address==JW_DSP_PC_ADDRESS) return idle;
+            if(address==JW_DSP_FLAGS_ADDRESS) return idle && !value;
+            if(address==JW_DSP_CTRL_ADDRESS) return idle && value<=1;
+        }
         if(machine->handoff) {
             if(address>=JW_TOM_TIMING_BASE && address<=JW_TOM_TIMING_LAST && !(address&1)) {
                 if(width==2) return timing_word_valid(&machine->devices,address,value);
@@ -118,10 +133,10 @@ int jw_devices_writable(const jw_machine *machine,uint32_t address,uint32_t widt
             if(width==2 && address==0xf00054) return value<=0x3ffu;
             if(width==4 && address==0xf0002a) return border_open && !(value&0xff00);
             if(width==4 && address==0xf00058) return !(value&0xffffu);
-            if(width==4 && (address==0xf0210c || address==0xf1a10c)) return 1;
-            /* TRM rev. 8 "GPU/DSP Flags Register": a zero long, discarded
+            if(width==4 && address==0xf0210c) return 1;
+            /* TRM rev. 8 "GPU Flags Register": a zero long, discarded
              * like the stop write to the control registers. */
-            if(width==4 && (address==0xf02100 || address==0xf1a100)) return !value;
+            if(width==4 && address==0xf02100) return !value;
         }
     }
     if(width==4 && (address==0xf1a148 || address==0xf1a14c)) {
@@ -143,8 +158,9 @@ int jw_devices_writable(const jw_machine *machine,uint32_t address,uint32_t widt
     }
     /* Accepted and discarded by the development profiles: the compiled
      * workload stops Tom and Jerry (G_CTRL, D_CTRL) and sets the background
-     * (BG). No GPU, DSP or background behavior is modeled. */
-    if(width==4 && (address==0xf02114 || address==0xf1a114))
+     * (BG). No GPU or background behavior is modeled. Profile 5 has handled
+     * D_CTRL above. */
+    if(width==4 && (address==0xf02114 || address==JW_DSP_CTRL_ADDRESS))
         return !value && jw_profile_lookup(machine->profile_id)->development;
     if(width!=2) return 0;
     if(address==0xf00058) return jw_profile_lookup(machine->profile_id)->development;
@@ -181,9 +197,12 @@ void jw_devices_write(jw_machine *machine,jw_state *candidate,uint32_t address,u
     }
     else if(address==0xf00054) machine->devices.tom_heq=(uint16_t)value;
     else if(address==0xf0210c) machine->devices.gpu_data_org=value;
-    else if(address==0xf1a10c) machine->devices.dsp_data_org=value;
+    else if(address==JW_DSP_END_ADDRESS) machine->dsp.data_org=value;
+    else if(address==JW_DSP_FLAGS_ADDRESS) machine->dsp.flags=0;
+    else if(address==JW_DSP_PC_ADDRESS) machine->dsp.pc=value;
+    else if(address==JW_DSP_CTRL_ADDRESS) machine->dsp.go=value;
     else if(address>=JW_DSP_RAM_BASE && address-JW_DSP_RAM_BASE<4u*JW_DSP_RAM_WORDS)
-        machine->devices.dsp_ram[(address-JW_DSP_RAM_BASE)/4]=value;
+        machine->dsp.ram[(address-JW_DSP_RAM_BASE)/4]=value;
     else if(address>=0xf00400 && address<=0xf007fe)
         machine->devices.palette[((address-0xf00400)&0x1ff)/2]=(uint16_t)value;
     else if(address==0xf1a148 || address==0xf1a14c) {
@@ -318,7 +337,7 @@ fail:
     return 0;
 }
 int jw_devices_active(const jw_machine *machine)
-{ return machine->state.video_mode!=0 || machine->state.audio_mode!=0; }
+{ return machine->state.video_mode!=0 || machine->state.audio_mode!=0 || machine->dsp.go!=0; }
 static int16_t signed_word(uint32_t word)
 {
     int32_t value=word<32768 ? (int32_t)word : (int32_t)word-65536;

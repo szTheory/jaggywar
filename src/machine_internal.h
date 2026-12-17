@@ -17,7 +17,15 @@ enum {
 /* System clocks in one work step, shared by serial audio and the CRY beam. This
  * is emulator policy, not hardware bus timing. */
 #define JW_SYSTEM_CLOCKS_PER_STEP 9u
+/* DSP instructions executed in one work step. A count of instructions, chosen
+ * as emulator policy; it is not bus or pipeline time. */
+#define JW_DSP_INSTRUCTIONS_PER_STEP 9u
 /* DSP local RAM, in long words (TRM rev. 8 "Memory Map"). */
+/* DSP registers: flags, big/little-endian, program counter, control/status. */
+#define JW_DSP_FLAGS_ADDRESS UINT32_C(0xf1a100)
+#define JW_DSP_END_ADDRESS UINT32_C(0xf1a10c)
+#define JW_DSP_PC_ADDRESS UINT32_C(0xf1a110)
+#define JW_DSP_CTRL_ADDRESS UINT32_C(0xf1a114)
 #define JW_DSP_RAM_BASE UINT32_C(0xf1b000)
 #define JW_DSP_RAM_WORDS UINT32_C(2048)
 
@@ -42,15 +50,22 @@ typedef struct jw_devices {
     uint32_t vi_pending, vi_enabled;
     uint16_t tom_bord1, tom_bord2, tom_bg, tom_fill;
     uint16_t tom_timing[JW_TOM_TIMING_REGISTERS], tom_heq;
-    uint32_t gpu_data_org, dsp_data_org;
+    uint32_t gpu_data_org;
     uint16_t palette[256];
     uint32_t pixels[JW_MAX_FIELD_PIXELS];
     uint32_t tx[2], shifter[2], unconsumed[2], audio_restart;
     int16_t samples[2*JW_MAX_AUDIO_FRAMES];
     uint32_t periods[JW_MAX_AUDIO_FRAMES];
     jw_eeprom eeprom;   /* cartridge EEPROM serial state */
-    uint32_t dsp_ram[JW_DSP_RAM_WORDS]; /* storage only; nothing executes it */
 } jw_devices;
+
+/* JERRY DSP state. Every member is uint32_t, so there is no padding. flags
+ * holds Z in bit 0, C in bit 1 and N in bit 2 (TRM rev. 8 p.108). slot is 1
+ * after a JR that was not taken, 2 after a taken one and 0 otherwise. */
+typedef struct jw_dsp {
+    uint32_t r[32], pc, flags, go, slot, target, data_org;
+    uint32_t ram[JW_DSP_RAM_WORDS];
+} jw_dsp;
 
 struct jw_machine {
     uint32_t profile_id;
@@ -58,11 +73,14 @@ struct jw_machine {
     uint32_t handoff_header_bytes;
     jw_state state;
     jw_devices devices;
+    jw_dsp dsp;
     /* Outside jw_devices: the cells persist across reset. */
     uint16_t eeprom_cells[JW_EEPROM_WORDS];
     uint8_t ram[JW_ARENA_BYTES];
     uint8_t payload[JW_MAX_PAYLOAD_BYTES];
 };
+/* One work step of the DSP. Returns 0 after recording a guest fault. */
+int jw_dsp_run(jw_machine *machine);
 int jw_devices_active(const jw_machine *machine);
 int jw_devices_tick(jw_machine *machine, jw_advance_result *out);
 void jw_devices_reset(jw_machine *machine);
