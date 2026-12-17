@@ -473,7 +473,7 @@ displacement and one ending in w a word displacement. `#imm` is an immediate,
 indexed mode. The operand forms after the colon are source,destination pairs.
 
 <!-- jw:cpu-forms:begin -->
-- `addal`: An,An; Dn,An
+- `addal`: An,An; Dn,An; #imm,An
 - `addil`: #imm,Dn
 - `addiw`: #imm,Dn
 - `addl`: (An),Dn; An,Dn; Dn,Dn; d16(An),Dn
@@ -538,6 +538,7 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `tstl`: Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.w; abs.l
 - `subb`: Dn,Dn
 - `addb`: Dn,Dn
+- `addaw`: #imm,An
 - `andiw`: #imm,Dn; #imm,(An); #imm,(An)+; #imm,-(An); #imm,d16(An); #imm,d8(An,Xn); #imm,abs.W; #imm,abs.L
 - `bhis`
 - `beqs`

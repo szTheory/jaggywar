@@ -780,6 +780,14 @@ static const row rows[] = {
      .regs = {{A1, 0x1900}}, .ram = {{0x1800, 4, 0x89abcdef}},
      .ram_after = {{0x1900, 4, 0x89abcdef}},
      .regs_after = {{A0, 0x1804}, {A1, 0x1904}}},
+    /* PRM section 4 "ADDA": the whole address register takes a sign-extended
+     * source and no condition code changes. */
+    {.name = "adda.l #imm,A0 adds to the whole register and keeps flags", .diagnostic = OPCODE,
+     .words = {0xd1fc, 0x0001, 0x2345}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1006,
+     .regs_after = {{A0, 0x13b45}}},
+    {.name = "adda.w #imm,A1 sign extends the immediate", .diagnostic = OPCODE,
+     .words = {0xd2fc, 0x8000}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1004,
+     .regs = {{A1, 0x00018001}}, .regs_after = {{A1, 0x00010001}}},
     /* MOVEA from the remaining sources, PRM section 4 "MOVEA". */
     {.name = "movea.l -(A0),A1", .diagnostic = OPCODE,
      .words = {0x2260}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x1002,

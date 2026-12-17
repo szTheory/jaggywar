@@ -329,6 +329,17 @@ static int register_step(const jw_machine *m, jw_state *s, uint32_t op,
         jw_arithmetic_flags(s,s->d[n],v,s->d[n]-v,mask,1);
         return 1;
     }
+    /* ADDA.W and ADDA.L with an immediate source (PRM section 4 "ADDA"): a
+     * word is sign-extended, the whole register changes, no flag does. */
+    if ((op&0xf0ff)==0xd0fc) {
+        const uint32_t width=(op&0x100) ? 4u : 2u;
+        *address=s->pc;
+        if (!mem_read_extent(m,*address,width)) return -1;
+        v=mem_read(m,*address,width);
+        s->pc+=width;
+        *address_register(s,n)+=width==2 ? sign_extend_word(v) : v;
+        return 1;
+    }
     /* The word forms and MULU/DIVU consume a word source. */
     uint32_t size=form==0x9000 || form==0xb000 || form==0xd000 ? 1u :
         (form&0x01c0)==0x0040 || (form&0x01c0)==0x00c0 ? 2u : 4u;

@@ -689,6 +689,8 @@ static const breadth_form baseline_extras[] = {
     {"movel #imm,-(An)", 0xf1ff, 0x213c, 3, "PRM MOVE; hand vector", FORM_VECTOR},
     {"movel #imm,abs.w", 0xffff, 0x21fc, 4, "PRM MOVE; hand vector", FORM_VECTOR},
     {"movel (An)+,(An)+", 0xf1f8, 0x20d8, 1, "PRM MOVE; hand vector", FORM_VECTOR},
+    {"addaw #imm,An", 0xf1ff, 0xd0fc, 2, "PRM ADDA; hand vector", FORM_VECTOR},
+    {"addal #imm,An", 0xf1ff, 0xd1fc, 3, "PRM ADDA; hand vector", FORM_VECTOR},
     {"moveal -(An),An", 0xf1f8, 0x2060, 1, "PRM MOVEA; hand vector", FORM_VECTOR},
     {"moveal abs.w,An", 0xf1ff, 0x2078, 2, "PRM MOVEA; hand vector", FORM_VECTOR},
     {"moveal abs.l,An", 0xf1ff, 0x2079, 3, "PRM MOVEA; hand vector", FORM_VECTOR},
