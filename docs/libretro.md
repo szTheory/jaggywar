@@ -83,7 +83,7 @@ the project's own ABI test, not with a real frontend.
 
 The frontend log records diagnostic startup, the first actual machine frame
 delivered to the frontend, and any guest fault. The guest-fault line names the
-faulting processor: `processor=0` is the 68000 and `processor=1` the DSP (see
+faulting processor: `processor=0` is the main CPU and `processor=1` the DSP (see
 [DSP faults](native-contract.md#dsp-faults)). A machine frame on its own
 does not qualify a commercial title. The opt-in CTest fixture uses original
 content to exercise the route. Catch remains the frontend regression in both
