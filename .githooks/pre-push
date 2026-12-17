@@ -1,0 +1,5 @@
+#!/bin/sh
+# Checks the checked-out branch (HEAD), not other refs named on the command line.
+set -eu
+root=$(git rev-parse --show-toplevel)
+exec sh "$root/tools/check-public-tree" --history

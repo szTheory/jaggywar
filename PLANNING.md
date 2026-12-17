@@ -24,15 +24,14 @@ commit message. Run `sh tools/planning pull` before starting on another clone.
 Pull requires a fast-forward. If sync is rejected because the branch advanced,
 the local commit is preserved for you to reconcile inside `.planning/`.
 
-Each clone or worktree has its own optional checkout. Use a separate public
-clone to inspect old revisions that still track `.planning/`. For scanners,
+Each clone or worktree has its own optional checkout. For scanners,
 prefer `git ls-files` or a fresh public checkout. Default ignore-aware search in
 the outer checkout skips planning. Search tracked planning with
 `git -C .planning grep -n PATTERN`. Any scanner that walks the working directory
 directly should exclude `.planning/`, `.local/`, `.gsd/` and `build/`.
 OpenGSD checks that read planning history through the outer Git repository
-can only see legacy snapshots. Use `git -C .planning log` for current planning
-history. Mount planning separately in any new execution worktree.
+find none. Use `git -C .planning log` for planning history. Mount planning
+separately in any new execution worktree.
 
 ## Public boundary
 
@@ -40,14 +39,15 @@ Use ignored `.local/` or an external directory for owner libraries, inventories,
 machine-specific configuration, logs and private results. Reserve tracked
 public paths for source, tests, documentation and intentionally published
 evidence. The public check rejects staged files or gitlinks at the private
-paths, including force-added entries. It checks paths and depends on review
+paths, including force-added entries, and absolute home directory paths in any
+tracked file. With `--history` it also rejects any commit reachable from `HEAD`
+that held a private path, and needs a full-depth clone. It depends on review
 for sensitive content copied into other files.
 
 CI checks the public tree and runs the portable gate with no planning
-credentials. The full local gate stays available on the supported macOS host.
-You can enable the same public-tree check at commit time with
-`git config --local core.hooksPath .githooks`. If you already use custom hooks,
-call `sh tools/check-public-tree` from your existing pre-commit hook.
-
-Earlier public commits retain their snapshots. The migration takes effect on
-each branch that includes it.
+credentials, and checks history too. The full local gate stays available on the
+supported macOS host. You can enable the same check at commit and push
+time with `git config --local core.hooksPath .githooks`; the pre-push hook
+checks the history of the checked-out branch. If you already use custom hooks,
+call `sh tools/check-public-tree` from your existing pre-commit hook and
+`sh tools/check-public-tree --history` from your pre-push hook.
