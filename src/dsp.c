@@ -14,7 +14,7 @@ enum { DSP_Z = 1, DSP_C = 2, DSP_N = 4 };
 /* The other D_FLAGS bits that are modeled (pp.108-109). */
 enum { DSP_IMASK = 8, DSP_ENABLE = 32, DSP_CLEAR_LATCH = 0x400 };
 enum {
-    OP_ADD = 0, OP_ADDQ = 2, OP_SUBQ = 6, OP_MOVEQ = 35, OP_MOVEI = 38,
+    OP_ADD = 0, OP_ADDQ = 2, OP_SUBQ = 6, OP_BSET = 14, OP_BCLR = 15, OP_MOVEQ = 35, OP_MOVEI = 38,
     OP_LOAD = 41, OP_STORE = 47, OP_JUMP = 52, OP_JR = 53, OP_NOP = 57
 };
 /* The condition codes the manual defines; it reserves the others (p.41). */
@@ -121,6 +121,16 @@ static int dsp_step(jw_machine *machine)
         const uint32_t n = reg1 ? reg1 : 32u, value = d->r[reg2];
         result = opcode == OP_ADDQ ? value + n : value - n;
         d->flags = result_flags(result, opcode == OP_ADDQ ? result < value : n > value);
+        d->r[reg2] = result;
+        break;
+    }
+    case OP_BSET:
+    case OP_BCLR: {
+        /* The first field is the bit number. The manual leaves C undefined
+         * after these; clearing it is emulator policy. */
+        const uint32_t bit = UINT32_C(1) << reg1;
+        result = opcode == OP_BSET ? d->r[reg2] | bit : d->r[reg2] & ~bit;
+        d->flags = result_flags(result, 0);
         d->r[reg2] = result;
         break;
     }

@@ -146,6 +146,8 @@ static int ram_long_is(const jw_machine *machine, uint32_t address, uint32_t exp
 #define ADD_(rs, rd) OP(0, rs, rd)
 #define ADDQ_(n, rd) OP(2, (n) & 31, rd)
 #define SUBQ_(n, rd) OP(6, (n) & 31, rd)
+#define BSET_(n, rd) OP(14, n, rd)
+#define BCLR_(n, rd) OP(15, n, rd)
 #define MOVEQ_(n, rd) OP(35, n, rd)
 #define MOVEI_(rd) OP(38, 0, rd)
 #define LOAD_(ra, rd) OP(41, ra, rd)
@@ -256,6 +258,19 @@ static int arithmetic_vectors(void)
         {ADDQ_(0, 2), 0, 10, ALL_FLAGS, 42, 0},
         {SUBQ_(0, 2), 0, 100, ALL_FLAGS, 68, 0},
         {SUBQ_(0, 2), 0, 31, 0, 0xffffffffu, C | N},
+        /* BSET and BCLR: the field is the bit number. The manual leaves C
+         * undefined; clearing it is emulator policy, not a hardware fact. */
+        {BSET_(0, 2), 0, 0, ALL_FLAGS, 1, 0},
+        {BSET_(31, 2), 0, 0, 0, 0x80000000u, N},
+        {BSET_(31, 2), 0, 0, ALL_FLAGS, 0x80000000u, N},
+        {BSET_(0, 2), 0, 0, 0, 1, 0},
+        {BCLR_(0, 2), 0, 1, ALL_FLAGS, 0, Z},
+        {BCLR_(0, 2), 0, 1, 0, 0, Z},
+        {BCLR_(6, 2), 0, 0x00f1b240u, ALL_FLAGS, 0x00f1b200u, 0},
+        {BCLR_(6, 2), 0, 0x00f1b240u, 0, 0x00f1b200u, 0},
+        /* A bit already in its state: the value stays, Z and N still follow. */
+        {BSET_(31, 2), 0, 0x80000001u, Z | C, 0x80000001u, N},
+        {BCLR_(3, 2), 0, 0, C | N, 0, Z},
     };
     for (unsigned i = 0; i < COUNT(rows); ++i) {
         jw_machine *machine = vector_machine();
