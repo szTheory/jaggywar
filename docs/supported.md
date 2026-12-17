@@ -87,7 +87,8 @@ enable and acknowledgment, and level-2 delivery through vector 64. Its fixed
 STOP-window and opaque RGB16 field output remain bounded to the documented
 synthetic contract. On profiles 2, 3 and 4 a 16-bit write to the background
 register and 32-bit zero writes to the GPU and DSP control registers are
-accepted and discarded.
+accepted and discarded. With a handoff, profile 5 stores long words written to
+DSP local RAM and reads them back; nothing executes them.
 
 **Not supported:** GPU, DSP and blitter behavior, interrupt arbitration or bus
 stalls, background color outside the profile-5 BGEN fill, and physical audio or

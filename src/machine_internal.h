@@ -14,6 +14,9 @@ enum {
     JW_TOM_TIMING_REGISTERS
 };
 #define JW_TOM_CRY_MODE UINT32_C(0x06c1)
+/* DSP local RAM, in long words (TRM rev. 8 "Memory Map"). */
+#define JW_DSP_RAM_BASE UINT32_C(0xf1b000)
+#define JW_DSP_RAM_WORDS UINT32_C(2048)
 
 typedef struct jw_profile_desc {
     uint32_t id;
@@ -43,6 +46,7 @@ typedef struct jw_devices {
     int16_t samples[2*JW_MAX_AUDIO_FRAMES];
     uint32_t periods[JW_MAX_AUDIO_FRAMES];
     jw_eeprom eeprom;   /* cartridge EEPROM serial state */
+    uint32_t dsp_ram[JW_DSP_RAM_WORDS]; /* storage only; nothing executes it */
 } jw_devices;
 
 struct jw_machine {

@@ -50,11 +50,22 @@ static void timing_word_write(jw_devices *devices,uint32_t address,uint32_t valu
     }
 }
 
+/* TRM rev. 8 "External CPU Access": DSP local RAM is accessed as long words.
+ * Mapped on the handoff only. */
+static int dsp_ram_long(const jw_machine *machine,uint32_t address,uint32_t width)
+{
+    return machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM && machine->handoff &&
+        width==4 && !(address&3) && address>=JW_DSP_RAM_BASE &&
+        address-JW_DSP_RAM_BASE<4u*JW_DSP_RAM_WORDS;
+}
 int jw_devices_read(const jw_machine *machine,const jw_state *candidate,uint32_t address,uint32_t width,uint32_t *value)
 {
     uint32_t control=machine->devices.joystick,port,row,result=0xffff;
     if(width==2 && address>=0xf00400 && address<=0xf007fe && !(address&1)) {
         *value=machine->devices.palette[((address-0xf00400)&0x1ff)/2];return 1;
+    }
+    if(dsp_ram_long(machine,address,width)) {
+        *value=machine->devices.dsp_ram[(address-JW_DSP_RAM_BASE)/4];return 1;
     }
     if(width!=2 || (address!=0xf14000 && address!=0xf14002)) return 0;
     if(address==0xf14000 && (control&0x8000)) result=(result&0xff00)|(control&0xfe)|1u;
@@ -74,6 +85,7 @@ int jw_devices_read(const jw_machine *machine,const jw_state *candidate,uint32_t
 int jw_devices_writable(const jw_machine *machine,uint32_t address,uint32_t width,uint32_t value)
 {
     const int tom_profile=machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM;
+    if(dsp_ram_long(machine,address,width)) return 1;
     if(tom_profile) {
         if(width==2 && address==0xf00028)
             return (value==0 || value==7 || value==0x87 || (machine->handoff && value==JW_TOM_CRY_MODE)) &&
@@ -160,6 +172,8 @@ void jw_devices_write(jw_machine *machine,jw_state *candidate,uint32_t address,u
     else if(address==0xf00054) machine->devices.tom_heq=(uint16_t)value;
     else if(address==0xf0210c) machine->devices.gpu_data_org=value;
     else if(address==0xf1a10c) machine->devices.dsp_data_org=value;
+    else if(address>=JW_DSP_RAM_BASE && address-JW_DSP_RAM_BASE<4u*JW_DSP_RAM_WORDS)
+        machine->devices.dsp_ram[(address-JW_DSP_RAM_BASE)/4]=value;
     else if(address>=0xf00400 && address<=0xf007fe)
         machine->devices.palette[((address-0xf00400)&0x1ff)/2]=(uint16_t)value;
     else if(address==0xf1a148 || address==0xf1a14c) {

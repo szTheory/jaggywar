@@ -213,6 +213,42 @@ int main(void)
         machine->state.fault = 0;
     }
 
+    /* A guest copies a program into DSP local RAM (TRM rev. 8 "Memory Map",
+     * "External CPU Access"): long words are stored and read back, and nothing
+     * runs. */
+    const uint32_t dsp_ram = 0xf1b000, dsp_end = 0xf1d000;
+    store_be(machine->ram + code, 2, 0x22d8); /* MOVE.L (A0)+,(A1)+ */
+    store_be(machine->ram + 0x3100, 4, 0x13572468);
+    machine->state.a[0] = 0x3100;
+    machine->state.a[1] = dsp_ram;
+    machine->state.pc = code;
+    CHECK(jw_machine_advance(machine, 1, &input, &result) == JW_OK &&
+          result.retired_instructions == 1 && !machine->state.fault);
+    CHECK(machine->state.a[0] == 0x3104 && machine->state.a[1] == dsp_ram + 4);
+    store_be(machine->ram + code, 2, 0x2039); /* MOVE.L dsp_ram,D0 */
+    store_be(machine->ram + code + 2, 4, dsp_ram);
+    machine->state.d[0] = 0;
+    machine->state.pc = code;
+    CHECK(jw_machine_advance(machine, 1, &input, &result) == JW_OK &&
+          machine->state.d[0] == 0x13572468);
+    /* The last long word is inside; unaligned, partial and outside stay refused. */
+    CHECK(jw_devices_writable(machine, dsp_end - 4, 4, 1));
+    CHECK(!jw_devices_writable(machine, dsp_end, 4, 1));
+    CHECK(!jw_devices_writable(machine, dsp_end - 2, 4, 1));
+    CHECK(!jw_devices_writable(machine, dsp_ram - 4, 4, 1));
+    CHECK(!jw_devices_writable(machine, dsp_ram + 2, 4, 1));
+    CHECK(!jw_devices_writable(machine, dsp_ram, 2, 1));
+    uint32_t word;
+    CHECK(!jw_devices_read(machine, &machine->state, dsp_ram, 2, &word));
+    CHECK(!jw_devices_read(machine, &machine->state, dsp_end, 4, &word));
+    machine->handoff = NULL;
+    CHECK(!jw_devices_writable(machine, dsp_ram, 4, 1));
+    CHECK(!jw_devices_read(machine, &machine->state, dsp_ram, 4, &word));
+    machine->handoff = &installed_handoff;
+    jw_devices_reset(machine);
+    CHECK(jw_devices_read(machine, &machine->state, dsp_ram, 4, &word) && !word);
+    machine->state.video_mode = JW_TOM_CRY_MODE;
+
     machine->profile_id = JW_PROFILE_DEVELOPMENT_DIRECT_LOAD;
     CHECK(!jw_devices_writable(machine, 0xf0002a, 4, 0));
 
