@@ -394,20 +394,36 @@ static void strobes(void)
     CHECK_ROW("EE-S1", never_busy(dropped) && observed[idle] == 1);
     CHECK_ROW("EE-S1", machine->eeprom_cells[4] == 0xffff);
     CHECK_ROW("EE-B3", observed[busy] == 0 && observed[after] == 1 && machine->eeprom_cells[6] == 0x6666);
+}
+
+/* One sample by instruction number JW_EEPROM_BUSY_TICKS after the pulse and one
+ * by the next instruction. */
+static void busy_edges(void)
+{
+    unsigned first, last, ready, i;
+    size_t programmed;
 
     begin();
     command(EWEN);
     command(WRITE_AT(8)); send(1, 16);
-    pulse(); busy = sample();
-    wait_ready(); after = sample();
+    programmed = pulse();
+    first = sample();
+    for (i = 0; i < JW_EEPROM_BUSY_TICKS - 2u; ++i) op_word(0x4e71);         /* NOP */
+    last = sample();
+    ready = sample();
+    CHECK(sample_at[last] == programmed + JW_EEPROM_BUSY_TICKS);
+    CHECK(sample_at[ready] == sample_at[last] + 1);
     run();
+    /* The jagdox poll loop gives up after 15600 instructions. */
     CHECK_ROW("EE-B2", JW_EEPROM_BUSY_TICKS == 1000 && JW_EEPROM_BUSY_TICKS < 15600);
-    CHECK_ROW("EE-B2", observed[busy] == 0 && observed[after] == 1);
+    CHECK_ROW("EE-B2", observed[first] == 0 && observed[last] == 0);
+    CHECK_ROW("EE-B2", observed[ready] == 1);
 }
 
 /* The program built so far, then one instruction that must fault at `address`
- * and leave the whole machine as it was. */
-static void expect_fault(const char *id, uint32_t address, const uint16_t *words, size_t count)
+ * and leave the whole machine, the chip included, as it was. */
+static void expect_refused(const char *id, jw_fault fault, uint32_t address,
+                           const uint16_t *words, size_t count)
 {
     const size_t prior = emitted, offset = code_bytes;
     const jw_input input = {{0, 0}};
@@ -421,7 +437,7 @@ static void expect_fault(const char *id, uint32_t address, const uint16_t *words
     memcpy(before, machine, sizeof(*before));
     CHECK_ROW(id, jw_machine_advance(machine, 1, &input, &result) == JW_GUEST_FAULT);
     CHECK(jw_machine_inspect(machine, &state) == JW_OK);
-    CHECK_ROW(id, state.fault == JW_FAULT_ADDRESS && state.fault_address == address);
+    CHECK_ROW(id, state.fault == (uint32_t)fault && state.fault_address == address);
     CHECK_ROW(id, state.fault_pc == JW_HANDOFF_ROM_BASE + offset);
     before->state.fault = state.fault;
     before->state.fault_pc = state.fault_pc;
@@ -429,9 +445,11 @@ static void expect_fault(const char *id, uint32_t address, const uint16_t *words
     before->state.fault_opcode = state.fault_opcode;
     before->state.fault_opcode_valid = state.fault_opcode_valid;
     CHECK_ROW(id, same_machine(before, machine));
-    CHECK_ROW(id, !memcmp(&before->devices.eeprom, &machine->devices.eeprom, sizeof(jw_eeprom)));
-    CHECK_ROW(id, !memcmp(before->eeprom_cells, machine->eeprom_cells, sizeof(machine->eeprom_cells)));
     free(before);
+}
+static void expect_fault(const char *id, uint32_t address, const uint16_t *words, size_t count)
+{
+    expect_refused(id, JW_FAULT_ADDRESS, address, words, count);
 }
 static void fault_absolute(const char *id, uint16_t op, uint32_t address)
 {
@@ -509,12 +527,101 @@ static void refused_accesses(void)
     }
 }
 
+/* DIVS.W with the clock strobe as divisor: the read returns 0, so it takes
+ * vector 5. The read clock is committed with the delivery, and not without it. */
+static void divide_by_the_strobe(void)
+{
+    const uint16_t divide[3] = {0x89f9, 0x00f1, 0x4800};                    /* DIVS.W abs.L,D4 */
+    uint8_t *vector = content + JW_HANDOFF_HEADER_BYTES + 5 * 4;
+    size_t divided;
+    unsigned next;
+    jw_state state;
+
+    /* 0x4000: D15 is 0 and D14 is 1, so the next clock shows that one was used. */
+    begin();
+    command(EWEN);
+    write_word(0, 0x4000);
+    command(READ_AT(0));
+    divided = emit(divide, 3);
+    store_be(vector, 4, JW_HANDOFF_ROM_BASE + (uint32_t)code_bytes);        /* the handler follows */
+    read_clock();
+    next = sample();
+    load();
+    state = run_to(divided);
+    CHECK_ROW("EE-L4", state.pc == be32(vector) && state.sp == 64 - 6);
+    CHECK_ROW("EE-L4", machine->devices.eeprom.bits == 1 && jw_eeprom_do(&machine->devices.eeprom) == 0);
+    CHECK_ROW("EE-L4", data_out(sample_at[next]) == 1 && machine->devices.eeprom.bits == 2);
+
+    /* An odd handler address cannot be delivered. */
+    begin();
+    command(EWEN);
+    write_word(0, 0x4000);
+    command(READ_AT(0));
+    store_be(vector, 4, 1);
+    expect_refused("EE-L4", JW_FAULT_EXCEPTION_DELIVERY, 1, divide, 3);
+}
+
+/* Loads that must be refused keep the cells and the rest of the machine. */
+static void direct_image(uint8_t *image, uint16_t op, uint32_t address);
+
+static void refused_loads(void)
+{
+    uint8_t image[32 + 2] = {'J', 'G', 'D', '1', 0, 1, 0, 32};
+    jw_machine *before = malloc(sizeof(*before));
+    CHECK(before != NULL);
+    memcpy(before, machine, sizeof(*before));
+
+    CHECK_ROW("EE-L1", jw_machine_load_cartridge_handoff(machine, content,
+                           JW_HANDOFF_CONTENT_BYTES - 1) == JW_MALFORMED_CONTENT);
+    content[0] = 'X';
+    CHECK_ROW("EE-L1", jw_machine_load_cartridge_handoff(machine, content,
+                           JW_HANDOFF_CONTENT_BYTES) == JW_UNSUPPORTED_FORMAT);
+    content[0] = 'J';
+    content[75] |= 1;                                                        /* odd PC */
+    CHECK_ROW("EE-L1", jw_machine_load_cartridge_handoff(machine, content,
+                           JW_HANDOFF_CONTENT_BYTES) == JW_MALFORMED_CONTENT);
+    content[75] &= 0xfe;
+    store_be(image + 8, 4, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD);
+    CHECK_ROW("EE-L1", jw_machine_load(machine, image, sizeof(image)) == JW_UNSUPPORTED_PROFILE);
+    image[0] = 'X';
+    CHECK_ROW("EE-L1", jw_machine_load(machine, image, sizeof(image)) == JW_UNSUPPORTED_FORMAT);
+    {
+        /* Refused by the last admission check: no initial stack. */
+        uint8_t last[32 + 8];
+        direct_image(last, 0x4e71, 0);
+        store_be(last + 20, 4, 0);
+        CHECK_ROW("EE-L1", jw_machine_load(machine, last, sizeof(last)) == JW_MALFORMED_CONTENT);
+    }
+
+    CHECK_ROW("EE-L1", machine->eeprom_cells[5] == 0xa5c3 && same_machine(before, machine));
+    free(before);
+}
+
+static void direct_image(uint8_t *image, uint16_t op, uint32_t address)
+{
+    memcpy(image, "JGD1", 4);
+    store_be(image + 4, 2, 1);
+    store_be(image + 6, 2, 32);
+    store_be(image + 8, 4, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    store_be(image + 12, 4, 0x1000);
+    store_be(image + 16, 4, 0x1000);
+    store_be(image + 20, 4, 0x2000);
+    store_be(image + 24, 4, 8);
+    store_be(image + 28, 4, 0);
+    store_be(image + 32, 2, op);
+    store_be(image + 34, 4, address);
+    store_be(image + 38, 2, 0x4e71);
+}
+
 /* Contents across load and reset, and machines without a cartridge. */
 static void lifecycle(void)
 {
-    uint8_t image[32 + 8] = {'J', 'G', 'D', '1', 0, 1, 0, 32};
-    unsigned before, idle;
+    uint8_t image[32 + 8];
+    const jw_input input = {{0, 0}};
+    jw_advance_result result;
+    unsigned before, idle, i;
     size_t programmed;
+    uint32_t value = 0;
     jw_state state;
 
     begin();
@@ -526,51 +633,119 @@ static void lifecycle(void)
     CHECK_ROW("EE-L1", all_cells(0xffff));
     run_to(programmed);
     CHECK_ROW("EE-L3", machine->eeprom_cells[5] == 0xa5c3 && machine->devices.eeprom.busy);
+    refused_loads();
     CHECK(jw_machine_reset(machine) == JW_OK);
     executed = 0;
     CHECK_ROW("EE-L3", machine->eeprom_cells[5] == 0xa5c3);
     CHECK_ROW("EE-L2", !machine->devices.eeprom.busy && !machine->devices.eeprom.write_enabled &&
                        jw_eeprom_do(&machine->devices.eeprom) == 1);
-    {
-        unsigned i;
-        uint32_t value = 0;
-        CHECK(data_out(sample_at[before]) == 0);
-        for (i = 1; i <= 16; ++i) value = value << 1 | data_out(sample_at[before + i]);
-        CHECK_ROW("EE-L2", value == 0xa5c3);
-    }
+    CHECK(data_out(sample_at[before]) == 0);
+    for (i = 1; i <= 16; ++i) value = value << 1 | data_out(sample_at[before + i]);
+    CHECK_ROW("EE-L2", value == 0xa5c3);
     load();
     CHECK_ROW("EE-L1", all_cells(0xffff));
 
-    /* A direct-load image: sample DO, then touch a strobe. */
-    store_be(image + 8, 4, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
-    store_be(image + 12, 4, 0x1000);
-    store_be(image + 16, 4, 0x1000);
-    store_be(image + 20, 4, 0x2000);
-    store_be(image + 24, 4, 8);
+    /* A direct load after a write erases the cells; touching a strobe faults. */
     for (idle = 0; idle < 2; ++idle) {
         const uint32_t address = idle ? 0xf15000 : 0xf14800;
-        const jw_input input = {{0, 0}};
-        jw_advance_result result;
-        store_be(image + 32, 2, 0x4a79);
-        store_be(image + 34, 4, address);
-        store_be(image + 38, 2, 0x4e71);
-        machine->eeprom_cells[0] = 0;
+        load();
+        run_to(programmed);
+        CHECK(machine->eeprom_cells[5] == 0xa5c3);
+        direct_image(image, 0x4a79, address);
         CHECK(jw_machine_load(machine, image, sizeof(image)) == JW_OK);
         CHECK_ROW("EE-L1", all_cells(0xffff));
         CHECK_ROW("EE-W6", jw_machine_advance(machine, 1, &input, &result) == JW_GUEST_FAULT);
         CHECK(jw_machine_inspect(machine, &state) == JW_OK);
         CHECK_ROW("EE-W6", state.fault == JW_FAULT_ADDRESS && state.fault_address == address);
     }
-    {
-        const jw_input input = {{0, 0}};
-        jw_advance_result result;
-        store_be(image + 32, 2, 0x3039);
-        store_be(image + 34, 4, 0xf14000);
-        CHECK(jw_machine_load(machine, image, sizeof(image)) == JW_OK);
-        CHECK(jw_machine_advance(machine, 1, &input, &result) == JW_OK);
-        CHECK(jw_machine_inspect(machine, &state) == JW_OK);
-        CHECK_ROW("EE-W6", (state.d[0] & 1u) == 1);
+    direct_image(image, 0x3039, 0xf14000);
+    CHECK(jw_machine_load(machine, image, sizeof(image)) == JW_OK);
+    CHECK(jw_machine_advance(machine, 1, &input, &result) == JW_OK);
+    CHECK(jw_machine_inspect(machine, &state) == JW_OK);
+    CHECK_ROW("EE-W6", (state.d[0] & 1u) == 1);
+}
+
+/* What a guest sees after reset, when the run before it left writing enabled
+ * and the chip busy. */
+static void reset_during_busy(void)
+{
+    const jw_input input = {{0, 0}};
+    jw_advance_result result;
+    unsigned first, after_write;
+    jw_state state;
+    uint8_t *rom;
+
+    begin();
+    first = sample();
+    command(WRITE_AT(6)); send(0x6666, 16);
+    pulse(); after_write = sample();
+    command(EWEN);
+    command(WRITE_AT(5)); send(0xa5c3, 16);
+    pulse();
+    run();
+    CHECK(machine->devices.eeprom.busy && machine->devices.eeprom.write_enabled);
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    executed = 0;
+    CHECK_ROW("EE-L2", data_out(sample_at[first]) == 1);
+    CHECK_ROW("EE-L2", data_out(sample_at[after_write]) == 1);
+    CHECK_ROW("EE-L2", machine->eeprom_cells[6] == 0xffff);
+    CHECK_ROW("EE-L3", machine->eeprom_cells[5] == 0xa5c3);
+
+    /* Put a read clock where the first sample was: no pulse has come yet. */
+    run_to(emitted);
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    rom = machine->handoff + machine->handoff_header_bytes + JW_ARENA_BYTES;
+    store_be(rom, 2, 0x4a79);
+    store_be(rom + 2, 4, 0xf14800);
+    CHECK_ROW("EE-L2", jw_machine_advance(machine, 1, &input, &result) == JW_GUEST_FAULT);
+    CHECK(jw_machine_inspect(machine, &state) == JW_OK);
+    CHECK_ROW("EE-L2", state.fault == JW_FAULT_ADDRESS && state.fault_address == 0xf14800);
+}
+
+/* The data line after every instruction of the program. */
+static void trace(uint8_t *line, size_t capacity)
+{
+    size_t n;
+    unsigned i = 0;
+    CHECK(emitted <= capacity);
+    for (n = 1; n <= emitted; ++n) {
+        const jw_state state = run_to(n);
+        line[n - 1] = (uint8_t)jw_eeprom_do(&machine->devices.eeprom);
+        if (i < samples && sample_at[i] == n) observed[i++] = state.d[0] & 1u;
     }
+    CHECK(i == samples);
+}
+
+/* One program that enables, writes, polls and reads back, on a fresh machine
+ * and again after reset: the same busy time and, the program writing the word
+ * it reads, the same data. */
+static void replay(void)
+{
+    static uint8_t fresh[2048], again[2048];
+    static unsigned first_samples[MAX_SAMPLES];
+    const jw_config config = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM};
+    jw_machine *const previous = machine;
+    unsigned data;
+
+    begin();
+    command(EWEN);
+    command(WRITE_AT(5)); send(0xa5c3, 16);
+    pulse(); sample();
+    wait_ready(); sample();
+    data = read_back(5);
+    CHECK(jw_machine_create(&config, &machine) == JW_OK);
+    load();
+    trace(fresh, sizeof(fresh));
+    CHECK_ROW("EE-B1", observed[0] == 0 && observed[1] == 1 && word_at(data) == 0xa5c3);
+    memcpy(first_samples, observed, samples * sizeof(observed[0]));
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    executed = 0;
+    memset(observed, 0, sizeof(observed));
+    trace(again, sizeof(again));
+    CHECK_ROW("EE-L2", !memcmp(first_samples, observed, samples * sizeof(observed[0])));
+    CHECK_ROW("EE-L2", !memcmp(fresh, again, emitted));
+    jw_machine_destroy(machine);
+    machine = previous;
 }
 
 int main(void)
@@ -584,8 +759,12 @@ int main(void)
     erase_and_write_all();
     write_enable();
     strobes();
+    busy_edges();
     refused_accesses();
+    divide_by_the_strobe();
     lifecycle();
+    reset_during_busy();
+    replay();
     jw_machine_destroy(machine);
     free(content);
     return 0;
