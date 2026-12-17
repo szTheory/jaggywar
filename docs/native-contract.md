@@ -1040,7 +1040,7 @@ output.
 | EE-L1 | All words are `$FFFF` when an instance is created and after content is loaded successfully. | Policy |
 | EE-L2 | Machine reset keeps the words; the serial interface, write enable and busy time return to their power-up state. | Policy; disabled at power-up is D |
 | EE-L3 | The words change when the programming pulse commits; busy only delays the status, so a reset during it keeps the new data. | Policy |
-| EE-L4 | An instruction that is refused or faults changes no chip state, also when it had already clocked the chip. | Policy |
+| EE-L4 | An instruction that is refused or faults changes no chip state, also when it had already clocked the chip. An instruction that raises a delivered exception keeps the strobes it performed. | Policy |
 
 Sources, for facts only:
 
