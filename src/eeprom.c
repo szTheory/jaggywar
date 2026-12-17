@@ -1,10 +1,10 @@
 #include "eeprom.h"
 
 enum { UNSELECTED, AWAIT_START, COMMAND, DATA, READ_OUT, ARMED, COMPLETE };
-enum { NO_PROGRAM, PROGRAM_WRITE };
+enum { NO_PROGRAM, PROGRAM_WRITE, PROGRAM_ERASE, PROGRAM_ERASE_ALL, PROGRAM_WRITE_ALL };
 /* The two opcode bits; zero selects a command by the top two address bits. */
-enum { OP_EXTENDED, OP_WRITE, OP_READ };
-enum { EXTENDED_EWEN = 3 };
+enum { OP_EXTENDED, OP_WRITE, OP_READ, OP_ERASE };
+enum { EXTENDED_EWDS, EXTENDED_WRAL, EXTENDED_ERAL, EXTENDED_EWEN };
 
 void jw_eeprom_erase(uint16_t *cells)
 {
@@ -32,22 +32,39 @@ void jw_eeprom_pulse(jw_eeprom *chip)
 }
 
 /* Eight bits after the start bit: two of opcode, six of address. */
-static int decode(jw_eeprom *chip, const uint16_t *cells)
+static void decode(jw_eeprom *chip, const uint16_t *cells)
 {
     const uint32_t opcode = chip->shift >> 6, address = chip->shift & (JW_EEPROM_WORDS - 1u);
     chip->address = address;
-    if (opcode == OP_READ) {
+    switch (opcode) {
+    case OP_READ:
         next_phase(chip, READ_OUT);
         chip->shift = cells[address];
         chip->output = 0;   /* the dummy bit */
-    } else if (opcode == OP_WRITE) {
+        break;
+    case OP_WRITE:
         next_phase(chip, DATA);
         chip->command = PROGRAM_WRITE;
-    } else if (opcode == OP_EXTENDED && address >> 4 == EXTENDED_EWEN) {
-        next_phase(chip, COMPLETE);
-        chip->write_enabled = 1;
-    } else return 0;
-    return 1;
+        break;
+    case OP_ERASE:
+        next_phase(chip, ARMED);
+        chip->command = PROGRAM_ERASE;
+        break;
+    default:    /* the top two address bits select the command */
+        switch (address >> 4) {
+        case EXTENDED_WRAL:
+            next_phase(chip, DATA);
+            chip->command = PROGRAM_WRITE_ALL;
+            break;
+        case EXTENDED_ERAL:
+            next_phase(chip, ARMED);
+            chip->command = PROGRAM_ERASE_ALL;
+            break;
+        default:
+            next_phase(chip, COMPLETE);
+            chip->write_enabled = address >> 4 == EXTENDED_EWEN;
+        }
+    }
 }
 
 int jw_eeprom_clock_write(jw_eeprom *chip, const uint16_t *cells, uint32_t data_in)
@@ -60,7 +77,8 @@ int jw_eeprom_clock_write(jw_eeprom *chip, const uint16_t *cells, uint32_t data_
         return 1;
     case COMMAND:
         chip->shift = chip->shift << 1 | (data_in & 1u);
-        return ++chip->bits < 8 ? 1 : decode(chip, cells);
+        if (++chip->bits == 8) decode(chip, cells);
+        return 1;
     case DATA:
         chip->shift = chip->shift << 1 | (data_in & 1u);
         if (++chip->bits == 16) chip->phase = ARMED;
@@ -86,8 +104,18 @@ uint32_t jw_eeprom_do(const jw_eeprom *chip)
 
 void jw_eeprom_apply(jw_eeprom *chip, uint16_t *cells)
 {
-    if (chip->program == PROGRAM_WRITE)
-        cells[chip->program_address & (JW_EEPROM_WORDS - 1u)] = (uint16_t)chip->program_data;
+    const uint32_t address = chip->program_address & (JW_EEPROM_WORDS - 1u);
+    const uint16_t data = (uint16_t)chip->program_data;
+    unsigned i;
+    switch (chip->program) {
+    case PROGRAM_WRITE: cells[address] = data; break;
+    case PROGRAM_ERASE: cells[address] = 0xffff; break;
+    case PROGRAM_ERASE_ALL: jw_eeprom_erase(cells); break;
+    case PROGRAM_WRITE_ALL:
+        for (i = 0; i < JW_EEPROM_WORDS; ++i) cells[i] = data;
+        break;
+    default: break;
+    }
     chip->program = NO_PROGRAM;
 }
 
