@@ -88,6 +88,17 @@ defines the frame, the vectors, the failed-delivery fault and what is out of
 scope (address and bus errors, trace). The SDL host and libretro core do not offer
 this profile, and profiles 1 to 3 keep faulting on these conditions.
 
+## Profile 5: the DSP
+
+Profile 5 is an explicit opt-in that adds a synthetic TOM time base and runs
+programs on the JERRY DSP, which can produce the serial audio itself. Hearing DSP
+sound currently needs the native API, with your own code playing the returned
+samples, or the diagnostic
+[libretro handoff build](docs/libretro.md#diagnostic-cartridge-handoff); the SDL
+host and the default libretro core create profile 2. Timing and sound are not
+checked on hardware; see the [support page](docs/supported.md#graphics-and-audio-hardware)
+and the [DSP contract](docs/native-contract.md#profile-5-dsp).
+
 ## Compiled C guest
 
 The canonical command also runs a recorded, independently authored C program on
