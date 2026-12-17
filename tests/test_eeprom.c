@@ -54,6 +54,7 @@ static void check_row(const char *id, int held, int line, const char *condition)
 static uint8_t *content;
 static jw_machine *machine;
 static size_t code_bytes, emitted, executed;
+static jw_input held;
 /* Every sample instruction is recorded; run() fills in what each one saw. */
 static size_t sample_at[MAX_SAMPLES];
 static unsigned observed[MAX_SAMPLES], samples;
@@ -74,6 +75,7 @@ static void begin(void)
     store_be(content + JW_HANDOFF_HEADER_BYTES + 4, 4, JW_HANDOFF_ROM_BASE);
     code_bytes = emitted = executed = 0;
     samples = 0;
+    memset(&held, 0, sizeof(held));
 }
 
 /* The emitters return the ordinal of the instruction, counted from 1. */
@@ -124,11 +126,10 @@ static void load(void)
 /* Retire instructions up to and including `ordinal`. */
 static jw_state run_to(size_t ordinal)
 {
-    const jw_input input = {{0, 0}};
     jw_advance_result result;
     jw_state state;
     CHECK(ordinal >= executed);
-    CHECK(jw_machine_advance(machine, (uint32_t)(ordinal - executed), &input, &result) == JW_OK);
+    CHECK(jw_machine_advance(machine, (uint32_t)(ordinal - executed), &held, &result) == JW_OK);
     CHECK(result.retired_instructions == ordinal - executed);
     executed = ordinal;
     CHECK(jw_machine_inspect(machine, &state) == JW_OK);
@@ -308,6 +309,17 @@ static void write_enable(void)
     CHECK_ROW("EE-C7", !machine->devices.eeprom.write_enabled);
     run_to(last);
     CHECK_ROW("EE-C7", machine->devices.eeprom.write_enabled);
+
+    /* EWDS too takes effect on its ninth clock, before any pulse. */
+    begin();
+    command(EWEN);
+    pulse(); send(EWDS >> 1, 8);
+    send(EWDS & 1u, 1); last = emitted;
+    load();
+    run_to(last - 1);
+    CHECK_ROW("EE-C7", machine->devices.eeprom.write_enabled);
+    run_to(last);
+    CHECK_ROW("EE-C7", !machine->devices.eeprom.write_enabled);
 }
 
 /* The strobe forms, DO, and pulses that are legal everywhere. */
@@ -421,6 +433,82 @@ static void busy_edges(void)
     CHECK_ROW("EE-B2", JW_EEPROM_BUSY_TICKS == 1000 && JW_EEPROM_BUSY_TICKS < 15600);
     CHECK_ROW("EE-B2", observed[first] == 0 && observed[last] == 0);
     CHECK_ROW("EE-B2", observed[ready] == 1);
+}
+
+/* A guest may pulse while it polls: ready still comes at the same instruction. */
+static void pulse_while_busy(void)
+{
+    unsigned last, ready, i;
+    size_t programmed;
+
+    begin();
+    command(EWEN);
+    command(WRITE_AT(8)); send(1, 16);
+    programmed = pulse();
+    for (i = 0; i < JW_EEPROM_BUSY_TICKS / 2u; ++i) op_word(0x4e71);         /* NOP */
+    pulse();
+    while (emitted + 1 < programmed + JW_EEPROM_BUSY_TICKS) op_word(0x4e71);
+    last = sample();
+    ready = sample();
+    CHECK(sample_at[last] == programmed + JW_EEPROM_BUSY_TICKS);
+    run();
+    CHECK_ROW("EE-B3", observed[last] == 0 && observed[ready] == 1);
+}
+
+/* The chip drives bit 0 only: the rest of the word is still the pad matrix. */
+static void joystick_word(void)
+{
+    unsigned idle, busy;
+
+    begin();
+    held.pads[0] = JW_PAD_UP;
+    /* Output enabled, rows 0 and 2 of the first pad selected. */
+    move_immediate(0x80fa, 0xf14000);
+    command(EWEN); command(WRITE_AT(0)); send(0, 16);
+    idle = sample();
+    pulse(); busy = sample();
+    load();
+    CHECK_ROW("EE-W4", (run_to(sample_at[idle]).d[0] & 0xffffu) == 0xfefbu);
+    CHECK_ROW("EE-W4", (run_to(sample_at[busy]).d[0] & 0xffffu) == 0xfefau);
+}
+
+/* The listed forms that read a strobe, beyond MOVE to a data register, TST and
+ * DIVS. Each must clock exactly once: the word starts 1, 0, so the data line is
+ * 1 only after one clock and 0 after the next. A0 holds the clock strobe and A1
+ * a free RAM address. */
+static void accepted_forms(void)
+{
+    static const struct { uint16_t words[5]; size_t count; } forms[] = {
+        {{0x0c68, 0x0000, 0x0000}, 3},                  /* CMPI.W #0,0(A0) */
+        {{0x44f9, 0x00f1, 0x4800}, 3},                  /* MOVE abs.L,CCR */
+        {{0x46f9, 0x00f1, 0x4800}, 3},                  /* MOVE abs.L,SR */
+        {{0x49b9, 0x00f1, 0x4800}, 3},                  /* CHK.W abs.L,D4 */
+        {{0x3210}, 1},                                  /* MOVE.W (A0),D1 */
+        {{0x32d8}, 1},                                  /* MOVE.W (A0)+,(A1)+ to RAM */
+        {{0x8879, 0x00f1, 0x4800}, 3},                  /* OR.W abs.L,D4 */
+        {{0xc879, 0x00f1, 0x4800}, 3},                  /* AND.W abs.L,D4 */
+        {{0xc9f9, 0x00f1, 0x4800}, 3},                  /* MULS.W abs.L,D4 */
+        {{0xc8e8, 0x0000}, 2},                          /* MULU.W 0(A0),D4 */
+        {{0xd868, 0x0000}, 2},                          /* ADD.W 0(A0),D4 */
+        {{0x9858}, 1},                                  /* SUB.W (A0)+,D4 */
+    };
+    size_t i;
+    for (i = 0; i < sizeof(forms) / sizeof(forms[0]); ++i) {
+        unsigned once, twice;
+        begin();
+        store_be(content + 40, 4, 0x1000);
+        command(EWEN);
+        write_word(0, 0x8000);
+        command(READ_AT(0));
+        emit(forms[i].words, forms[i].count);
+        once = sample();
+        read_clock();
+        twice = sample();
+        run();
+        if (observed[once] != 1 || observed[twice] != 0)
+            fprintf(stderr, "strobe form %04x\n", (unsigned)forms[i].words[0]);
+        CHECK_ROW("EE-W7", observed[once] == 1 && observed[twice] == 0);
+    }
 }
 
 /* The program built so far, then one instruction that must fault at `address`
@@ -538,6 +626,19 @@ static void refused_accesses(void)
     begin(); pulse(); fault_write_clock("EE-S3", 0);
 
     begin(); command(EWEN); command(WRITE_AT(0)); send(0, 16); pulse(); fault_both_clocks("EE-B3");
+
+    /* One instruction's strobes apply in order. After a start bit, the source
+     * pulse of MOVE.W (A0)+,(A1)+ returns the chip to the start position, where
+     * the DI = 0 of the destination is refused; without the pulse that clock
+     * would be a legal command bit. */
+    begin();
+    store_be(content + 36, 4, UINT32_C(0xf15000));
+    store_be(content + 40, 4, UINT32_C(0xf14800));
+    pulse(); send(1, 1);
+    {
+        const uint16_t copy = 0x32d8;
+        expect_fault("EE-S3", 0xf14800, &copy, 1);
+    }
 
     /* MOVE.W (A0)+,(A1)+ clocks a data bit out, then cannot write ROM. */
     begin(); command(READ_AT(0));
@@ -880,6 +981,9 @@ int main(int argc, char **argv)
     write_enable();
     strobes();
     busy_edges();
+    pulse_while_busy();
+    joystick_word();
+    accepted_forms();
     refused_accesses();
     divide_by_the_strobe();
     lifecycle();

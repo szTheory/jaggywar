@@ -962,7 +962,10 @@ endif()
   target_include_directories(jw-test-eeprom PRIVATE src)
   target_link_libraries(jw-test-eeprom PRIVATE jaggywar)
   jw_c_target(jw-test-eeprom)
-  add_test(NAME jw_eeprom COMMAND jw-test-eeprom)
+  # The script also requires an assertion for every row of the behavior table.
+  add_test(NAME jw_eeprom COMMAND "${CMAKE_COMMAND}" "-DJW_EEPROM_TEST=$<TARGET_FILE:jw-test-eeprom>"
+    "-DJW_CONTRACT=${CMAKE_CURRENT_SOURCE_DIR}/docs/native-contract.md"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/TestEepromTable.cmake")
   set_tests_properties(jw_eeprom PROPERTIES TIMEOUT 30)
   # Each control runs a guest scenario against a wrong expectation of the EEPROM
   # and must exit 1 with its marker.
