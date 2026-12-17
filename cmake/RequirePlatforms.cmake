@@ -1,0 +1,17 @@
+# Release gate decision. A skipped, failed or missing platform job leaves its
+# result other than success or its tested commit empty.
+cmake_minimum_required(VERSION 3.20)
+if(NOT "${JW_COMMIT}" MATCHES "^[0-9a-f]+$")
+  message(FATAL_ERROR "release gate: commit required")
+endif()
+foreach(group LINUX PLATFORMS)
+  if(NOT "${JW_${group}_RESULT}" STREQUAL "success")
+    message(FATAL_ERROR "release gate: ${group} result is '${JW_${group}_RESULT}', not success")
+  endif()
+endforeach()
+foreach(platform LINUX MACOS WINDOWS)
+  if(NOT "${JW_${platform}}" STREQUAL "${JW_COMMIT}")
+    message(FATAL_ERROR "release gate: ${platform} did not verify ${JW_COMMIT}: '${JW_${platform}}'")
+  endif()
+endforeach()
+message(STATUS "release gate: Linux, macOS and Windows verified ${JW_COMMIT}")

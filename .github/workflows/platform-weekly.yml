@@ -1,0 +1,39 @@
+# Weekly, so platform breakage does not wait for release day. A scheduled run is
+# skipped when main is the commit of the last successful run of this workflow.
+# A manual run is never skipped.
+name: Weekly platform verification
+on:
+  schedule:
+    - cron: '23 7 * * 1'
+  workflow_dispatch:
+  pull_request: # TEMPORARY
+permissions:
+  contents: read
+concurrency:
+  group: platform-weekly-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  due:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      run: ${{ steps.due.outputs.run }}
+    steps:
+      - name: Compare with the last successful run
+        id: due
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          # An unreadable history runs the platforms.
+          last=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/platform-weekly.yml/runs?branch=main&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // ""') || last=
+          run=true
+          if [ "$EVENT" = schedule ] && [ "$last" = "$GITHUB_SHA" ]; then run=false; fi
+          echo "head=$GITHUB_SHA last_successful=${last:-none} run=$run"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+  platforms:
+    needs: [due]
+    if: ${{ needs.due.outputs.run == 'true' }}
+    uses: ./.github/workflows/platform.yml

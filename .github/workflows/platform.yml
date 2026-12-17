@@ -1,0 +1,75 @@
+# macOS and Windows verification of the caller's commit. Pull requests do not run
+# it; release-gate.yml and platform-weekly.yml do.
+name: Platform verification
+on:
+  workflow_call:
+    outputs:
+      macos:
+        value: ${{ jobs.macos.outputs.tested }}
+      windows:
+        value: ${{ jobs.windows.outputs.tested }}
+permissions:
+  contents: read
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 30
+    outputs:
+      tested: ${{ steps.commit.outputs.sha }}
+    steps:
+      - name: Checkout
+        # Official v6.0.0: https://github.com/actions/checkout/tree/1af3b93b6815bc44a9784bd300feb67ff0d1eeb3
+        uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3
+        with:
+          persist-credentials: false
+      - name: Required portable local verification
+        timeout-minutes: 25
+        run: cmake -P cmake/Verify.cmake
+      - name: Record verified commit
+        id: commit
+        shell: bash
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Retain verification logs
+        if: ${{ failure() }}
+        # Official v4.6.2: https://github.com/actions/upload-artifact/tree/ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: macos-verification-logs
+          if-no-files-found: warn
+          include-hidden-files: false
+          retention-days: 7
+          path: |
+            build/verification-runs/*/receipt.json
+            build/verification-runs/*/*.log
+            build/verify-*/Testing/Temporary/LastTest.log
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    outputs:
+      tested: ${{ steps.commit.outputs.sha }}
+    steps:
+      - name: Checkout
+        # Official v6.0.0: https://github.com/actions/checkout/tree/1af3b93b6815bc44a9784bd300feb67ff0d1eeb3
+        uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3
+        with:
+          persist-credentials: false
+      - name: Required portable local verification
+        timeout-minutes: 40
+        run: cmake -P cmake/Verify.cmake
+      - name: Record verified commit
+        id: commit
+        shell: bash
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Retain verification logs
+        if: ${{ failure() }}
+        # Official v4.6.2: https://github.com/actions/upload-artifact/tree/ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-verification-logs
+          if-no-files-found: warn
+          include-hidden-files: false
+          retention-days: 7
+          path: |
+            build/verification-runs/*/receipt.json
+            build/verification-runs/*/*.log
+            build/verify-*/Testing/Temporary/LastTest.log

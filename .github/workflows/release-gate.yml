@@ -1,0 +1,38 @@
+# A publish job must depend on this: call it with `uses:` and put `needs:` on the
+# calling job. It tests Linux, macOS and Windows on the caller's commit itself,
+# reusing no earlier run. It publishes, tags and releases nothing.
+name: Release gate
+on:
+  workflow_call:
+  workflow_dispatch:
+  pull_request: # TEMPORARY
+permissions:
+  contents: read
+jobs:
+  linux:
+    uses: ./.github/workflows/verify.yml
+  platforms:
+    uses: ./.github/workflows/platform.yml
+  gate:
+    needs: [linux, platforms]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        # Official v6.0.0: https://github.com/actions/checkout/tree/1af3b93b6815bc44a9784bd300feb67ff0d1eeb3
+        uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3
+        with:
+          persist-credentials: false
+      - name: Require all three platforms on this commit
+        env:
+          LINUX_RESULT: ${{ needs.linux.result }}
+          PLATFORMS_RESULT: ${{ needs.platforms.result }}
+          LINUX: ${{ needs.linux.outputs.tested }}
+          MACOS: ${{ needs.platforms.outputs.macos }}
+          WINDOWS: ${{ needs.platforms.outputs.windows }}
+        run: >-
+          cmake "-DJW_COMMIT=$GITHUB_SHA"
+          "-DJW_LINUX_RESULT=$LINUX_RESULT" "-DJW_PLATFORMS_RESULT=$PLATFORMS_RESULT"
+          "-DJW_LINUX=$LINUX" "-DJW_MACOS=$MACOS" "-DJW_WINDOWS=$WINDOWS"
+          -P cmake/RequirePlatforms.cmake
