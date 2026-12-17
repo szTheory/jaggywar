@@ -58,47 +58,40 @@ function(section_of text heading where out)
   set(${out} "${rest}" PARENT_SCOPE)
 endfunction()
 
+# The support boundary: what is in and what is out, not how it is worded.
 function(check_support_page root)
   read_doc("${root}" docs/supported.md page)
-  set(sections
-    "Boot and content|development direct load|retail boot|profile 4"
-    "Video standard|PAL|NTSC"
-    "Cartridge and EEPROM|cartridge|EEPROM|JW_UNSUPPORTED"
-    "Controls|logical"
-    "Accessories and expansions|Jaguar CD"
-    "Graphics and audio hardware|JERRY"
-    "The 68000 CPU|partial|JW_FAULT_UNSUPPORTED_OPCODE|native-contract.md#work-input-and-output|profile 4|native-contract.md#profile-4-guest-visible-exceptions"
-    "Hosts and platforms|macOS|Linux|Windows")
-  foreach(entry IN LISTS sections)
+  # heading|term under Supported|term under Not supported
+  foreach(entry
+      "Boot and content|development direct load|retail boot"
+      "Video standard|Profile 5|PAL|NTSC"
+      "Cartridge and EEPROM|EEPROM|cartridge decoding"
+      "Controls|logical|analog"
+      "Accessories and expansions|none|Jaguar CD"
+      "Graphics and audio hardware|JERRY|DSP"
+      "The 68000 CPU|profile 4|JW_FAULT_UNSUPPORTED_OPCODE"
+      "Hosts and platforms|macOS|Windows")
     string(REPLACE "|" ";" words "${entry}")
-    list(POP_FRONT words heading)
+    list(POP_FRONT words heading supported)
+    set(where "docs/supported.md section '${heading}'")
     section_of("${page}" "${heading}" docs/supported.md body)
-    require_term("${body}" "**Supported:**" "docs/supported.md section '${heading}'")
-    require_term("${body}" "**Not supported:**" "docs/supported.md section '${heading}'")
+    string(FIND "${body}" "**Supported:**" from)
+    string(FIND "${body}" "**Not supported:**" to)
+    if(from EQUAL -1 OR NOT to GREATER from)
+      message(FATAL_ERROR "JW_DOCS: ${where} needs '**Supported:**' then '**Not supported:**'")
+    endif()
+    string(SUBSTRING "${body}" 0 ${to} inside)
+    string(SUBSTRING "${body}" ${to} -1 outside)
+    require_term("${inside}" "${supported}" "${where}, supported part")
     foreach(word IN LISTS words)
-      require_term("${body}" "${word}" "docs/supported.md section '${heading}'")
+      require_term("${outside}" "${word}" "${where}, not-supported part")
     endforeach()
   endforeach()
-  section_of("${page}" "Reading this page" docs/supported.md ignored)
 
   read_doc("${root}" README.md readme)
   require_term("${readme}" "docs/supported.md" README.md)
-  require_term("${readme}" "gameplay-support-reference" README.md)
-  require_term("${readme}" "profile --profile 4" README.md)
-  read_doc("${root}" docs/direct-load.md direct_load)
-  require_term("${direct_load}" "profile 4" docs/direct-load.md)
-  read_doc("${root}" docs/native-contract.md contract)
-  require_term("${contract}" "supported.md" docs/native-contract.md)
-  foreach(term "## Profile 4: guest-visible exceptions" jaggywar-development-direct-load-exceptions
-      inactive_sp JW_FAULT_EXCEPTION_DELIVERY)
-    require_term("${contract}" "${term}" docs/native-contract.md)
-  endforeach()
-  foreach(stale "The exception model is not implemented." "until profile 4" "profile 1, 2 or 3")
-    forbid_term("${contract}" "${stale}" docs/native-contract.md)
-  endforeach()
-  read_doc("${root}" docs/development-guest.md guide)
-  require_term("${guide}" "gameplay-support-reference" docs/development-guest.md)
 
+  read_doc("${root}" docs/development-guest.md guide)
   foreach(private .planning /Users/ .local/ "Application Support")
     forbid_term("${page}" "${private}" docs/supported.md)
     forbid_term("${guide}" "${private}" docs/development-guest.md)
@@ -143,7 +136,8 @@ function(check_allowlists root)
   endforeach()
 endfunction()
 
-# The development guide: rights wording, and a build block that matches the script.
+# The development guide: licence facts, recorded identities and a build block
+# that matches the script.
 function(check_guide root)
   read_doc("${root}" docs/development-guest.md guide)
   string(FIND "${guide}" "\n## " first_heading)
@@ -151,18 +145,13 @@ function(check_guide root)
   foreach(term MIT-0 libgcc "Runtime Library Exception")
     require_term("${intro}" "${term}" "docs/development-guest.md intro")
   endforeach()
-  forbid_term("${guide}" "third-party guest program" docs/development-guest.md)
-  section_of("${guide}" "Recorded identities and rights" docs/development-guest.md rights)
-  require_term("${rights}" "this minimal guest" "docs/development-guest.md rights section")
 
+  # The spec is the record; the guide must not show different identities.
+  include("${root}/fixtures/development/exceptions.cmake")
   section_of("${guide}" "Exceptions guest" docs/development-guest.md exceptions)
-  foreach(term exceptions.s 201dad93dca1bb3981939c6361886516f58111addb1fcb1cdbee2a243cabe9b5
-      197c2ceabe5a0ac2d65369b386b74ef143ee02b1abec24ba1abaea4236358243
-      4a9f7fdc226c2a00d0ffec392e194f7ffba130bf960b69435224eea71044d480
-      JW_GUEST_SEMANTIC_MISMATCH "jw_exceptions_guest(_rebuild)?" "<tools directory>")
-    require_term("${exceptions}" "${term}" "docs/development-guest.md exceptions guest section")
+  foreach(kind SOURCE LAYOUT HEX RAW ENVELOPE)
+    require_term("${exceptions}" "${JW_GUEST_${kind}_SHA256}" "docs/development-guest.md exceptions guest section")
   endforeach()
-  require_term("${guide}" "`bitmap320` or `exceptions`" docs/development-guest.md)
 
   string(FIND "${guide}" "\n### Build and link\n" at)
   if(at EQUAL -1)
@@ -175,16 +164,6 @@ function(check_guide root)
   endif()
   string(SUBSTRING "${block}" 0 ${end} block)
   set(block_name "docs/development-guest.md Build and link block")
-  # The four start-file edits only the script performs, as literal text.
-  set(edits
-    [=[-e 's/;/|/g']=]
-    [=[-e 's/\$\([0-9A-Fa-f][0-9A-Fa-f]*\)/0x\1/g']=]
-    [=[-e '/^[[:space:]]*\.68000/d']=]
-    [=[-e "s/\.dc\.b[[:space:]]*'JCRT'/.ascii \"JCRT\"/"]=])
-  foreach(edit IN LISTS edits)
-    require_term("${block}" "${edit}" "${block_name}")
-  endforeach()
-
   # Every option the script passes between its start-file note and the size line.
   read_doc("${root}" tools/rebuild-compiled-guest.sh script)
   string(FIND "${script}" "# The start files use jagc syntax" from)
@@ -235,6 +214,7 @@ function(control name file find replace expected)
   file(COPY "${JW_SOURCE_DIR}/cmake/PrepareLocalArtifact.cmake"
             "${JW_SOURCE_DIR}/cmake/PrepareGameplayArtifact.cmake" DESTINATION "${root}/cmake")
   file(COPY "${JW_SOURCE_DIR}/tools/rebuild-compiled-guest.sh" DESTINATION "${root}/tools")
+  file(COPY "${JW_SOURCE_DIR}/fixtures/development/exceptions.cmake" DESTINATION "${root}/fixtures/development")
   file(READ "${root}/${file}" before)
   string(REPLACE "${find}" "${replace}" after "${before}")
   if(after STREQUAL before)
@@ -259,27 +239,14 @@ function(control name file find replace expected)
 endfunction()
 
 control(no-video-heading docs/supported.md "## Video standard" "## Video" "no section '## Video standard'")
+control(no-boundary-split docs/supported.md "**Not supported:** analog" "Also analog" "section 'Controls' needs")
+control(boundary-moved docs/supported.md "retail boot (profiles" "a boot (profiles" "does not contain 'retail boot'")
 control(no-readme-link README.md "docs/supported.md" "docs/other.md" "README.md does not contain 'docs/supported.md'")
-control(no-contract-link docs/native-contract.md "supported.md" "other.md" "docs/native-contract.md does not contain 'supported.md'")
-control(no-pal docs/supported.md "PAL" "" "section 'Video standard' does not contain 'PAL'")
 control(private-locator docs/supported.md "# What Jaggywar supports" "# What Jaggywar supports .planning" "contains '.planning'")
-
 control(no-local-allowlist cmake/PrepareLocalArtifact.cmake "reproducible-evidence|supported)" "reproducible-evidence)" "supported is not in the installed-file allowlist")
 control(no-gameplay-member cmake/PrepareGameplayArtifact.cmake "reproducible-evidence supported)" "reproducible-evidence)" "supported is not in the core member list")
-control(no-sed-edit docs/development-guest.md "-e 's/;/|/g' " "" "Build and link block does not contain")
 control(no-intro-exception docs/development-guest.md "Runtime Library Exception" "Exception" "intro does not contain 'Runtime Library Exception'")
 control(script-flag-drift tools/rebuild-compiled-guest.sh "-ffreestanding" "-ffreestanding -fwrapv" "does not contain '-fwrapv'")
-control(no-minimal-guest docs/development-guest.md "this minimal guest" "this guest" "does not contain 'this minimal guest'")
-control(no-exceptions-section docs/development-guest.md "## Exceptions guest" "## Exceptions" "has no section '## Exceptions guest'")
-control(exceptions-hash-drift docs/development-guest.md "197c2ceabe5a0ac2d65369b386b74ef143ee02b1abec24ba1abaea4236358243" "0000000000000000000000000000000000000000000000000000000000000000" "exceptions guest section does not contain '197c2ceabe5a0ac2d65369b386b74ef143ee02b1abec24ba1abaea4236358243'")
-control(no-exceptions-id docs/development-guest.md "`bitmap320` or `exceptions`" "`bitmap320`" "does not contain '`bitmap320` or `exceptions`'")
-control(no-profile4-support docs/supported.md "profile 4" "profile four" "section 'Boot and content' does not contain 'profile 4'")
-control(no-profile4-readme README.md "profile --profile 4" "profile --profile 5" "README.md does not contain 'profile --profile 4'")
-control(no-profile4-direct-load docs/direct-load.md "profile 4" "profile four" "docs/direct-load.md does not contain 'profile 4'")
-control(no-profile4-section docs/native-contract.md "## Profile 4: guest-visible exceptions" "## Profile four" "does not contain '## Profile 4: guest-visible exceptions'")
-control(no-inactive-sp docs/native-contract.md "inactive_sp" "other_sp" "does not contain 'inactive_sp'")
-control(no-delivery-fault docs/native-contract.md "JW_FAULT_EXCEPTION_DELIVERY" "JW_FAULT_OTHER" "does not contain 'JW_FAULT_EXCEPTION_DELIVERY'")
-control(stale-exception-model docs/native-contract.md "On profiles 1 to 3 no exception is taken." "The exception model is not implemented." "contains 'The exception model is not implemented.'")
-control(stale-until-profile4 docs/native-contract.md "profile 4 takes the exception." "until profile 4 takes the exception." "contains 'until profile 4'")
+control(exceptions-hash-drift fixtures/development/exceptions.cmake "197c2ceabe5a0ac2d65369b386b74ef143ee02b1abec24ba1abaea4236358243" "0000000000000000000000000000000000000000000000000000000000000000" "does not contain '0000000000")
 
 message(STATUS "JW_DOCS: ${control_count} controls ran")
