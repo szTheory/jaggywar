@@ -41,7 +41,7 @@ set_target_properties(jaggywar-installed-client PROPERTIES C_STANDARD 11 C_STAND
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(jaggywar-installed-client PRIVATE -Wall -Wextra -Wpedantic -Werror)
   if(JW_CONSUMER_SANITIZERS)
-    target_compile_options(jaggywar-installed-client PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_compile_options(jaggywar-installed-client PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer)
     target_link_options(jaggywar-installed-client PRIVATE -fsanitize=address,undefined)
   endif()
 endif()
