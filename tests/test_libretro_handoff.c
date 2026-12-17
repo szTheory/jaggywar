@@ -1,4 +1,5 @@
 #include "cartridge_handoff.h"
+#include "dsp_tone.h"
 #include "libretro.h"
 
 #include <dlfcn.h>
@@ -233,7 +234,7 @@ static void emit_move_long(program_writer *out, uint32_t value, uint32_t address
     emit(out, words, 5);
 }
 
-/* A constant tone: left 12288, right -12288, one pair per 1280 system clocks. */
+/* A constant tone: left -12288, right 12288, one pair per 1280 system clocks. */
 static void tone_guest(program_writer *out)
 {
     emit_move_long(out, 0x3000, 0xf1a148);
@@ -258,6 +259,47 @@ static void dsp_fault_guest(program_writer *out)
 {
     emit_move_long(out, 1, 0xf1a114);
     emit_word(out, 0x60fe);
+}
+
+/* The sound program of dsp_tone.h: the main CPU copies it to DSP RAM, starts
+ * the DSP and the serial clock, then loops. */
+static void dsp_tone_guest(program_writer *out)
+{
+    static dsp_tone_write writes[DSP_TONE_MAX_WRITES];
+    const size_t count = dsp_tone_build(0, dsp_tone_left, dsp_tone_right, writes);
+    for (size_t i = 0; i < count; ++i)
+        emit_move_long(out, writes[i].value, writes[i].address);
+    emit_move_long(out, DSP_TONE_DIVIDER, 0xf1a150);
+    emit_move_long(out, 0x00050005, 0xf1a10c);
+    emit_move_long(out, DSP_TONE_MAIN, 0xf1a110);
+    emit_move_long(out, 1, 0xf1a114);
+    emit_move_long(out, 0x15, 0xf1a154);
+    emit_word(out, 0x60fe);
+}
+
+/* The program's PCM from its tables. The serial clock starts after the SMODE
+ * write, one step per instruction, so pair m is complete at step
+ * s0 + ceil(1280m/9). Pair 1 is silent and pair m from 2 on holds table entry
+ * (m-2) mod 16. Output frame i holds the latest pair complete by i/48000
+ * seconds. */
+static bool tone_matches(const int16_t *samples, size_t count, bool swapped)
+{
+    static dsp_tone_write writes[DSP_TONE_MAX_WRITES];
+    const uint64_t s0 = dsp_tone_build(0, dsp_tone_left, dsp_tone_right, writes) + 5;
+    uint64_t pair = 0;
+    int left = 0, right = 0;
+    for (size_t i = 0; i < count; ++i) {
+        while (9 * (s0 + (1280 * (pair + 1) + 8) / 9) * 48000 <= (uint64_t)i * 26590906) {
+            if (++pair >= 2) {
+                left = (int)((dsp_tone_left[(pair - 2) % 16] & 0xffff) ^ 0x8000) - 0x8000;
+                right = (int)((dsp_tone_right[(pair - 2) % 16] & 0xffff) ^ 0x8000) - 0x8000;
+            }
+        }
+        if (samples[2 * i] != (swapped ? right : left) ||
+            samples[2 * i + 1] != (swapped ? left : right))
+            return false;
+    }
+    return true;
 }
 
 static void emit_nops(program_writer *out, unsigned count)
@@ -309,10 +351,11 @@ static void faulting_tone_guest(program_writer *out)
 
 /* The pitch guest's PCM, worked out from its instruction steps alone. One
  * instruction is one step and 9 system clocks. The first pair's clock starts
- * after step 4, so pair m is complete at step 4 + ceil(m*P/9), where the left
- * word is read, and its right word is taken at step 4 + ceil((2m-1)*P/18).
- * Writes of 0xd000 left and 0x3000 right fall on steps 1005 and 1006 of the
- * 2005-step loop, and the opposite writes 1002 steps later. Output frame i
+ * after step 4, so pair m is complete at step 4 + ceil(m*P/9), where the
+ * 0xF1A148 word is read for the right channel, and the 0xF1A14C word, the left
+ * channel, is taken at step 4 + ceil((2m-1)*P/18). Writes of 0xd000 to
+ * 0xF1A148 and 0x3000 to 0xF1A14C fall on steps 1005 and 1006 of the 2005-step
+ * loop, and the opposite writes 1002 steps later. Output frame i
  * holds the latest pair complete by i/48000 seconds. */
 static bool pcm_matches(const int16_t *samples, size_t count, uint64_t clock,
                         uint64_t pair_clocks)
@@ -327,8 +370,8 @@ static bool pcm_matches(const int16_t *samples, size_t count, uint64_t clock,
             if (9 * end * 48000 > (uint64_t)i * clock)
                 break;
             pair = next;
-            left = end >= 1005 && (end - 1005) % 2005 < 1002 ? -12288 : 12288;
-            right = half >= 1006 && (half - 1006) % 2005 < 1002 ? 12288 : -12288;
+            right = end >= 1005 && (end - 1005) % 2005 < 1002 ? -12288 : 12288;
+            left = half >= 1006 && (half - 1006) % 2005 < 1002 ? 12288 : -12288;
         }
         if (samples[2 * i] != left || samples[2 * i + 1] != right)
             return false;
@@ -701,11 +744,11 @@ int main(int argc, char **argv)
     AUDIO_CHECK(av.timing.sample_rate == 48000.0);
     AUDIO_CHECK(capture(run, 1) && audio.last == 2130);
     AUDIO_CHECK(capture(run, 1));
-    AUDIO_CHECK(frames_are(0, audio.frames, 12288, -12288));
+    AUDIO_CHECK(frames_are(0, audio.frames, -12288, 12288));
     reset();
     AUDIO_CHECK(capture(run, 8) && audio.frames == 17036 && observed.faults == faults);
     AUDIO_CHECK(frames_are(0, 3, 0, 0));
-    AUDIO_CHECK(frames_are(3, 17036, 12288, -12288));
+    AUDIO_CHECK(frames_are(3, 17036, -12288, 12288));
 
     /* Pitch: a square wave with one pair per 1280 system clocks. */
     build_handoff(content, pitch_guest);
@@ -713,9 +756,9 @@ int main(int argc, char **argv)
     /* A 26,593,900 Hz clock would send 17034 frames, not 17036. */
     AUDIO_CHECK(capture(run, 8) && audio.frames == 17036 && observed.faults == faults);
     AUDIO_CHECK(pcm_matches(audio.samples, audio.frames, 26590906, 1280));
-    AUDIO_CHECK(frames_are(2, 3, 0, 0) && frames_are(3, 19, 12288, -12288));
-    AUDIO_CHECK(frames_are(19, 35, -12288, 12288) && frames_are(35, 51, 12288, -12288));
-    AUDIO_CHECK(frames_are(51, 68, -12288, 12288) && frames_are(68, 69, 12288, -12288));
+    AUDIO_CHECK(frames_are(2, 3, 0, 0) && frames_are(3, 19, -12288, 12288));
+    AUDIO_CHECK(frames_are(19, 35, 12288, -12288) && frames_are(35, 51, -12288, 12288));
+    AUDIO_CHECK(frames_are(51, 68, 12288, -12288) && frames_are(68, 69, -12288, 12288));
     /* The two words are taken half a pair apart. */
     AUDIO_CHECK(frames_are(181, 183, -12288, -12288));
     /* Controls: a wrong clock or a wrong period does not describe this audio. */
@@ -732,13 +775,13 @@ int main(int argc, char **argv)
     build_handoff(content, fastest_guest);
     CHECK(load_game(&game));
     AUDIO_CHECK(capture(run, 1) && audio.frames == 2130 && observed.faults == faults);
-    AUDIO_CHECK(frames_are(0, 1, 0, 0) && frames_are(1, 2130, 12288, -12288));
+    AUDIO_CHECK(frames_are(0, 1, 0, 0) && frames_are(1, 2130, -12288, 12288));
 
     /* A disabled serial clock ends in silence. */
     build_handoff(content, disable_guest);
     CHECK(load_game(&game));
     AUDIO_CHECK(capture(run, 1) && observed.faults == faults);
-    AUDIO_CHECK(frames_are(3, 19, 12288, -12288));
+    AUDIO_CHECK(frames_are(3, 19, -12288, 12288));
     AUDIO_CHECK(frames_are(19, audio.frames, 0, 0));
     AUDIO_CHECK(capture(run, 1) && observed.faults == faults);
     AUDIO_CHECK(frames_are(0, audio.frames, 0, 0));
@@ -749,6 +792,18 @@ int main(int argc, char **argv)
     AUDIO_CHECK(capture(run, 8) && audio.frames == 17036);
     AUDIO_CHECK(observed.faults == faults + 1);
     AUDIO_CHECK(frames_are(0, 17036, 0, 0));
+
+    /* A DSP program's sound, from its own sample tables. */
+    faults = observed.faults;
+    build_handoff(content, dsp_tone_guest);
+    CHECK(load_game(&game));
+    AUDIO_CHECK(capture(run, 8) && audio.frames == 17036 && observed.faults == faults);
+    AUDIO_CHECK(tone_matches(audio.samples, audio.frames, false));
+    AUDIO_CHECK(!tone_matches(audio.samples, audio.frames, true));
+    memcpy(first, audio.samples, 2 * 17036 * sizeof(*first));
+    reset();
+    AUDIO_CHECK(capture(run, 8) && audio.frames == 17036 && observed.faults == faults);
+    AUDIO_CHECK(!memcmp(first, audio.samples, 2 * 17036 * sizeof(*first)));
 
     /* A DSP fault is logged as the DSP's. */
     faults = observed.faults;

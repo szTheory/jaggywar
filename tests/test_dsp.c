@@ -1,5 +1,6 @@
 #include "machine_internal.h"
 #include "cartridge_handoff.h"
+#include "dsp_tone.h"
 #include "machine_compare.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,7 +19,7 @@
 #define CODE_BASE UINT32_C(0x1000)
 
 typedef struct guest {
-    uint8_t bytes[32 + 512];
+    uint8_t bytes[32 + 2048];
     size_t count;
 } guest;
 
@@ -146,12 +147,18 @@ static int ram_long_is(const jw_machine *machine, uint32_t address, uint32_t exp
 #define ADD_(rs, rd) OP(0, rs, rd)
 #define ADDQ_(n, rd) OP(2, (n) & 31, rd)
 #define SUBQ_(n, rd) OP(6, (n) & 31, rd)
+#define BSET_(n, rd) OP(14, n, rd)
+#define BCLR_(n, rd) OP(15, n, rd)
+#define IMULTN_(rs, rd) OP(18, rs, rd)
+#define RESMAC_(rd) OP(19, 0, rd)
+#define IMACN_(rs, rd) OP(20, rs, rd)
 #define MOVEQ_(n, rd) OP(35, n, rd)
 #define MOVEI_(rd) OP(38, 0, rd)
 #define LOAD_(ra, rd) OP(41, ra, rd)
 #define STORE_(rd, ra) OP(47, ra, rd)
 #define JR_(condition, offset) OP(53, (offset) & 31, condition)
 #define NOP_ OP(57, 0, 0)
+#define JUMP_(condition, ra) OP(52, ra, condition)
 
 /* Flags in the order of D_FLAGS bits 0-2 (p.108). */
 #define Z 1u
@@ -161,6 +168,8 @@ static int ram_long_is(const jw_machine *machine, uint32_t address, uint32_t exp
 
 #define RAM 0xf1b000u
 #define DATA (RAM + 0x800u)
+/* Where the sound interrupt enters (pp.38-39). */
+#define HANDLER (RAM + 0x10u)
 /* Instructions in one work step under the emulator's policy. */
 #define PER_STEP 9u
 
@@ -202,6 +211,22 @@ static jw_status step(jw_machine *machine, uint32_t steps)
     return jw_machine_advance(machine, steps, &no_input, &result);
 }
 
+/* The 68000 instruction used to probe a register: address in A1, data in D0. */
+#define PROBE_WRITE_LONG 0x2280u /* MOVE.L D0,(A1) */
+#define PROBE_WRITE_WORD 0x3280u /* MOVE.W D0,(A1) */
+#define PROBE_READ_LONG 0x2011u  /* MOVE.L (A1),D0 */
+#define PROBE_READ_WORD 0x3011u  /* MOVE.W (A1),D0 */
+
+/* One step whose 68000 instruction is `op`. */
+static jw_status probe(jw_machine *machine, uint16_t op, uint32_t address, uint32_t value)
+{
+    put_be(machine->ram + 0x2000, 2, op);
+    machine->state.pc = 0x2000;
+    machine->state.a[1] = address;
+    machine->state.d[0] = value;
+    return step(machine, 1);
+}
+
 /* Run one step in which `before` instructions (fewer than PER_STEP) lead into
  * the spin at `spin`. The rest of the step alternates between the JR and its
  * slot, which leaves the program counter on one of the two. */
@@ -237,6 +262,19 @@ static int arithmetic_vectors(void)
         {ADDQ_(0, 2), 0, 10, ALL_FLAGS, 42, 0},
         {SUBQ_(0, 2), 0, 100, ALL_FLAGS, 68, 0},
         {SUBQ_(0, 2), 0, 31, 0, 0xffffffffu, C | N},
+        /* BSET and BCLR: the field is the bit number. The manual leaves C
+         * undefined; clearing it is emulator policy, not a hardware fact. */
+        {BSET_(0, 2), 0, 0, ALL_FLAGS, 1, 0},
+        {BSET_(31, 2), 0, 0, 0, 0x80000000u, N},
+        {BSET_(31, 2), 0, 0, ALL_FLAGS, 0x80000000u, N},
+        {BSET_(0, 2), 0, 0, 0, 1, 0},
+        {BCLR_(0, 2), 0, 1, ALL_FLAGS, 0, Z},
+        {BCLR_(0, 2), 0, 1, 0, 0, Z},
+        {BCLR_(6, 2), 0, 0x00f1b240u, ALL_FLAGS, 0x00f1b200u, 0},
+        {BCLR_(6, 2), 0, 0x00f1b240u, 0, 0x00f1b200u, 0},
+        /* A bit already in its state: the value stays, Z and N still follow. */
+        {BSET_(31, 2), 0, 0x80000001u, Z | C, 0x80000001u, N},
+        {BCLR_(3, 2), 0, 0, C | N, 0, Z},
     };
     for (unsigned i = 0; i < COUNT(rows); ++i) {
         jw_machine *machine = vector_machine();
@@ -340,6 +378,40 @@ static int condition_vectors(void)
     return 0;
 }
 
+/* JUMP takes the same conditions and delay slot as JR, to an address held in a
+ * register, read at the JUMP (pp.40-41). */
+static int jump_vectors(void)
+{
+    for (unsigned i = 0; i < COUNT(conditions); ++i) {
+        for (uint32_t flags = 0; flags <= ALL_FLAGS; ++flags) {
+            const int taken = conditions[i].taken >> flags & 1;
+            const uint16_t program[] = {
+                JUMP_(conditions[i].code, 10), ADDQ_(1, 3) /* slot */, ADDQ_(1, 1), ADDQ_(1, 2)
+            };
+            jw_machine *machine = vector_machine();
+            CHECK(machine);
+            machine->dsp.flags = flags;
+            machine->dsp.r[10] = RAM + 6;
+            poke_program(machine, RAM, program, COUNT(program));
+            CHECK(reaches_spin(machine, taken ? 3 : 4, RAM + 8));
+            CHECK(machine->dsp.r[1] == (taken ? 0u : 1u));
+            CHECK(machine->dsp.r[2] == 1 && machine->dsp.r[3] == 1);
+            jw_machine_destroy(machine);
+        }
+    }
+
+    /* The slot changes the register; the jump keeps the value it read. */
+    static const uint16_t program[] = {JUMP_(0, 10), ADDQ_(2, 10), ADDQ_(1, 1), ADDQ_(1, 2)};
+    jw_machine *machine = vector_machine();
+    CHECK(machine);
+    machine->dsp.r[10] = RAM + 6;
+    poke_program(machine, RAM, program, COUNT(program));
+    CHECK(reaches_spin(machine, 3, RAM + 8));
+    CHECK(machine->dsp.r[10] == RAM + 8 && !machine->dsp.r[1] && machine->dsp.r[2] == 1);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
 static int offset_vectors(void)
 {
     /* +15 words from the instruction after a JR at 0 is 0x20. */
@@ -398,7 +470,7 @@ static int faults_as(jw_machine *machine, jw_machine *expected, uint32_t process
         machine->state.fault_processor == JW_PROCESSOR_68000;
 }
 
-/* A JR with a reserved condition stops at the JR and changes no DSP state. */
+/* A jump with a reserved condition stops at the jump and changes no DSP state. */
 static int rejects_condition(uint16_t word, uint32_t flags)
 {
     static jw_machine expected;
@@ -423,7 +495,7 @@ static int reserved_conditions(void)
     unsigned next = 0, reserved = 0;
     for (unsigned code = 0; code < 32; ++code) {
         if (next < COUNT(conditions) && conditions[next].code == code) { ++next; continue; }
-        if (rejects_condition(JR_(code, 2), 0)) return 1;
+        if (rejects_condition(JR_(code, 2), 0) || rejects_condition(JUMP_(code, 1), 0)) return 1;
         ++reserved;
     }
     CHECK(reserved == 16);
@@ -464,11 +536,11 @@ static const fault_row fault_rows[] = {
     BAD_WORD(OP(38, 1, 0)),         /* 0x9820: MOVEI with reg1 set */
     BAD_DATA(LOAD_(1, 2), DATA + 2u),
     BAD_DATA(LOAD_(1, 2), 0x1000u),
-    BAD_DATA(LOAD_(1, 2), 0xf1a100u),
+    BAD_DATA(LOAD_(1, 2), 0xf1a148u),
     BAD_DATA(LOAD_(1, 2), 0xf1a114u),
     BAD_DATA(STORE_(2, 1), DATA + 2u),
     BAD_DATA(STORE_(2, 1), 0x1000u),
-    BAD_DATA(STORE_(2, 1), 0xf1a100u),
+    BAD_DATA(STORE_(2, 1), 0xf1a150u),
     BAD_DATA(STORE_(2, 1), 0xf1a114u)  /* R2 is 1: only a zero stops the DSP */
 };
 
@@ -502,22 +574,25 @@ static int dsp_fault_rows(void)
     return 0;
 }
 
-/* A JR or MOVEI after a JR, taken or not: the JR has run, and the slot and its
- * target stay pending. */
+/* A JR, JUMP, MOVEI or IMULTN after a JR or JUMP, taken or not: the first jump
+ * has run, and the slot and its target stay pending. */
 static int slot_faults(void)
 {
-    static const uint16_t jumps[2] = {JR_(0, 2), JR_(31, 2)}; /* always, never */
-    static const uint16_t seconds[2] = {JR_(0, 0), MOVEI_(5)};
+    static const uint16_t jumps[4] = {
+        JR_(0, 2), JR_(31, 2), JUMP_(0, 1), JUMP_(31, 1)  /* always, never */
+    };
+    static const uint16_t seconds[] = {JR_(0, 0), MOVEI_(5), JUMP_(0, 1), IMULTN_(1, 2)};
     static jw_machine expected;
-    for (unsigned jump = 0; jump < 2; ++jump) {
-        for (unsigned second = 0; second < 2; ++second) {
+    for (unsigned jump = 0; jump < COUNT(jumps); ++jump) {
+        for (unsigned second = 0; second < COUNT(seconds); ++second) {
             jw_machine *machine = vector_machine();
             CHECK(machine);
+            machine->dsp.r[1] = RAM + 6;
             poke(machine, RAM, jumps[jump]);
             poke(machine, RAM + 2, seconds[second]);
             expected = *machine;
             expected.dsp.pc = RAM + 2;
-            expected.dsp.slot = jump ? 1u : 2u;
+            expected.dsp.slot = jump & 1u ? 1u : 2u;
             expected.dsp.target = RAM + 6;
             CHECK(faults_as(machine, &expected, JW_PROCESSOR_DSP, JW_FAULT_UNSUPPORTED_OPCODE,
                             RAM + 2, RAM + 2, seconds[second], 1));
@@ -789,22 +864,6 @@ static int interleaved_instances(void)
     return 0;
 }
 
-/* The 68000 instruction used to probe a register: address in A1, data in D0. */
-#define PROBE_WRITE_LONG 0x2280u /* MOVE.L D0,(A1) */
-#define PROBE_WRITE_WORD 0x3280u /* MOVE.W D0,(A1) */
-#define PROBE_READ_LONG 0x2011u  /* MOVE.L (A1),D0 */
-#define PROBE_READ_WORD 0x3011u  /* MOVE.W (A1),D0 */
-
-/* One step whose 68000 instruction is `op`. */
-static jw_status probe(jw_machine *machine, uint16_t op, uint32_t address, uint32_t value)
-{
-    put_be(machine->ram + 0x2000, 2, op);
-    machine->state.pc = 0x2000;
-    machine->state.a[1] = address;
-    machine->state.d[0] = value;
-    return step(machine, 1);
-}
-
 /* The probe faults at `address` and changes nothing but the fault record. The
  * record is cleared again for the next probe. */
 static int refused(jw_machine *machine, uint16_t op, uint32_t address, uint32_t value)
@@ -866,10 +925,30 @@ static int access_while_idle(void)
     before = machine->dsp;
     CHECK(probe(machine, PROBE_WRITE_LONG, 0xf1a114, 0) == JW_OK);
     CHECK(!memcmp(&before, &machine->dsp, sizeof(before)));
-    /* A zero written to the flags clears them. */
+    /* A zero written to the flags clears them, IMASK and the enable. It has no
+     * latch clear bit set, so a latched interrupt stays. */
     machine->dsp.flags = ALL_FLAGS;
+    machine->dsp.imask = machine->dsp.enable = machine->dsp.latch = 1;
     CHECK(probe(machine, PROBE_WRITE_LONG, 0xf1a100, 0) == JW_OK && machine->dsp.flags == 0);
+    CHECK(!machine->dsp.imask && !machine->dsp.enable && machine->dsp.latch == 1);
     jw_machine_destroy(machine);
+    return 0;
+}
+
+/* Writing SCLK or SMODE leaves a latched interrupt. SMODE 5 enables neither
+ * edge, so nothing latches it again. */
+static int latch_across_serial_writes(void)
+{
+    static const struct { uint32_t address, value; } writes[] = {{0xf1a150, 19}, {0xf1a154, 0x05}};
+    for (unsigned i = 0; i < COUNT(writes); ++i) {
+        jw_machine *machine = vector_machine();
+        CHECK(machine);
+        machine->dsp.go = 0;
+        machine->dsp.latch = 1;
+        CHECK(probe(machine, PROBE_WRITE_LONG, writes[i].address, writes[i].value) == JW_OK);
+        CHECK(probe(machine, PROBE_READ_LONG, 0xf1a114, 0) == JW_OK && machine->state.d[0] == 0x2080);
+        jw_machine_destroy(machine);
+    }
     return 0;
 }
 
@@ -908,11 +987,757 @@ static int earlier_profiles(void)
         CHECK(!jw_devices_writable(machine, 0xf1a114, 4, 1));
         CHECK(!jw_devices_writable(machine, 0xf1a110, 4, RAM));
         CHECK(!jw_devices_writable(machine, RAM, 4, 1));
+        /* They also refuse a sign-extended sample. */
+        CHECK(!jw_devices_writable(machine, 0xf1a148, 4, 0xffff8000u));
         if (profile != 1) {
             jw_devices_write(machine, &machine->state, 0xf1a114, 4, 0);
             CHECK(machine->dsp.go == 0);
         }
         jw_machine_destroy(machine);
+    }
+    return 0;
+}
+
+/* DSP code for the sound-interrupt guest, assembled here word by word. */
+typedef struct dsp_code {
+    uint16_t words[64];
+    size_t count;
+} dsp_code;
+
+static void dsp_word(dsp_code *code, uint16_t word)
+{
+    code->words[code->count++] = word;
+}
+
+static void dsp_movei(dsp_code *code, uint32_t value, unsigned rd)
+{
+    dsp_word(code, MOVEI_(rd));
+    dsp_word(code, (uint16_t)value);        /* low word first */
+    dsp_word(code, (uint16_t)(value >> 16));
+}
+
+/* The 68000 copies the code to DSP RAM, one MOVE.L per long. */
+static void emit_dsp_code(guest *g, const dsp_code *code, uint32_t address)
+{
+    for (size_t i = 0; i < code->count; i += 2) {
+        const uint32_t low = i + 1 < code->count ? code->words[i + 1] : NOP_;
+        emit_move_long(g, (uint32_t)code->words[i] << 16 | low, address + 2 * (uint32_t)i);
+    }
+}
+
+#define SOUND_MAIN (RAM + 0x100u)
+
+/* The sound interrupt's handler writes a constant pair and returns the way the
+ * manual shows: it adds 2 to the address on the stack (pp.38-39). The main
+ * program only enables the interrupt and loops. Returns the number of 68000
+ * instructions up to and including the SMODE write. */
+static uint32_t build_sound(guest *g)
+{
+    dsp_code handler = {{0}, 0}, main_code = {{0}, 0};
+
+    dsp_word(&handler, LOAD_(31, 28));
+    dsp_word(&handler, ADDQ_(2, 28));
+    dsp_word(&handler, ADDQ_(4, 31));
+    dsp_movei(&handler, 0xf1a14c, 2);
+    dsp_movei(&handler, 0xf1a148, 3);
+    dsp_movei(&handler, 0xffffe000, 4);
+    dsp_movei(&handler, 0x00001000, 5);
+    dsp_word(&handler, STORE_(4, 2));
+    dsp_word(&handler, STORE_(5, 3));
+    dsp_movei(&handler, 0xf1a100, 30);
+    dsp_movei(&handler, 0x420, 29);
+    dsp_word(&handler, JUMP_(0, 28));
+    dsp_word(&handler, STORE_(29, 30));     /* delay slot: acknowledge, unmask */
+
+    dsp_movei(&main_code, 0xf1b800, 31);
+    dsp_movei(&main_code, 0xf1a100, 10);
+    dsp_movei(&main_code, 0x420, 29);       /* enable and latch clear */
+    dsp_word(&main_code, STORE_(29, 10));
+    dsp_word(&main_code, JR_(0, -1));
+    dsp_word(&main_code, NOP_);
+
+    memset(g, 0, sizeof(*g));
+    emit_dsp_code(g, &handler, HANDLER);
+    emit_dsp_code(g, &main_code, SOUND_MAIN);
+    emit_move_long(g, 19, 0xf1a150);
+    emit_move_long(g, 0x00050005, 0xf1a10c);
+    emit_move_long(g, SOUND_MAIN, 0xf1a110);
+    emit_move_long(g, 1, 0xf1a114);
+    emit_move_long(g, 0x15, 0xf1a154);      /* transmit, interrupt on the falling edge */
+    const uint32_t instructions = (uint32_t)(g->count / 10);
+    emit(g, 0x4e72); emit(g, 0x2700);       /* STOP #$2700 */
+    return instructions;
+}
+
+/* A pair takes 1280 system clocks at SCLK 19, so pair m is complete ceil(1280m/9)
+ * steps after the SMODE write. The handler runs after pair 1, and what it writes
+ * after a pair is heard in the next one. F1A148 is the right channel. */
+static int sound_interrupt_guest(void)
+{
+    static const uint32_t after[4] = {143, 285, 427, 569};
+    static guest g;
+    jw_advance_result result;
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    const uint32_t start = build_sound(&g);
+    CHECK(machine && load(machine, &g));
+    for (unsigned m = 0; m < 4; ++m) {
+        CHECK(jw_machine_advance(machine, 1000, &no_input, &result) == JW_OK);
+        CHECK(result.stop_reason == JW_STOP_OUTPUT && result.audio.frames == 1);
+        CHECK(machine->state.total_steps == start + after[m]);
+        CHECK(result.audio.rate_numerator == 26590906 && result.audio.rate_denominator == 1280);
+        CHECK(result.audio.samples[0] == (m ? -8192 : 0));
+        CHECK(result.audio.samples[1] == (m ? 4096 : 0));
+    }
+    CHECK(!machine->state.fault && machine->dsp.go);
+    CHECK(!machine->state.interrupt_entries);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* One step just short of a serial edge at SCLK 0: 64 system clocks per pair,
+ * the rising edge at 32 and the falling edge at 64. The DSP is stopped, so only
+ * the latch and D_CTRL show the edge. */
+static int latch_edges(void)
+{
+    static const struct { uint32_t mode, rising, falling; } rows[] = {
+        {0x05, 0, 0}, {0x0d, 1, 0}, {0x15, 0, 1}, {0x25, 1, 1}
+    };
+    for (unsigned i = 0; i < COUNT(rows); ++i) {
+        for (unsigned edge = 0; edge < 2; ++edge) {
+            const uint32_t latched = edge ? rows[i].falling : rows[i].rising;
+            jw_machine *machine = vector_machine();
+            CHECK(machine);
+            machine->dsp.go = 0;
+            machine->state.audio_mode = rows[i].mode;
+            machine->state.audio_phase = (edge ? 64u : 32u) - 9u;
+            CHECK(step(machine, 1) == JW_OK && machine->dsp.latch == latched);
+            CHECK(probe(machine, PROBE_READ_LONG, 0xf1a114, 0) == JW_OK &&
+                  machine->state.d[0] == (latched ? 0x2080u : 0x2000u));
+            jw_machine_destroy(machine);
+        }
+    }
+    return 0;
+}
+
+static int flags_register(void)
+{
+    jw_machine *machine = vector_machine();
+    CHECK(machine);
+    /* Z, C, N, IMASK and the enable read back; the latch clear bit reads 0. */
+    machine->dsp.flags = ALL_FLAGS;
+    machine->dsp.imask = machine->dsp.enable = machine->dsp.latch = 1;
+    machine->dsp.r[1] = 0xf1a100;
+    poke(machine, RAM, LOAD_(1, 2));
+    CHECK(reaches_spin(machine, 1, RAM + 2));
+    CHECK(machine->dsp.r[2] == 0x2f);
+    jw_machine_destroy(machine);
+
+    static const struct {
+        uint32_t value, imask_before, flags, imask, enable, latch;
+    } rows[] = {
+        {0x008, 0, 0, 0, 0, 1},   /* a 1 does not set IMASK */
+        {0x008, 1, 0, 1, 0, 1},   /* nor clear it */
+        {0x000, 1, 0, 0, 0, 1},   /* a 0 clears it */
+        {0x02f, 1, 7, 1, 1, 1},   /* without bit 10 the latch stays */
+        {0x42f, 1, 7, 1, 1, 0},
+        {0x420, 0, 0, 0, 1, 0},
+    };
+    for (unsigned i = 0; i < COUNT(rows); ++i) {
+        machine = vector_machine();
+        CHECK(machine);
+        machine->dsp.imask = rows[i].imask_before;
+        machine->dsp.latch = 1;
+        machine->dsp.r[1] = 0xf1a100;
+        machine->dsp.r[2] = rows[i].value;
+        poke(machine, RAM, STORE_(2, 1));
+        CHECK(reaches_spin(machine, 1, RAM + 2));
+        CHECK(machine->dsp.flags == rows[i].flags && machine->dsp.imask == rows[i].imask);
+        CHECK(machine->dsp.enable == rows[i].enable && machine->dsp.latch == rows[i].latch);
+        jw_machine_destroy(machine);
+    }
+
+    /* Any other bit, alone or beside accepted ones, changes nothing. */
+    unsigned refused_bits = 0;
+    for (unsigned bit = 0; bit < 32; ++bit) {
+        if (0x42fu >> bit & 1u) continue;
+        const fault_row alone = BAD_DATA(STORE_(2, 1), 0xf1a100u);
+        static jw_machine expected;
+        for (uint32_t beside = 0; beside <= 0x42fu; beside += 0x42fu) {
+            machine = vector_machine();
+            CHECK(machine);
+            machine->dsp.imask = machine->dsp.latch = 1;
+            machine->dsp.r[1] = alone.r1;
+            machine->dsp.r[2] = beside | UINT32_C(1) << bit;
+            poke(machine, RAM, alone.word);
+            expected = *machine;
+            CHECK(faults_as(machine, &expected, JW_PROCESSOR_DSP, JW_FAULT_ADDRESS,
+                            RAM, alone.address, alone.word, 1));
+            jw_machine_destroy(machine);
+        }
+        ++refused_bits;
+    }
+    CHECK(refused_bits == 26);
+    return 0;
+}
+
+#define MAIN_CODE (RAM + 0x100u)
+#define STACK_TOP (RAM + 0x900u)
+
+/* A running DSP with the sound interrupt enabled, `count` words at MAIN_CODE
+ * after `adds` ADDQs, and a spin at the vector. */
+static jw_machine *interrupt_machine(unsigned adds, const uint16_t *tail, size_t count)
+{
+    jw_machine *machine = vector_machine();
+    if (!machine) return NULL;
+    machine->dsp.pc = MAIN_CODE;
+    machine->dsp.enable = 1;
+    machine->dsp.r[31] = STACK_TOP;
+    for (unsigned i = 0; i < adds; ++i) poke(machine, MAIN_CODE + 2 * i, ADDQ_(1, 1));
+    poke_program(machine, MAIN_CODE + 2 * adds, tail, count);
+    poke_spin(machine, HANDLER);
+    return machine;
+}
+
+/* The entry ran and the handler spins with the latch still set. */
+static int entered(const jw_machine *machine, uint32_t pushed)
+{
+    return !machine->state.fault && machine->dsp.imask == 1 && machine->dsp.latch == 1 &&
+        machine->dsp.r[31] == STACK_TOP - 4u &&
+        machine->dsp.ram[(STACK_TOP - 4u - RAM) / 4u] == pushed &&
+        (machine->dsp.pc == HANDLER || machine->dsp.pc == HANDLER + 2u);
+}
+
+/* The latch is set between two steps, so the entry follows the ninth
+ * instruction, or its delay slot. */
+static int entry_address(void)
+{
+    static const uint16_t sequential[] = {ADDQ_(1, 1), ADDQ_(1, 1)};
+    static const uint16_t movei[] = {MOVEI_(5), 0x1234, 0x5678, ADDQ_(1, 1)};
+    static const uint16_t taken[] = {JUMP_(0, 10), ADDQ_(1, 3)};
+    static const uint16_t untaken[] = {JUMP_(31, 10), ADDQ_(1, 3), ADDQ_(1, 1)};
+    static const uint16_t relative[] = {JR_(0, 2), ADDQ_(1, 3)};
+    const struct {
+        const uint16_t *tail;
+        size_t count;
+        uint32_t pushed, slot_runs;
+    } rows[] = {
+        /* The last executed address. */
+        {sequential, COUNT(sequential), MAIN_CODE + 0x10, 0},
+        /* MOVEI's last word. */
+        {movei, COUNT(movei), MAIN_CODE + 0x14, 0},
+        /* The target minus 2, after the slot has run. */
+        {taken, COUNT(taken), RAM + 0x23e, 1},
+        /* The slot address. */
+        {untaken, COUNT(untaken), MAIN_CODE + 0x12, 1},
+        /* The same through JR: the target is 2 words past its next instruction. */
+        {relative, COUNT(relative), MAIN_CODE + 0x14, 1},
+    };
+    for (unsigned i = 0; i < COUNT(rows); ++i) {
+        jw_machine *machine = interrupt_machine(8, rows[i].tail, rows[i].count);
+        CHECK(machine);
+        machine->dsp.r[10] = RAM + 0x240;
+        CHECK(step(machine, 1) == JW_OK && !machine->dsp.imask);
+        CHECK((machine->dsp.slot != 0) == (rows[i].slot_runs != 0));
+        machine->dsp.latch = 1;
+        CHECK(step(machine, 1) == JW_OK);
+        if (!entered(machine, rows[i].pushed)) {
+            fprintf(stderr, "%s:%d: entry row %u\n", __FILE__, __LINE__, i);
+            return 1;
+        }
+        CHECK(machine->dsp.r[3] == rows[i].slot_runs);
+        jw_machine_destroy(machine);
+    }
+    return 0;
+}
+
+/* Entry uses one of the step's instructions, so one fewer handler instruction
+ * runs in that step. */
+static int entry_uses_an_instruction(void)
+{
+    jw_machine *machine = interrupt_machine(0, NULL, 0);
+    CHECK(machine);
+    for (unsigned i = 0; i < PER_STEP + 1u; ++i) poke(machine, HANDLER + 2u * i, ADDQ_(1, 5));
+    machine->dsp.latch = 1;
+    CHECK(step(machine, 1) == JW_OK && !machine->state.fault);
+    CHECK(machine->dsp.r[5] == PER_STEP - 1u);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* IMASK or a clear enable holds the interrupt off, and the latch stays. */
+static int entry_held_off(void)
+{
+    for (unsigned masked = 0; masked < 2; ++masked) {
+        jw_machine *machine = interrupt_machine(0, NULL, 0);
+        CHECK(machine);
+        poke_spin(machine, MAIN_CODE);
+        machine->dsp.imask = masked;
+        machine->dsp.enable = masked;
+        machine->dsp.latch = 1;
+        CHECK(step(machine, 2) == JW_OK && !machine->state.fault);
+        CHECK(machine->dsp.latch == 1 && machine->dsp.r[31] == STACK_TOP);
+        CHECK(machine->dsp.pc - MAIN_CODE <= 2u && !machine->dsp.ram[(STACK_TOP - 4u - RAM) / 4u]);
+        jw_machine_destroy(machine);
+    }
+    return 0;
+}
+
+/* A stack outside local RAM or misaligned faults before any state changes. */
+static int entry_stack_faults(void)
+{
+    static const uint32_t stacks[] = {RAM, RAM + 0x2004, RAM + 0x802, 0, 2};
+    static jw_machine expected;
+    for (unsigned i = 0; i < COUNT(stacks); ++i) {
+        jw_machine *machine = interrupt_machine(0, NULL, 0);
+        CHECK(machine);
+        machine->dsp.latch = 1;
+        machine->dsp.r[31] = stacks[i];
+        expected = *machine;
+        CHECK(faults_as(machine, &expected, JW_PROCESSOR_DSP, JW_FAULT_ADDRESS,
+                        MAIN_CODE, stacks[i] - 4u, 0, 0));
+        jw_machine_destroy(machine);
+    }
+    return 0;
+}
+
+/* A bad program counter faults before a latched interrupt is taken. */
+static int entry_pc_faults(void)
+{
+    static const uint32_t counters[] = {0, MAIN_CODE + 1u, RAM - 2u, RAM + 0x2000u};
+    static jw_machine expected;
+    for (unsigned i = 0; i < COUNT(counters); ++i) {
+        jw_machine *machine = interrupt_machine(0, NULL, 0);
+        CHECK(machine);
+        machine->dsp.latch = 1;
+        machine->dsp.pc = counters[i];
+        expected = *machine;
+        CHECK(faults_as(machine, &expected, JW_PROCESSOR_DSP, JW_FAULT_ADDRESS,
+                        counters[i], counters[i], 0, 0));
+        jw_machine_destroy(machine);
+    }
+    return 0;
+}
+
+/* A handler that stops the DSP leaves IMASK set. */
+static int stop_in_handler(void)
+{
+    jw_machine *machine = interrupt_machine(0, NULL, 0);
+    CHECK(machine);
+    poke(machine, HANDLER, STORE_(13, 12));
+    machine->dsp.r[12] = 0xf1a114;
+    machine->dsp.latch = 1;
+    CHECK(step(machine, 1) == JW_OK && !machine->state.fault);
+    CHECK(!machine->dsp.go && machine->dsp.imask == 1 && machine->dsp.latch == 1);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* DSP stores to the transmit words: the low 16 bits are held, and an unconsumed
+ * word cannot be overwritten while the serial clock runs. */
+static int transmit_stores(void)
+{
+    static jw_machine expected;
+    for (unsigned channel = 0; channel < 2; ++channel) {
+        const uint32_t address = channel ? 0xf1a14c : 0xf1a148;
+        jw_machine *machine = vector_machine();
+        CHECK(machine);
+        machine->dsp.r[1] = address;
+        machine->dsp.r[2] = 0xffff8000u;
+        poke(machine, RAM, STORE_(2, 1));
+        CHECK(reaches_spin(machine, 1, RAM + 2));
+        CHECK(machine->devices.tx[channel] == 0x8000 && !machine->devices.tx[!channel]);
+        machine->dsp.go = 0;
+        CHECK(probe(machine, PROBE_WRITE_LONG, address, 0xffffc000u) == JW_OK);
+        CHECK(machine->devices.tx[channel] == 0xc000);
+        jw_machine_destroy(machine);
+
+        machine = vector_machine();
+        CHECK(machine);
+        machine->state.audio_mode = 5;
+        machine->devices.unconsumed[channel] = 1;
+        machine->dsp.r[1] = address;
+        machine->dsp.r[2] = 5;
+        poke(machine, RAM, STORE_(2, 1));
+        expected = *machine;
+        CHECK(faults_as(machine, &expected, JW_PROCESSOR_DSP, JW_FAULT_ADDRESS,
+                        RAM, address, STORE_(2, 1), 1));
+        jw_machine_destroy(machine);
+    }
+    return 0;
+}
+
+/* IMULTN, IMACN and RESMAC. Only the signed low 16 bits of each operand are
+ * multiplied. RESMAC directly after IMULTN tests emulator policy: the Technical
+ * Reference Manual allows it (p.40), the amended Software Reference V10 (p.48)
+ * only an IMACN there. C cleared by IMULTN is policy too; the manual leaves it
+ * undefined. */
+static int multiply_vectors(void)
+{
+    static const struct { uint32_t a, b, product, flags; } rows[] = {
+        {0x8000, 0x8000, 0x40000000u, 0},             /* -32768 squared */
+        {0x1234ffffu, 0x00007fffu, 0xffff8001u, N},   /* -1 times 32767 */
+        {0x7fff, 0x7fff, 0x3fff0001u, 0},
+        {0xffff0000u, 0x1234, 0, Z},
+        {0x00010003u, 0xabcd0005u, 15, 0},
+    };
+    for (unsigned i = 0; i < COUNT(rows); ++i) {
+        for (uint32_t flags = 0; flags <= ALL_FLAGS; flags += ALL_FLAGS) {
+            static const uint16_t program[] = {IMULTN_(1, 2), RESMAC_(3)};
+            jw_machine *machine = vector_machine();
+            CHECK(machine);
+            machine->dsp.r[1] = rows[i].a;
+            machine->dsp.r[2] = rows[i].b;
+            machine->dsp.flags = flags;
+            poke_program(machine, RAM, program, COUNT(program));
+            CHECK(reaches_spin(machine, 2, RAM + 4));
+            CHECK(machine->dsp.r[1] == rows[i].a && machine->dsp.r[2] == rows[i].b);
+            CHECK(machine->dsp.r[3] == rows[i].product && machine->dsp.flags == rows[i].flags);
+            CHECK(!machine->dsp.mac);
+            jw_machine_destroy(machine);
+        }
+    }
+
+    /* Four times 0x40000000 wraps to 0, then -1 times 32767 is added. IMACN and
+     * RESMAC leave the flags of the IMULTN. */
+    static const uint16_t program[] = {
+        IMULTN_(1, 1), IMACN_(1, 1), IMACN_(1, 1), IMACN_(1, 1), RESMAC_(3),
+        IMULTN_(1, 1), IMACN_(1, 1), IMACN_(1, 1), IMACN_(1, 1), IMACN_(4, 5), RESMAC_(6)
+    };
+    jw_machine *machine = vector_machine();
+    CHECK(machine);
+    machine->dsp.r[1] = 0x8000;
+    machine->dsp.r[3] = 1;
+    machine->dsp.r[4] = 0xffff;
+    machine->dsp.r[5] = 0x7fff;
+    machine->dsp.flags = ALL_FLAGS;
+    poke_program(machine, RAM, program, COUNT(program));
+    poke_spin(machine, RAM + 2 * (uint32_t)COUNT(program));
+    CHECK(step(machine, 2) == JW_OK && !machine->state.fault);
+    CHECK(machine->dsp.r[3] == 0 && machine->dsp.r[6] == 0xffff8001u);
+    CHECK(machine->dsp.r[1] == 0x8000 && machine->dsp.r[5] == 0x7fff);
+    CHECK(machine->dsp.flags == 0 && !machine->dsp.mac);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* The next step runs `word` with a group open or closed and must fault there. */
+static int rejects_sequence(uint16_t word, int open)
+{
+    static jw_machine expected;
+    jw_machine *machine = vector_machine();
+    CHECK(machine);
+    machine->dsp.r[1] = 3;
+    machine->dsp.r[2] = 5;
+    machine->dsp.r[12] = 0xf1a114;          /* a zero stored here would stop */
+    poke(machine, RAM, IMULTN_(1, 2));
+    poke(machine, RAM + 2, open ? word : RESMAC_(3));
+    poke(machine, RAM + 4, word);
+    const uint32_t at = open ? RAM + 2 : RAM + 4;
+    expected = *machine;
+    expected.dsp.pc = at;
+    expected.dsp.acc = 15;
+    expected.dsp.mac = open ? 1u : 0u;
+    if (!open) expected.dsp.r[3] = 15;
+    CHECK(faults_as(machine, &expected, JW_PROCESSOR_DSP, JW_FAULT_UNSUPPORTED_OPCODE,
+                    at, at, word, 1));
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+static int sequence_faults(void)
+{
+    static const uint16_t broken[] = {
+        NOP_, ADDQ_(1, 1), MOVEQ_(1, 1), MOVEI_(5), JR_(0, 2), JUMP_(0, 1), IMULTN_(1, 2),
+        STORE_(13, 12), LOAD_(1, 2), BSET_(1, 2), OP(19, 1, 3) /* RESMAC, first field set */
+    };
+    for (unsigned i = 0; i < COUNT(broken); ++i)
+        if (rejects_sequence(broken[i], 1)) {
+            fprintf(stderr, "%s:%d: sequence row %u\n", __FILE__, __LINE__, i);
+            return 1;
+        }
+    return rejects_sequence(IMACN_(1, 2), 0) || rejects_sequence(RESMAC_(3), 0);
+}
+
+/* A latch set while a group is open waits for its RESMAC, whether the step
+ * ended on the IMULTN or on an IMACN. */
+static int entry_after_group(void)
+{
+    static const uint16_t tail[] = {IMULTN_(1, 1), IMACN_(1, 1), RESMAC_(3), ADDQ_(1, 4)};
+    for (unsigned adds = 7; adds <= 8; ++adds) {
+        jw_machine *machine = interrupt_machine(adds, tail, COUNT(tail));
+        CHECK(machine);
+        CHECK(step(machine, 1) == JW_OK && machine->dsp.mac == 1);
+        machine->dsp.latch = 1;
+        CHECK(step(machine, 1) == JW_OK);
+        CHECK(entered(machine, MAIN_CODE + 2 * (adds + 2)));
+        CHECK(!machine->dsp.mac && !machine->dsp.r[4]);
+        jw_machine_destroy(machine);
+    }
+    return 0;
+}
+
+/* The sound program of dsp_tone.h. Pair 1 is silent: nothing was written
+ * before it. Pair m from 2 on is what the handler wrote after pair m-1, table
+ * entry (m-2) mod 16, and is complete ceil(1280m/9) steps after the SMODE
+ * write, as above. */
+#define TONE_PAIRS 40u
+/* The step of pair 40, counted from the SMODE write: ceil(1280*40/9). */
+#define TONE_END 5689u
+
+static const uint32_t silence[16];
+
+/* The program as a direct-load guest. Returns the number of 68000 instructions
+ * up to and including the SMODE write. */
+static uint32_t build_tone(guest *g, unsigned padding, const uint32_t *left, const uint32_t *right)
+{
+    static dsp_tone_write writes[DSP_TONE_MAX_WRITES];
+    const size_t count = dsp_tone_build(padding, left, right, writes);
+    memset(g, 0, sizeof(*g));
+    for (size_t i = 0; i < count; ++i) emit_move_long(g, writes[i].value, writes[i].address);
+    emit_move_long(g, DSP_TONE_DIVIDER, 0xf1a150);
+    emit_move_long(g, 0x00050005, 0xf1a10c);
+    emit_move_long(g, DSP_TONE_MAIN, 0xf1a110);
+    emit_move_long(g, 1, 0xf1a114);
+    emit_move_long(g, 0x15, 0xf1a154);
+    emit(g, 0x4e72); emit(g, 0x2700);       /* STOP #$2700 */
+    return (uint32_t)count + 5u;
+}
+
+/* What the advance calls returned, added up. */
+typedef struct stream {
+    size_t frames;
+    int16_t samples[2 * TONE_PAIRS];
+    uint32_t periods[TONE_PAIRS];
+    uint64_t at[TONE_PAIRS]; /* total_steps when the pair was returned */
+    uint64_t steps, retired, idle, entries, ticks;
+} stream;
+
+/* One call of at most `budget` steps, not past `target`. */
+static int stream_call(jw_machine *machine, uint32_t budget, uint64_t target, stream *out)
+{
+    jw_advance_result result;
+    const uint64_t left = target - machine->state.total_steps;
+    if (jw_machine_advance(machine, left < budget ? (uint32_t)left : budget, &no_input,
+                           &result) != JW_OK || !result.actual_steps)
+        return 0;
+    out->steps += result.actual_steps;
+    out->retired += result.retired_instructions;
+    out->idle += result.idle_ticks;
+    out->entries += result.interrupt_entries;
+    out->ticks += result.virtual_ticks;
+    if (result.audio.frames > TONE_PAIRS - out->frames ||
+        (result.audio.frames && (result.audio.rate_numerator != 26590906 ||
+                                 result.audio.rate_denominator != 1280)))
+        return 0;
+    for (size_t i = 0; i < result.audio.frames; ++i, ++out->frames) {
+        memcpy(out->samples + 2 * out->frames, result.audio.samples + 2 * i, 2 * sizeof(*out->samples));
+        out->periods[out->frames] = result.audio.frame_periods[i];
+        out->at[out->frames] = machine->state.total_steps;
+    }
+    return 1;
+}
+
+static int stream_to(jw_machine *machine, uint32_t budget, uint64_t target, stream *out)
+{
+    while (machine->state.total_steps < target)
+        if (!stream_call(machine, budget, target, out)) return 0;
+    return 1;
+}
+
+static int same_stream(const stream *a, const stream *b)
+{
+    return a->frames == b->frames && a->steps == b->steps && a->retired == b->retired &&
+        a->idle == b->idle && a->entries == b->entries && a->ticks == b->ticks &&
+        !memcmp(a->samples, b->samples, a->frames * 2 * sizeof(*a->samples)) &&
+        !memcmp(a->periods, b->periods, a->frames * sizeof(*a->periods)) &&
+        !memcmp(a->at, b->at, a->frames * sizeof(*a->at));
+}
+
+static int tone_sample(uint32_t word)
+{
+    return (int)((word & 0xffffu) ^ 0x8000u) - 0x8000;
+}
+
+/* Every pair's values, step and period. `shift`, `swap` and `offset` are zero
+ * except in the negative controls. */
+static int tone_matches(const stream *out, uint32_t start, const uint32_t *left,
+                        const uint32_t *right, unsigned shift, int swap, int offset)
+{
+    uint32_t before = 0;
+    if (out->frames != TONE_PAIRS) return 0;
+    for (unsigned m = 1; m <= TONE_PAIRS; ++m) {
+        const unsigned expected = m + shift;
+        const uint32_t end = (1280u * m + 8u) / 9u;
+        int wanted[2] = {0, 0};
+        if (expected >= 2) {
+            wanted[0] = tone_sample(left[(expected - 2u) % 16u]);
+            wanted[1] = tone_sample(right[(expected - 2u) % 16u]);
+        }
+        if (out->samples[2 * m - 2] != wanted[swap] + offset ||
+            out->samples[2 * m - 1] != wanted[!swap] + offset ||
+            out->periods[m - 1] != end - before || out->at[m - 1] != start + end)
+            return 0;
+        before = end;
+    }
+    return 1;
+}
+
+/* Play 40 pairs of the program and leave the machine there. */
+static int play_tone(jw_machine *machine, const uint32_t *left, const uint32_t *right,
+                     uint32_t *start, stream *out)
+{
+    static guest g;
+    *start = build_tone(&g, 0, left, right);
+    memset(out, 0, sizeof(*out));
+    if (!load(machine, &g) || !stream_to(machine, 1000, *start, out) || !machine->dsp.enable)
+        return 0;
+    if (!stream_to(machine, 1000, *start + TONE_END, out)) return 0;
+    /* The main loop ran and never failed. 39 handler runs leave the left
+     * pointer at entry 39 mod 16 = 7. */
+    return !machine->state.fault && !machine->dsp.ram[(DSP_TONE_FAIL - RAM) / 4u] &&
+        machine->dsp.r[8] > 0 && machine->dsp.r[20] == DSP_TONE_LEFT + 4u * 7u;
+}
+
+static int tone_pcm(void)
+{
+    static stream out;
+    uint32_t start;
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    CHECK(machine && play_tone(machine, dsp_tone_left, dsp_tone_right, &start, &out));
+    CHECK(tone_matches(&out, start, dsp_tone_left, dsp_tone_right, 0, 0, 0));
+    CHECK(play_tone(machine, silence, silence, &start, &out));
+    CHECK(tone_matches(&out, start, silence, silence, 0, 0, 0));
+    for (unsigned i = 0; i < 2 * TONE_PAIRS; ++i) CHECK(out.samples[i] == 0);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* Where a stop between two steps can fall. The latch is set only by the serial
+ * clock, so with IMASK clear a set latch at a stop means an edge arrived while
+ * the main program was running. */
+enum {
+    STOP_SLOT = 1, STOP_GROUP = 2, STOP_HANDLER = 4,
+    STOP_WAITING_ON_SLOT = 8, STOP_WAITING_ON_GROUP = 16
+};
+
+static unsigned stop_kind(const jw_dsp *d)
+{
+    const int waiting = d->latch && !d->imask;
+    return (d->slot ? STOP_SLOT : 0u) | (d->mac ? STOP_GROUP : 0u) |
+        (d->imask ? STOP_HANDLER : 0u) | (waiting && d->slot ? STOP_WAITING_ON_SLOT : 0u) |
+        (waiting && d->mac ? STOP_WAITING_ON_GROUP : 0u);
+}
+
+/* Every amount of padding, in calls of 1, 7 and 1000000 steps: the same
+ * samples, periods, counters and final state, with the one-step calls shown to
+ * stop everywhere that matters. */
+static int tone_budgets(void)
+{
+    static guest g;
+    static stream reference, out;
+    static const uint32_t budgets[2] = {7, 1000000};
+    unsigned covered = 0;
+    jw_machine *single = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    CHECK(single && machine);
+    for (unsigned padding = 0; padding <= 17; ++padding) {
+        const uint32_t start = build_tone(&g, padding, dsp_tone_left, dsp_tone_right);
+        const uint64_t target = start + TONE_END;
+        memset(&reference, 0, sizeof(reference));
+        CHECK(load(single, &g));
+        while (single->state.total_steps < target) {
+            CHECK(stream_call(single, 1, target, &reference));
+            covered |= stop_kind(&single->dsp);
+        }
+        CHECK(tone_matches(&reference, start, dsp_tone_left, dsp_tone_right, 0, 0, 0));
+        CHECK(!single->state.fault && !single->dsp.ram[(DSP_TONE_FAIL - RAM) / 4u]);
+        for (unsigned i = 0; i < COUNT(budgets); ++i) {
+            memset(&out, 0, sizeof(out));
+            CHECK(load(machine, &g) && stream_to(machine, budgets[i], target, &out));
+            CHECK(same_stream(&out, &reference) && same_machine(machine, single));
+        }
+    }
+    CHECK(covered & STOP_SLOT);
+    CHECK(covered & STOP_GROUP);
+    CHECK(covered & STOP_HANDLER);
+    CHECK(covered & STOP_WAITING_ON_SLOT);
+    CHECK(covered & STOP_WAITING_ON_GROUP);
+    jw_machine_destroy(single);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* Reset, or load, from the first stop showing all of `kind`: no DSP state is
+ * left, and the replay is a fresh machine's. */
+static int cleared_from(unsigned kind, int reload)
+{
+    static guest g;
+    static stream fresh_out, out;
+    static const jw_dsp zero;
+    jw_machine *fresh = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    const uint32_t start = build_tone(&g, 0, dsp_tone_left, dsp_tone_right);
+    const uint64_t target = start + TONE_END;
+    memset(&out, 0, sizeof(out));
+    memset(&fresh_out, 0, sizeof(fresh_out));
+    CHECK(fresh && machine && load(fresh, &g) && load(machine, &g));
+    CHECK(stream_to(fresh, 1000000, target, &fresh_out));
+    while ((stop_kind(&machine->dsp) & kind) != kind) {
+        CHECK(machine->state.total_steps < target);
+        CHECK(stream_call(machine, 1, target, &out));
+    }
+    CHECK(reload ? load(machine, &g) : jw_machine_reset(machine) == JW_OK);
+    CHECK(!memcmp(&machine->dsp, &zero, sizeof(zero)));
+    memset(&out, 0, sizeof(out));
+    CHECK(stream_to(machine, 1000000, target, &out));
+    CHECK(tone_matches(&out, start, dsp_tone_left, dsp_tone_right, 0, 0, 0));
+    CHECK(same_stream(&out, &fresh_out) && same_machine(machine, fresh));
+    jw_machine_destroy(fresh);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+static int tone_reset_and_load(void)
+{
+    /* Inside the handler the latch is still set; the other stop has a jump
+     * pending. */
+    static const unsigned kinds[2] = {STOP_HANDLER, STOP_SLOT};
+    for (unsigned i = 0; i < COUNT(kinds); ++i)
+        for (int reload = 0; reload < 2; ++reload)
+            if (cleared_from(kinds[i], reload)) {
+                fprintf(stderr, "%s:%d: kind %u reload %d\n", __FILE__, __LINE__, kinds[i], reload);
+                return 1;
+            }
+    return 0;
+}
+
+/* Two instances advanced in turn, each as it runs alone. */
+static int tone_instances(void)
+{
+    static guest guests[2];
+    static stream alone[2], out[2];
+    jw_machine *solo[2], *machine[2];
+    uint32_t start[2];
+    start[0] = build_tone(&guests[0], 3, dsp_tone_left, dsp_tone_right);
+    start[1] = build_tone(&guests[1], 11, dsp_tone_right, dsp_tone_left);
+    for (unsigned i = 0; i < 2; ++i) {
+        solo[i] = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+        machine[i] = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+        CHECK(solo[i] && machine[i] && load(solo[i], &guests[i]) && load(machine[i], &guests[i]));
+        CHECK(stream_to(solo[i], 1000000, start[i] + TONE_END, &alone[i]));
+    }
+    CHECK(tone_matches(&alone[0], start[0], dsp_tone_left, dsp_tone_right, 0, 0, 0));
+    CHECK(tone_matches(&alone[1], start[1], dsp_tone_right, dsp_tone_left, 0, 0, 0));
+    CHECK(memcmp(alone[0].samples, alone[1].samples, sizeof(alone[0].samples)));
+    while (machine[0]->state.total_steps < start[0] + TONE_END ||
+           machine[1]->state.total_steps < start[1] + TONE_END)
+        for (unsigned i = 0; i < 2; ++i)
+            if (machine[i]->state.total_steps < start[i] + TONE_END)
+                CHECK(stream_call(machine[i], 7, start[i] + TONE_END, &out[i]));
+    for (unsigned i = 0; i < 2; ++i) {
+        CHECK(same_stream(&out[i], &alone[i]) && same_machine(machine[i], solo[i]));
+        jw_machine_destroy(solo[i]);
+        jw_machine_destroy(machine[i]);
     }
     return 0;
 }
@@ -959,8 +1784,27 @@ static int wrong_word(void)
     return matched ? 0 : wrong_expectation("word");
 }
 
+/* The unchanged comparison passes and the changed one must not. */
+static int expect_wrong_pcm(unsigned shift, int swap, int offset, const char *what)
+{
+    static stream out;
+    uint32_t start;
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    CHECK(machine && play_tone(machine, dsp_tone_left, dsp_tone_right, &start, &out));
+    CHECK(tone_matches(&out, start, dsp_tone_left, dsp_tone_right, 0, 0, 0));
+    const int matched = tone_matches(&out, start, dsp_tone_left, dsp_tone_right, shift, swap, offset);
+    jw_machine_destroy(machine);
+    return matched ? 0 : wrong_expectation(what);
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--expect-wrong-pcm-shift"))
+        return expect_wrong_pcm(1, 0, 0, "pcm-shift");
+    if (argc == 2 && !strcmp(argv[1], "--expect-wrong-pcm-swap"))
+        return expect_wrong_pcm(0, 1, 0, "pcm-swap");
+    if (argc == 2 && !strcmp(argv[1], "--expect-wrong-pcm-offset"))
+        return expect_wrong_pcm(0, 0, 1, "pcm-offset");
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-result")) return expect_wrong_result();
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-fault")) return expect_wrong_fault();
     if (argc == 2 && !strcmp(argv[1], "--wrong-word")) return wrong_word();
@@ -969,10 +1813,16 @@ int main(int argc, char **argv)
         offset_vectors() || reserved_conditions() || slot_across_steps() ||
         stop_in_slot()) return 1;
     if (dsp_fault_rows() || slot_faults() || fault_order()) return 1;
+    if (jump_vectors() || latch_edges() || flags_register()) return 1;
+    if (entry_address() || entry_uses_an_instruction() || entry_held_off() || entry_stack_faults() || entry_pc_faults() || stop_in_handler() ||
+        transmit_stores()) return 1;
+    if (multiply_vectors() || sequence_faults() || entry_after_group()) return 1;
+    if (sound_interrupt_guest() || tone_pcm()) return 1;
+    if (tone_budgets() || tone_reset_and_load() || tone_instances()) return 1;
     if (polling_guest() || stopped_guests() || handoff_guest() || handoff_without_order() ||
         budgets_agree() ||
         interleaved_instances()) return 1;
-    if (access_while_running() || access_while_idle() || restart_reset_and_load() ||
+    if (access_while_running() || access_while_idle() || latch_across_serial_writes() || restart_reset_and_load() ||
         earlier_profiles()) return 1;
     return 0;
 }

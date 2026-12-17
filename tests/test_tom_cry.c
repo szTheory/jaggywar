@@ -89,7 +89,7 @@ static int serial_interrupt_enables(void)
                   result.audio.frame_periods[0] == 8 &&
                   result.audio.rate_numerator == 26590906 && result.audio.rate_denominator == 64 &&
                   result.audio.sample_rate == 0 &&
-                  result.audio.samples[0] == 16384 && result.audio.samples[1] == -16384);
+                  result.audio.samples[0] == -16384 && result.audio.samples[1] == 16384);
             CHECK(machine->state.audio_mode == accepted[i] && !machine->state.fault);
             CHECK(jw_machine_advance(machine, 1000, &input, &result) == JW_OK &&
                   result.actual_steps == 7 && result.audio.frames == 1 &&
@@ -99,7 +99,8 @@ static int serial_interrupt_enables(void)
         }
     }
 
-    /* No accepted access can enable or observe the requested interrupt. */
+    /* The 68000 cannot enable or observe the requested interrupt through JERRY:
+     * only the DSP takes it. */
     uint32_t word;
     CHECK(!jw_devices_writable(machine, 0xf10020, 2, 0x20));
     CHECK(!jw_devices_read(machine, &machine->state, 0xf10020, 2, &word));
@@ -115,8 +116,8 @@ static int serial_interrupt_enables(void)
     CHECK(jw_machine_advance(machine, 1000, &input, &result) == JW_GUEST_FAULT &&
           result.actual_steps == 3 && !machine->state.audio_mode && !result.audio.frames);
 
-    /* Loading other content clears the mode; without a handoff, and on the
-     * earlier profiles, only 0 and 5 are accepted. */
+    /* Loading other content clears the mode. Without a handoff profile 5 still
+     * accepts the interrupt enables; the earlier profiles accept only 0 and 5. */
     serial_handoff(image, 0, 0x15);
     CHECK(jw_machine_load_cartridge_handoff(machine, image, JW_HANDOFF_CONTENT_BYTES) == JW_OK);
     CHECK(jw_machine_advance(machine, 4, &input, &result) == JW_OK && machine->state.audio_mode == 0x15);
@@ -135,7 +136,8 @@ static int serial_interrupt_enables(void)
         machine->profile_id = profile;
         CHECK(jw_devices_writable(machine, 0xf1a154, 4, 5) && jw_devices_writable(machine, 0xf1a154, 4, 0));
         for (unsigned i = 1; i < 8; ++i)
-            CHECK(!jw_devices_writable(machine, 0xf1a154, 4, accepted[i]));
+            CHECK(jw_devices_writable(machine, 0xf1a154, 4, accepted[i]) ==
+                  (profile == JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM));
     }
 
     jw_machine_destroy(machine);

@@ -294,7 +294,8 @@ DSP instruction set, described under [Profile 5 DSP](#profile-5-dsp).
 | G_FLAGS `0xF02100` | 32-bit write of zero, with a handoff | Accepted and discarded; no GPU starts and no state is kept (TRM rev. 8 page 58). Nonzero values, other widths, reads, and writes without a handoff fault. |
 | D_FLAGS `0xF1A100`, D_END `0xF1A10C`, D_PC `0xF1A110`, D_CTRL `0xF1A114` | 32-bit, with or without a handoff | DSP registers; see [Profile 5 DSP](#profile-5-dsp). |
 | DSP local RAM `0xF1B000`–`0xF1CFFF` | 32-bit read and write on a long boundary, with or without a handoff, while the DSP is stopped or running | Stored and read back; cleared by reset and load. The [DSP](#profile-5-dsp) fetches its program and data here. `MOVE.L`, `MOVEA.L` and the forms that read their operand through the device bus, such as `TST.L (An)`, `ADD.L (An),Dn` and `CMP.L d16(An),Dn`, reach it. Read-modify-write forms such as `ADDQ.L` or `OR.L` to memory, `CLR.L`, `MOVEM.L` and stack accesses require RAM and fault there (TRM rev. 8 "Memory Map" page 98, "External CPU Access"). Other widths and unaligned addresses fault. |
-| SMODE `0xF1A154` | 32-bit write only; with a handoff | Besides `0` and `5`, accepts `5` with any of the RISING, FALLING and EVERYWORD interrupt enables (`0x0D`, `0x15`, `0x1D`, `0x25`, `0x2D`, `0x35`, `0x3D`). Transmission, cadence and restart are those of `5` (TRM rev. 8 and Software Reference "SMODE"). No interrupt is delivered or recorded: DSP interrupts are not modeled and the JERRY interrupt control register `0xF10020` faults. |
+| SMODE `0xF1A154` | 32-bit write only, with or without a handoff | Besides `0` and `5`, accepts `5` with any of the RISING, FALLING and EVERYWORD interrupt enables (`0x0D`, `0x15`, `0x1D`, `0x25`, `0x2D`, `0x35`, `0x3D`). Transmission, cadence and restart are those of `5` (TRM rev. 8 and Software Reference "SMODE"). The enables latch the DSP [sound interrupt](#sound-interrupt); the 68000 gets no serial interrupt and the JERRY interrupt control register `0xF10020` faults. |
+| Transmit `0xF1A148`, `0xF1A14C` | 32-bit write only, from the 68000 or the DSP | The low 16 bits are kept. `0xF1A14C` plays on the left and `0xF1A148` on the right ([channel order](#channel-order-and-transmit-width)). A write over a word that has not been taken yet, while the serial clock runs, faults. |
 | BORD1 `0xF0002A` | 16-bit write while disabled; also while the diagnostic handoff CRY beam runs | Low byte is the border red byte; high byte is green. With a handoff installed, a 32-bit write at `0xF0002A` sets BORD1 and BORD2 together. A change while the beam runs takes effect from the next rendered line. |
 | BORD2 `0xF0002C` | Same enable rule as BORD1 | Low byte is blue; the high byte must be zero. |
 | BG `0xF00058` | 16-bit write only | Accepted while enabled or disabled. Reads remain unsupported. BGEN samples BG after a successful STOP field and uses it for the following field. |
@@ -419,8 +420,9 @@ captures do not establish physical raster or hardware accuracy.
 ## Profile 5 DSP
 
 Profile 5 runs a first, small part of the JERRY DSP. A guest writes a program
-into DSP local RAM, starts it, waits for it to stop itself and copies the
-results to main RAM. This works with or without a cartridge handoff. Profiles 1
+into DSP local RAM and starts it. The program may stop itself after leaving
+results for the guest to copy to main RAM, or keep running and produce sound
+from the [sound interrupt](#sound-interrupt). This works with or without a cartridge handoff. Profiles 1
 to 4 cannot start the DSP.
 
 | Profile 5 behavior | API 2 | API 3 |
@@ -432,6 +434,17 @@ to 4 cannot start the DSP.
 | D_CTRL write of 1 | faulted | starts the DSP |
 | Execution | none | the instructions below |
 
+Within API 3, the sound interrupt changed these profile 5 behaviors. Profiles 1
+to 4 keep the earlier channel order and transmit width.
+
+| Profile 5 behavior | Before | Now |
+|---|---|---|
+| SMODE interrupt enables | needed a handoff and requested nothing | with or without a handoff; latch the DSP sound interrupt |
+| Channel order | `0xF1A148` left, `0xF1A14C` right | `0xF1A148` right, `0xF1A14C` left |
+| Transmit value above 65535 | faulted | the low 16 bits are kept |
+| DSP access to D_FLAGS and the transmit registers | faulted | as below |
+| D_CTRL bit 7 | read 0 | reads the sound interrupt latch |
+
 The DSP registers are written and read as 32-bit long words. Manual pages are
 those of the Atari Jaguar Technical Reference Manual, revision 8. The last
 column is what this model does; where it is narrower than the manual, that is
@@ -440,10 +453,10 @@ emulator policy.
 | Register | Manual access | This emulator |
 |---|---|---|
 | D_RAM `0xF1B000`–`0xF1CFFF` | local read and write memory (pages 43 and 100) | The 68000 reads and writes long words on a long boundary, while the DSP is stopped or running. |
-| D_FLAGS `0xF1A100` | read and write (pages 108–109) | Emulator policy: the 68000 may only write 0, while the DSP is stopped; a read faults; a DSP access faults. |
+| D_FLAGS `0xF1A100` | read and write (pages 108–109) | The DSP loads and stores Z, C, N (bits 0 to 2), IMASK (bit 3), the sound interrupt enable (bit 5) and the sound latch clear (bit 10, which reads 0). A store can clear IMASK but not set it. Emulator policy: a store with any other bit, REGPAGE and the other interrupt sources among them, faults; the 68000 may only write 0, while the DSP is stopped, which clears the flags, IMASK and the enable and keeps the latch; a 68000 read faults. |
 | D_END `0xF1A10C` | write only (pages 109–110) | Emulator policy: any value is accepted while the DSP is stopped and it is checked when the DSP fetches. |
 | D_PC `0xF1A110` | read and write: it may be read at any time and written while the DSP is stopped (page 110) | Emulator policy: writable while the DSP is stopped only; reads are not modeled and fault. |
-| D_CTRL `0xF1A114` | read and write (pages 110–111) | Emulator policy: a read gives `0x00002000` plus GO in bit 0; the 68000 may write 0 or 1 while the DSP is stopped and nothing while it runs; only the DSP's own store of 0 stops it; the other control bits are not modeled. |
+| D_CTRL `0xF1A114` | read and write (pages 110–111) | Emulator policy: a read gives `0x00002000` plus GO in bit 0 and the sound interrupt latch in bit 7; the 68000 may write 0 or 1 while the DSP is stopped and nothing while it runs; only the DSP's own store of 0 stops it; the other control bits are not modeled. |
 
 A 68000 access that the table does not allow faults the 68000 instruction and
 changes nothing but the fault record. Treating 68000 accesses to these registers
@@ -460,28 +473,41 @@ instruction is a 16-bit word: the opcode in bits 15–10, a first field in bits
 | `ADD Rs,Rd` | 0 | Rd + Rs to Rd; Rs is the first field | Z, C (carry), N |
 | `ADDQ n,Rd` | 2 | Rd + n to Rd, n from 1 to 32 | Z, C (carry), N |
 | `SUBQ n,Rd` | 6 | Rd - n to Rd, n from 1 to 32 | Z, C (borrow), N |
+| `BSET n,Rd` | 14 | sets bit n (0 to 31, the first field) of Rd | Z, N; C cleared |
+| `BCLR n,Rd` | 15 | clears bit n of Rd | Z, N; C cleared |
+| `IMULTN Rs,Rd` | 18 | signed product of the low 16 bits of Rs and Rd to the accumulator; Rd unchanged | Z, N of the product; C cleared |
+| `RESMAC Rd` | 19 | accumulator to Rd | unchanged |
+| `IMACN Rs,Rd` | 20 | adds the signed product of the low 16 bits to the accumulator | unchanged |
 | `MOVEQ n,Rd` | 35 | n from 0 to 31 to Rd | unchanged |
 | `MOVEI #n,Rd` | 38 | the next two words to Rd, low word first whatever D_END says (page 110) | unchanged |
 | `LOAD (Ra),Rd` | 41 | long word at Ra to Rd; Ra is the first field | unchanged |
 | `STORE Rd,(Ra)` | 47 | Rd to the long word at Ra; Ra is the first field | unchanged |
+| `JUMP cc,(Ra)` | 52 | jump to the address in Ra; see below | unchanged |
 | `JR cc,offset` | 53 | relative jump; see below | unchanged |
 | `NOP` | 57 | nothing | unchanged |
 
-Reading an encoded 0 in `ADDQ` and `SUBQ` as 32 is an assumption. `LOAD` and
-`STORE` reach local RAM on a long boundary; the one other access is a `STORE` of
-0 to D_CTRL.
+Reading an encoded 0 in `ADDQ` and `SUBQ` as 32 is an assumption. `LOAD`
+reaches local RAM on a long boundary and D_FLAGS. `STORE` reaches local RAM,
+D_FLAGS, the two transmit registers and, to stop the DSP with a 0, D_CTRL.
+
+`IMULTN` opens a multiply-accumulate group. `IMACN` may follow any number of
+times and `RESMAC` closes it (TRM rev. 8 page 40). Each of the first two is
+atomic with the instruction after it, so no interrupt is taken until the group
+is closed, also when the group crosses a work step. The accumulator keeps 32
+bits.
 
 The first field of `JR` is a signed offset in words, from -16 to 15, counted
 from the instruction after the `JR`. The second field is the condition: bit 0
 requires Z clear, bit 1 Z set, bit 2 the selected flag clear and bit 3 the
 selected flag set, where bit 4 selects N instead of C. Every set bit must hold,
-and 0 always jumps. The manual defines the codes 0, 1, 2, 4, 5, 6, 8, 9, 10,
+and 0 always jumps. `JUMP` uses the same conditions and reads Ra when it
+executes. The manual defines the codes 0, 1, 2, 4, 5, 6, 8, 9, 10,
 20, 21, 22, 24, 25, 26 and 31 and reserves the rest (page 41); faulting on every
-reserved code is emulator policy. The condition is evaluated at the `JR`, and
+reserved code is emulator policy. The condition is evaluated at the jump, and
 the instruction after it, the delay slot, runs before the jump takes effect. A
-`JR` or `MOVEI` in the delay slot faults, also after a jump that is not taken;
-that, and faulting on a nonzero `MOVEI` first field or nonzero `NOP` fields, is
-emulator policy.
+`JR`, `JUMP`, `MOVEI` or `IMULTN` in the delay slot faults, also after a jump that is not
+taken; that, and faulting on a nonzero `MOVEI` or `RESMAC` first field or
+nonzero `NOP` fields, is emulator policy.
 
 ### Starting, stopping and scheduling
 
@@ -492,11 +518,12 @@ write. With BIG_INSTR the word at the lower address executes first.
 The guest writes D_PC, then writes 1 to D_CTRL. The DSP stops when it stores 0
 to D_CTRL. It stops at once, its program counter becomes 0 and a pending jump is
 dropped; this is emulator policy. Write D_PC again before the next start.
-Registers and flags keep their values until reset or load, which zero them with
-local RAM. Hardware prefetches instructions, so a program should follow the stop
+Registers, flags, IMASK, the enable and the latch keep their values until reset
+or load, which zero them with local RAM. Hardware prefetches instructions, so a program should follow the stop
 store with two `NOP`s.
 
-While GO is set, each work step runs up to 9 DSP instructions after the 68000
+While GO is set, each work step runs up to 9 DSP instructions, an interrupt
+entry counting as one, after the 68000
 action (an instruction, an interrupt entry or an idle step) and before the
 devices. A start written in a step executes in that step, and a stopped 68000
 idles for as long as the DSP runs. The count and the order are emulator policy,
@@ -507,20 +534,87 @@ RAM, where `jw_machine_read_ram` can read them. On hardware, 68000 reads of DSP
 space depend on a bus speed setting (page 141) that this emulator does not
 model.
 
+### Sound interrupt
+
+The serial interrupt is DSP interrupt source 1 (TRM rev. 8 pages 38–39, 91–92
+and 108–111). With SMODE's enables, RISING latches it at the half period of a
+pair, FALLING at the full period and EVERYWORD at both. It is latched also while
+the DSP is masked or stopped, and D_CTRL bit 7 reads it.
+
+A running DSP takes a latched interrupt between instructions when the enable is
+set and IMASK is clear, but not before a pending delay slot or inside a
+multiply-accumulate group. Entry sets IMASK, lowers R31 by 4, stores there the
+address of the next instruction minus 2 and continues at `0xF1B010`. It uses one
+of the step's 9 instructions. A bad program counter faults before entry, and a
+bad R31 faults with nothing changed.
+
+A handler loads D_FLAGS before it changes a flag, adds 2 to the stored address,
+and stores D_FLAGS with bit 3 clear and bit 10 set to clear IMASK and the latch
+and to restore Z, C and N. It may do that store in the delay slot of its return
+jump. There is one register bank, so a handler keeps its own registers. A DSP
+that stops itself inside a handler keeps IMASK set until a zero write to
+D_FLAGS, a D_FLAGS store with bit 3 clear by a restarted program, reset or load.
+`interrupt_entries` counts 68000 entries only.
+
+A handler on the falling edge writes both transmit words after pair k, and they
+are heard in pair k+1. At a rising edge one word of the pair has just been taken
+and the other has not, so writing both there splits them across two pairs. A
+second write to a word before it is taken faults, which a handler that serves a
+stale latch can do. Enable one edge, and set the enable and the latch clear in
+one store.
+
+### Channel order and transmit width
+
+TRM rev. 8 page 92 calls `0xF1A148` the left transmit word. That is its label on
+the I2S interface. The [amended Software Reference V10](https://www.mirari.fr/f3rV?_template=ti-fr) (printed page 79) says that the console's
+DAC outputs are swapped. Profile 5 plays the DAC outputs, so `0xF1A148` is heard
+on the right and `0xF1A14C` on the left. This is this emulator's reading of the
+two documents and is not checked on hardware. Taking the low 16 bits of a
+transmit write, so that a sign-extended sample is accepted, applies to profile 5
+only.
+
+### Choices made by this emulator
+
+These go beyond the manuals or depart from them. A program meant for hardware
+should not rely on any of them.
+
+- The rising edge is at the half period and the falling edge at the full period,
+  EVERYWORD latches both, and there is no delay from edge to latch.
+- A D_FLAGS store applies at once. The manual warns that a flags write takes
+  effect late in the pipeline.
+- After a taken jump the stored address is the target minus 2. The manuals do not
+  state it.
+- R30 is left unchanged. The manuals say the interrupt corrupts it.
+- C is cleared by `BSET`, `BCLR` and `IMULTN`, where the manual leaves it
+  undefined.
+- The accumulator is 32 bits wide.
+- `RESMAC` is accepted directly after `IMULTN`. TRM rev. 8 page 40 allows it and
+  the [amended Software Reference V10](https://www.mirari.fr/f3rV?_template=ti-fr) (page 48) allows only `IMACN` there, so a program meant for
+  hardware should put an `IMACN` before `RESMAC`.
+- Any other instruction inside a multiply-accumulate group faults.
+- `IMULTN` in a delay slot faults, so a group cannot continue at a jump target.
+- Writing over a transmit word that has not been taken faults.
+- D_FLAGS bits other than those listed above are refused.
+
 ### DSP faults
 
 A DSP fault is reported in the same record as a 68000 fault.
 `jw_state.fault_processor` is `JW_PROCESSOR_DSP`; every other fault reports
 `JW_PROCESSOR_68000`. `fault_pc` is the address of the DSP instruction, and
-`fault_opcode` is its word when `fault_opcode_valid` is set.
+`fault_opcode` is its word when `fault_opcode_valid` is set. For a refused
+interrupt entry, `fault_pc` is the instruction that would have run next.
 
 | Cause | `fault` | `fault_address` | Opcode valid |
 |---|---|---|---|
 | BIG_INSTR missing from either half of D_END | `JW_FAULT_STATUS` | `0xF1A10C` | no |
 | Program counter odd or outside local RAM | `JW_FAULT_ADDRESS` | the program counter | no |
 | `MOVEI` data words outside local RAM | `JW_FAULT_ADDRESS` | the instruction | yes |
-| `LOAD` or `STORE` unaligned or outside local RAM, other than the stop store | `JW_FAULT_ADDRESS` | the data address | yes |
-| Unlisted instruction, reserved condition, `JR` or `MOVEI` in a delay slot, nonzero unused field | `JW_FAULT_UNSUPPORTED_OPCODE` | the instruction | yes |
+| `LOAD` or `STORE` unaligned or reaching an address not listed above for it | `JW_FAULT_ADDRESS` | the data address | yes |
+| D_FLAGS store with a bit that is not accepted | `JW_FAULT_ADDRESS` | `0xF1A100` | yes |
+| Transmit store over a word not yet taken | `JW_FAULT_ADDRESS` | the transmit register | yes |
+| Interrupt entry with R31 - 4 unaligned or outside local RAM | `JW_FAULT_ADDRESS` | R31 - 4 | no |
+| Unlisted instruction, reserved condition, `JR`, `JUMP`, `MOVEI` or `IMULTN` in a delay slot, nonzero unused field | `JW_FAULT_UNSUPPORTED_OPCODE` | the instruction | yes |
+| Broken multiply-accumulate group, or `IMACN` or `RESMAC` outside one | `JW_FAULT_UNSUPPORTED_OPCODE` | the instruction | yes |
 
 The call returns `JW_GUEST_FAULT`. The work step in which the fault occurs
 counts, including its 68000 action, but the devices do not tick in it. Earlier
