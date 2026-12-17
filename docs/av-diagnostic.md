@@ -126,6 +126,8 @@ LTXD=$F1A148 (left), RTXD=$F1A14C (right), SCLK=$F1A150 (N0..255),
 SMODE=$F1A154 (0 disabled or5 internal/WS-enabled16-bit mode). Transmit values
 must fit16 bits; unimplemented widths, reads, modes and serial IRQ bits fault
 before changing state. SSTAT readback and DSP/PWM execution are unimplemented.
+With a cartridge handoff only, SMODE also accepts5 with serial interrupt enable
+bits, which transmit like5; see the [native contract](native-contract.md).
 The [TRM Rev8 pp90–92](https://hillsoftware.com/files/atari/jaguar/jag_v8.pdf)
 defines this guest-programmable serial path. The
 [amended Software Reference V10 p79](https://www.mirari.fr/f3rV?_template=ti-fr)

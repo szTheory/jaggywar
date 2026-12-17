@@ -29,6 +29,14 @@ void jw_devices_reset(jw_machine *machine)
 #define JW_TOM_TIMING_LAST (JW_TOM_TIMING_BASE + 2u * (JW_TOM_TIMING_REGISTERS - 1u))
 #define JW_TOM_VI_ADDR UINT32_C(0xf0004e)
 
+/* TRM rev. 8 and SRM "SMODE". INTERNAL|WSEN runs the 16-bit transmitter, the
+ * only transmission modeled. RISING, FALLING and EVERYWORD only enable
+ * interrupt requests, so every accepted non-zero value transmits alike in
+ * audio_tick. Neither interrupt recipient is modeled: no DSP executes, and the
+ * JERRY interrupt control register faults. */
+#define JW_SMODE_TRANSMIT UINT32_C(0x05)
+#define JW_SMODE_INTERRUPTS UINT32_C(0x38)
+
 static int vi_value_valid(const jw_devices *devices,uint32_t value)
 {
     const uint16_t period=devices->tom_timing[JW_TOM_VP];
@@ -121,7 +129,9 @@ int jw_devices_writable(const jw_machine *machine,uint32_t address,uint32_t widt
         return value<=65535 && (!machine->state.audio_mode || !machine->devices.unconsumed[channel]);
     }
     if(width==4 && address==0xf1a150)return value<=255;
-    if(width==4 && address==0xf1a154)return value==0 || value==5;
+    if(width==4 && address==0xf1a154)
+        return value==0 || value==JW_SMODE_TRANSMIT ||
+            (tom_profile && machine->handoff && (value&~JW_SMODE_INTERRUPTS)==JW_SMODE_TRANSMIT);
     if(width==4 && address==0xf00020) {
         uint32_t pointer=(value<<16)|(value>>16);
         /* TRM rev. 8 "OLP": a phrase address the Object Processor uses when

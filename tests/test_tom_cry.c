@@ -1,5 +1,6 @@
 #include "tom_cry.h"
 #include "cpu.h"
+#include "cartridge_handoff.h"
 #include "machine_compare.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,8 +38,110 @@ static int faults_atomically(jw_machine *machine, jw_machine *before, uint32_t a
     return unchanged;
 }
 
+static void put_long_move(uint8_t *p, uint32_t value, uint32_t address)
+{
+    store_be(p, 2, 0x23fc);
+    store_be(p + 2, 4, value);
+    store_be(p + 6, 4, address);
+}
+
+/* A handoff image whose program sets both transmit words and the serial clock,
+ * writes `mode` to SMODE and stops. */
+static void serial_handoff(uint8_t *image, uint32_t mode)
+{
+    const uint32_t sp = 0x1000, pc = JW_HANDOFF_ROM_BASE;
+    uint8_t *ram = image + JW_HANDOFF_HEADER_BYTES, *rom = ram + JW_ARENA_BYTES;
+    memset(image, 0, JW_HANDOFF_CONTENT_BYTES);
+    memcpy(image, "JWH1", 4);
+    store_be(image + 64, 4, sp);
+    store_be(image + 72, 4, pc);
+    store_be(image + 76, 4, 0x2700);
+    store_be(ram, 4, sp);
+    store_be(ram + 4, 4, pc);
+    put_long_move(rom, 0x4000, 0xf1a148);
+    put_long_move(rom + 10, 0xc000, 0xf1a14c);
+    put_long_move(rom + 20, 0, 0xf1a150);
+    put_long_move(rom + 30, mode, 0xf1a154);
+    store_be(rom + 40, 4, 0x4e722700); /* STOP #$2700 */
+}
+
+/* TRM rev. 8 and SRM "SMODE": INTERNAL and WSEN run the 16-bit transmitter;
+ * RISING, FALLING and EVERYWORD only enable interrupt requests. */
+static int serial_interrupt_enables(void)
+{
+    const jw_config config = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM};
+    const jw_input input = {{0, 0}};
+    jw_advance_result result;
+    jw_machine *machine = NULL;
+    uint8_t *image = malloc(JW_HANDOFF_CONTENT_BYTES);
+    CHECK(image && jw_machine_create(&config, &machine) == JW_OK);
+
+    static const uint32_t accepted[8] = {0x05, 0x0d, 0x15, 0x1d, 0x25, 0x2d, 0x35, 0x3d};
+    for (unsigned i = 0; i < 8; ++i) {
+        serial_handoff(image, accepted[i]);
+        CHECK(jw_machine_load_cartridge_handoff(machine, image, JW_HANDOFF_CONTENT_BYTES) == JW_OK);
+        /* The second pass starts from a reset and gives the same output. */
+        for (unsigned pass = 0; pass < 2; ++pass) {
+            CHECK(jw_machine_advance(machine, 1000, &input, &result) == JW_OK &&
+                  result.stop_reason == JW_STOP_OUTPUT && result.actual_steps == 68);
+            CHECK(result.audio.frames == 1 && result.audio.ticks_per_frame == 64 &&
+                  result.audio.samples[0] == 16384 && result.audio.samples[1] == -16384);
+            CHECK(machine->state.audio_mode == accepted[i] && !machine->state.fault);
+            CHECK(jw_machine_advance(machine, 1000, &input, &result) == JW_OK &&
+                  result.actual_steps == 64 && result.audio.frames == 1);
+            CHECK(jw_machine_reset(machine) == JW_OK && !machine->state.audio_mode &&
+                  !machine->state.audio_phase && !machine->state.audio_pairs);
+        }
+    }
+
+    /* No accepted access can enable or observe the requested interrupt. */
+    uint32_t word;
+    CHECK(!jw_devices_writable(machine, 0xf10020, 2, 0x20));
+    CHECK(!jw_devices_read(machine, &machine->state, 0xf10020, 2, &word));
+
+    /* Without INTERNAL or WSEN, with bit 1 or a bit above 5, still refused. */
+    static const uint32_t refused[] = {0x01, 0x04, 0x07, 0x08, 0x10, 0x11, 0x14, 0x17,
+                                       0x20, 0x3f, 0x45, 0x95, 0x115, 0x10015};
+    for (unsigned i = 0; i < sizeof(refused) / sizeof(*refused); ++i)
+        CHECK(!jw_devices_writable(machine, 0xf1a154, 4, refused[i]));
+    CHECK(!jw_devices_writable(machine, 0xf1a154, 2, 0x15));
+    serial_handoff(image, 0x11);
+    CHECK(jw_machine_load_cartridge_handoff(machine, image, JW_HANDOFF_CONTENT_BYTES) == JW_OK);
+    CHECK(jw_machine_advance(machine, 1000, &input, &result) == JW_GUEST_FAULT &&
+          result.actual_steps == 3 && !machine->state.audio_mode && !result.audio.frames);
+
+    /* Loading other content clears the mode; without a handoff, and on the
+     * earlier profiles, only 0 and 5 are accepted. */
+    serial_handoff(image, 0x15);
+    CHECK(jw_machine_load_cartridge_handoff(machine, image, JW_HANDOFF_CONTENT_BYTES) == JW_OK);
+    CHECK(jw_machine_advance(machine, 4, &input, &result) == JW_OK && machine->state.audio_mode == 0x15);
+    uint8_t stop_only[36] = {0};
+    memcpy(stop_only, "JGD1", 4);
+    store_be(stop_only + 4, 2, 1);
+    store_be(stop_only + 6, 2, 32);
+    store_be(stop_only + 8, 4, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    store_be(stop_only + 12, 4, 0x1000);
+    store_be(stop_only + 16, 4, 0x1000);
+    store_be(stop_only + 20, 4, 0x200000);
+    store_be(stop_only + 24, 4, 4);
+    store_be(stop_only + 32, 4, 0x4e722700);
+    CHECK(jw_machine_load(machine, stop_only, sizeof(stop_only)) == JW_OK && !machine->state.audio_mode);
+    for (uint32_t profile = 1; profile <= JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM; ++profile) {
+        machine->profile_id = profile;
+        CHECK(jw_devices_writable(machine, 0xf1a154, 4, 5) && jw_devices_writable(machine, 0xf1a154, 4, 0));
+        for (unsigned i = 1; i < 8; ++i)
+            CHECK(!jw_devices_writable(machine, 0xf1a154, 4, accepted[i]));
+    }
+
+    jw_machine_destroy(machine);
+    free(image);
+    return 0;
+}
+
 int main(void)
 {
+    if (serial_interrupt_enables())
+        return 1;
     jw_machine *machine = calloc(1, sizeof(*machine));
     CHECK(machine != NULL);
     const uint32_t list = 0x1008, bitmap = 0x1010, stop = 0x1020, data = 0x2000;
