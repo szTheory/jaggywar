@@ -152,6 +152,11 @@ static const struct { uint8_t size, source, destination, a7; } moves[] = {
     {1,EA_IMM,EA_ABSW,1}, {1,EA_IMM,EA_ABSL,1},
     {2,EA_IMM,EA_IND,1}, {2,EA_IMM,EA_POST,1}, {2,EA_IMM,EA_PRE,1}, {2,EA_IMM,EA_ABSW,1},
     {4,EA_IMM,EA_IND,1}, {4,EA_IMM,EA_PRE,1}, {4,EA_IMM,EA_ABSW,1},
+    /* The other sources of a data register destination. */
+    {1,EA_ABSW,EA_DN,1}, {1,EA_ABSL,EA_DN,1}, {1,EA_PCDISP,EA_DN,1}, {1,EA_INDEX,EA_DN,1},
+    {2,EA_AN,EA_DN,1}, {2,EA_PRE,EA_DN,1}, {2,EA_INDEX,EA_DN,1}, {2,EA_ABSW,EA_DN,1},
+    {2,EA_PCDISP,EA_DN,1}, {2,EA_PCINDEX,EA_DN,1},
+    {4,EA_PRE,EA_DN,1}, {4,EA_INDEX,EA_DN,1}, {4,EA_ABSW,EA_DN,1}, {4,EA_PCINDEX,EA_DN,1},
 };
 /* MOVE and MOVEA. The source, including its extension words and register
  * update, is complete before the destination is formed. s->pc points at the
@@ -177,6 +182,13 @@ static int move_step(const jw_machine *m, jw_state *s, uint32_t op,
         if (!mem_read_extent(m,*address,extension)) return -1;
         v=mem_read(m,*address,extension)&mask;
         s->pc+=extension;
+    } else if (source==EA_ABSW || source==EA_ABSL) {
+        const uint32_t width=source==EA_ABSW ? 2u : 4u;
+        *address=s->pc;
+        if (!mem_read_extent(m,*address,width)) return -1;
+        const uint32_t target=mem_read(m,*address,width);s->pc+=width;
+        *address=width==2 ? sign_extend_word(target) : target;
+        if (!jw_bus_read(m,s,writes,*address,size,&v)) return -1;
     } else {
         uint32_t *a=address_register(s,r);
         if (source==EA_PRE) *a-=size==1 && r==7 ? 2u : size;
