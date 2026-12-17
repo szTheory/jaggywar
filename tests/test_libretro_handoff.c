@@ -702,6 +702,7 @@ int main(int argc, char **argv)
     /* Pitch: a square wave with one pair per 1280 system clocks. */
     build_handoff(content, pitch_guest);
     CHECK(load_game(&game));
+    /* A 26,593,900 Hz clock would send 17034 frames, not 17036. */
     AUDIO_CHECK(capture(run, 8) && audio.frames == 17036 && observed.faults == faults);
     AUDIO_CHECK(pcm_matches(audio.samples, audio.frames, 26590906, 1280));
     AUDIO_CHECK(frames_are(2, 3, 0, 0) && frames_are(3, 19, 12288, -12288));
@@ -709,11 +710,9 @@ int main(int argc, char **argv)
     AUDIO_CHECK(frames_are(51, 68, -12288, 12288) && frames_are(68, 69, 12288, -12288));
     /* The two words are taken half a pair apart. */
     AUDIO_CHECK(frames_are(181, 183, -12288, -12288));
-    /* Controls: a wrong clock or a wrong period does not describe this audio.
-     * 26,593,900 Hz would also send 17034 frames. */
+    /* Controls: a wrong clock or a wrong period does not describe this audio. */
     AUDIO_CHECK(!pcm_matches(audio.samples, audio.frames, 26593900, 1280));
     AUDIO_CHECK(!pcm_matches(audio.samples, audio.frames, 26590906, 1216));
-    AUDIO_CHECK(audio.frames != 17034);
 
     /* Reset restores the same audio. */
     memcpy(first, audio.samples, 2 * 17036 * sizeof(*first));
