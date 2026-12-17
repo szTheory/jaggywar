@@ -1233,6 +1233,20 @@ static int entry_address(void)
     return 0;
 }
 
+/* Entry uses one of the step's instructions, so one fewer handler instruction
+ * runs in that step. */
+static int entry_uses_an_instruction(void)
+{
+    jw_machine *machine = interrupt_machine(0, NULL, 0);
+    CHECK(machine);
+    for (unsigned i = 0; i < PER_STEP + 1u; ++i) poke(machine, HANDLER + 2u * i, ADDQ_(1, 5));
+    machine->dsp.latch = 1;
+    CHECK(step(machine, 1) == JW_OK && !machine->state.fault);
+    CHECK(machine->dsp.r[5] == PER_STEP - 1u);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
 /* IMASK or a clear enable holds the interrupt off, and the latch stays. */
 static int entry_held_off(void)
 {
@@ -1765,7 +1779,7 @@ int main(int argc, char **argv)
         stop_in_slot()) return 1;
     if (dsp_fault_rows() || slot_faults() || fault_order()) return 1;
     if (jump_vectors() || latch_edges() || flags_register()) return 1;
-    if (entry_address() || entry_held_off() || entry_stack_faults() || stop_in_handler() ||
+    if (entry_address() || entry_uses_an_instruction() || entry_held_off() || entry_stack_faults() || stop_in_handler() ||
         transmit_stores()) return 1;
     if (multiply_vectors() || sequence_faults() || entry_after_group()) return 1;
     if (sound_interrupt_guest() || tone_pcm()) return 1;
