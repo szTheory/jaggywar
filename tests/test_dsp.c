@@ -1371,8 +1371,8 @@ static int transmit_stores(void)
 /* IMULTN, IMACN and RESMAC. Only the signed low 16 bits of each operand are
  * multiplied. RESMAC directly after IMULTN tests emulator policy: the Technical
  * Reference Manual allows it (p.40), the amended Software Reference V10 (p.48)
- * only an IMACN there. C cleared by IMULTN is policy too; the manual leaves it
- * undefined. */
+ * only an IMACN there. IMULTN's C is bit 31 of the second operand, V10 p.93,
+ * unchecked on hardware. */
 static int multiply_vectors(void)
 {
     static const struct { uint32_t a, b, product, flags; } rows[] = {
@@ -1380,7 +1380,7 @@ static int multiply_vectors(void)
         {0x1234ffffu, 0x00007fffu, 0xffff8001u, N},   /* -1 times 32767 */
         {0x7fff, 0x7fff, 0x3fff0001u, 0},
         {0xffff0000u, 0x1234, 0, Z},
-        {0x00010003u, 0xabcd0005u, 15, 0},
+        {0x00010003u, 0xabcd0005u, 15, C},
     };
     for (unsigned i = 0; i < COUNT(rows); ++i) {
         for (uint32_t flags = 0; flags <= ALL_FLAGS; flags += ALL_FLAGS) {
