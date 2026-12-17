@@ -1495,6 +1495,15 @@ static int stream_to(jw_machine *machine, uint32_t budget, uint64_t target, stre
     return 1;
 }
 
+static int same_stream(const stream *a, const stream *b)
+{
+    return a->frames == b->frames && a->steps == b->steps && a->retired == b->retired &&
+        a->idle == b->idle && a->entries == b->entries && a->ticks == b->ticks &&
+        !memcmp(a->samples, b->samples, a->frames * 2 * sizeof(*a->samples)) &&
+        !memcmp(a->periods, b->periods, a->frames * sizeof(*a->periods)) &&
+        !memcmp(a->at, b->at, a->frames * sizeof(*a->at));
+}
+
 static int tone_sample(uint32_t word)
 {
     return (int)((word & 0xffffu) ^ 0x8000u) - 0x8000;
@@ -1551,6 +1560,136 @@ static int tone_pcm(void)
     CHECK(tone_matches(&out, start, silence, silence, 0, 0, 0));
     for (unsigned i = 0; i < 2 * TONE_PAIRS; ++i) CHECK(out.samples[i] == 0);
     jw_machine_destroy(machine);
+    return 0;
+}
+
+/* Where a stop between two steps can fall. The latch is set only by the serial
+ * clock, so with IMASK clear a set latch at a stop means an edge arrived while
+ * the main program was running. */
+enum {
+    STOP_SLOT = 1, STOP_GROUP = 2, STOP_HANDLER = 4,
+    STOP_WAITING_ON_SLOT = 8, STOP_WAITING_ON_GROUP = 16
+};
+
+static unsigned stop_kind(const jw_dsp *d)
+{
+    const int waiting = d->latch && !d->imask;
+    return (d->slot ? STOP_SLOT : 0u) | (d->mac ? STOP_GROUP : 0u) |
+        (d->imask ? STOP_HANDLER : 0u) | (waiting && d->slot ? STOP_WAITING_ON_SLOT : 0u) |
+        (waiting && d->mac ? STOP_WAITING_ON_GROUP : 0u);
+}
+
+/* Every amount of padding, in calls of 1, 7 and 1000000 steps: the same
+ * samples, periods, counters and final state, with the one-step calls shown to
+ * stop everywhere that matters. */
+static int tone_budgets(void)
+{
+    static guest g;
+    static stream reference, out;
+    static const uint32_t budgets[2] = {7, 1000000};
+    unsigned covered = 0;
+    jw_machine *single = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    CHECK(single && machine);
+    for (unsigned padding = 0; padding <= 17; ++padding) {
+        const uint32_t start = build_tone(&g, padding, dsp_tone_left, dsp_tone_right);
+        const uint64_t target = start + TONE_END;
+        memset(&reference, 0, sizeof(reference));
+        CHECK(load(single, &g));
+        while (single->state.total_steps < target) {
+            CHECK(stream_call(single, 1, target, &reference));
+            covered |= stop_kind(&single->dsp);
+        }
+        CHECK(tone_matches(&reference, start, dsp_tone_left, dsp_tone_right, 0, 0, 0));
+        CHECK(!single->state.fault && !single->dsp.ram[(DSP_TONE_FAIL - RAM) / 4u]);
+        for (unsigned i = 0; i < COUNT(budgets); ++i) {
+            memset(&out, 0, sizeof(out));
+            CHECK(load(machine, &g) && stream_to(machine, budgets[i], target, &out));
+            CHECK(same_stream(&out, &reference) && same_machine(machine, single));
+        }
+    }
+    CHECK(covered & STOP_SLOT);
+    CHECK(covered & STOP_GROUP);
+    CHECK(covered & STOP_HANDLER);
+    CHECK(covered & STOP_WAITING_ON_SLOT);
+    CHECK(covered & STOP_WAITING_ON_GROUP);
+    jw_machine_destroy(single);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* Reset, or load, from the first stop showing all of `kind`: no DSP state is
+ * left, and the replay is a fresh machine's. */
+static int cleared_from(unsigned kind, int reload)
+{
+    static guest g;
+    static stream fresh_out, out;
+    static const jw_dsp zero;
+    jw_machine *fresh = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    const uint32_t start = build_tone(&g, 0, dsp_tone_left, dsp_tone_right);
+    const uint64_t target = start + TONE_END;
+    memset(&out, 0, sizeof(out));
+    memset(&fresh_out, 0, sizeof(fresh_out));
+    CHECK(fresh && machine && load(fresh, &g) && load(machine, &g));
+    CHECK(stream_to(fresh, 1000000, target, &fresh_out));
+    while ((stop_kind(&machine->dsp) & kind) != kind) {
+        CHECK(machine->state.total_steps < target);
+        CHECK(stream_call(machine, 1, target, &out));
+    }
+    CHECK(reload ? load(machine, &g) : jw_machine_reset(machine) == JW_OK);
+    CHECK(!memcmp(&machine->dsp, &zero, sizeof(zero)));
+    memset(&out, 0, sizeof(out));
+    CHECK(stream_to(machine, 1000000, target, &out));
+    CHECK(tone_matches(&out, start, dsp_tone_left, dsp_tone_right, 0, 0, 0));
+    CHECK(same_stream(&out, &fresh_out) && same_machine(machine, fresh));
+    jw_machine_destroy(fresh);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+static int tone_reset_and_load(void)
+{
+    /* Inside the handler the latch is still set; the other stop has a jump
+     * pending. */
+    static const unsigned kinds[2] = {STOP_HANDLER, STOP_SLOT};
+    for (unsigned i = 0; i < COUNT(kinds); ++i)
+        for (int reload = 0; reload < 2; ++reload)
+            if (cleared_from(kinds[i], reload)) {
+                fprintf(stderr, "%s:%d: kind %u reload %d\n", __FILE__, __LINE__, kinds[i], reload);
+                return 1;
+            }
+    return 0;
+}
+
+/* Two instances advanced in turn, each as it runs alone. */
+static int tone_instances(void)
+{
+    static guest guests[2];
+    static stream alone[2], out[2];
+    jw_machine *solo[2], *machine[2];
+    uint32_t start[2];
+    start[0] = build_tone(&guests[0], 3, dsp_tone_left, dsp_tone_right);
+    start[1] = build_tone(&guests[1], 11, dsp_tone_right, dsp_tone_left);
+    for (unsigned i = 0; i < 2; ++i) {
+        solo[i] = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+        machine[i] = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+        CHECK(solo[i] && machine[i] && load(solo[i], &guests[i]) && load(machine[i], &guests[i]));
+        CHECK(stream_to(solo[i], 1000000, start[i] + TONE_END, &alone[i]));
+    }
+    CHECK(tone_matches(&alone[0], start[0], dsp_tone_left, dsp_tone_right, 0, 0, 0));
+    CHECK(tone_matches(&alone[1], start[1], dsp_tone_right, dsp_tone_left, 0, 0, 0));
+    CHECK(memcmp(alone[0].samples, alone[1].samples, sizeof(alone[0].samples)));
+    while (machine[0]->state.total_steps < start[0] + TONE_END ||
+           machine[1]->state.total_steps < start[1] + TONE_END)
+        for (unsigned i = 0; i < 2; ++i)
+            if (machine[i]->state.total_steps < start[i] + TONE_END)
+                CHECK(stream_call(machine[i], 7, start[i] + TONE_END, &out[i]));
+    for (unsigned i = 0; i < 2; ++i) {
+        CHECK(same_stream(&out[i], &alone[i]) && same_machine(machine[i], solo[i]));
+        jw_machine_destroy(solo[i]);
+        jw_machine_destroy(machine[i]);
+    }
     return 0;
 }
 
@@ -1630,6 +1769,7 @@ int main(int argc, char **argv)
         transmit_stores()) return 1;
     if (multiply_vectors() || sequence_faults() || entry_after_group()) return 1;
     if (sound_interrupt_guest() || tone_pcm()) return 1;
+    if (tone_budgets() || tone_reset_and_load() || tone_instances()) return 1;
     if (polling_guest() || stopped_guests() || handoff_guest() || handoff_without_order() ||
         budgets_agree() ||
         interleaved_instances()) return 1;
