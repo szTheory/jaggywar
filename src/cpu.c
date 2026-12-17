@@ -857,23 +857,17 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
     } else if ((op&0xf1f8)==0x5048 || (op&0xf1f8)==0x5088 || (op&0xf1f8)==0x5188) {
         uint32_t q=n ? n : 8u,*a=address_register(s,r);
         *a=(op&0x100) ? *a-q : *a+q;
-    } else if ((op&0xf1ff)==0x50b9 || (op&0xf1f8)==0x5090 ||
-               (op&0xf0f8)==0x5068) {
-        /* These quick arithmetic memory operands read and write RAM only. */
-        const uint32_t size=(op&0x80) ? 4u : 2u;
-        uint32_t q=n ? n : 8u,v;
-        if (mode==EA_IND) *address=*address_register(s,r);
-        else {
-            const uint32_t width=mode==EA_DISP ? 2u : 4u;
-            *address=s->pc;
-            if (!mem_read_extent(m,*address,width)) return -1;
-            v=mem_read(m,*address,width);s->pc+=width;
-            *address=mode==EA_DISP ? *address_register(s,r)+sign_extend_word(v) : v;
-        }
-        if (!mem_extent(*address,size)) return -1;
-        v=mem_read(m,*address,size);
+    } else if (group==5 && (op&0x00c0)!=0x00c0 && jw_op_allows(mode,r,JW_EA_MEMORY_ALTERABLE)) {
+        /* ADDQ and SUBQ to memory (PRM section 4); RAM only. */
+        const uint32_t size=1u<<((op>>6)&3),q=n ? n : 8u;
+        jw_operand o;
+        uint32_t v;
+        int resolved=jw_op_resolve(m,s,mode,r,size,JW_EA_MEMORY_ALTERABLE,&o,address);
+        if (resolved<=0) return resolved<0 ? -1 : 0;
+        *address=o.address;
+        if (!jw_op_read(m,o.address,size,&v,address)) return -1;
         v=(op&0x100) ? subtract_extend(s,v,q,jw_op_mask(size)) : add_extend(s,v,q,jw_op_mask(size));
-        jw_writes_add(writes,*address,size,v);
+        if (!jw_op_write(writes,o.address,size,v,address)) return -1;
     } else if ((op&0xfff8)==0x0640 || (op&0xfff8)==0x0680) {
         uint32_t size=(op&0x80) ? 4u : 2u,mask=size==2 ? 65535u : UINT32_MAX,v;
         *address=pc+2;if (!mem_read_extent(m,*address,size)) return -1;
