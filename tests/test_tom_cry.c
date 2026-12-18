@@ -164,7 +164,8 @@ static int joystick_long_control(void)
 }
 
 /* TRM rev. 8 and SRM "SMODE": INTERNAL and WSEN run the 16-bit transmitter;
- * RISING, FALLING and EVERYWORD only enable interrupt requests. */static int serial_interrupt_enables(void)
+ * RISING, FALLING and EVERYWORD only enable interrupt requests. */
+static int serial_interrupt_enables(void)
 {
     const jw_config config = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM};
     const jw_input input = {{0, 0}};
