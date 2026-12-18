@@ -10,6 +10,8 @@ Apache-2.0 and no firmware, SDK, game or imported asset is needed.
 
 Guest word writes to JOYSTICK ($F14000) select low-eight row outputs; bit15 enables
 them. Word reads of JOYSTICK and JOYBUTS ($F14002) return active-low selected data.
+An aligned long read of $F14000 returns both words, (JOYSTICK << 16) | JOYBUTS; a
+long read of JOYBUTS stays refused. The long read is accepted on every profile.
 These register, strobe, pull-up and output-enable facts are described by the
 [Atari TRM revision8, pp.95–96](https://hillsoftware.com/files/atari/jaguar/jag_v8.pdf).
 The exact standard-pad matrix below is corroborated by the
@@ -33,8 +35,9 @@ reflect enabled row outputs. Bit0 is a fixed pull-up on profiles 1 to 4 and
 the [cartridge EEPROM](native-contract.md#cartridge-eeprom) data output on
 profile 5. No accessory behavior is inferred from it.
 
-JOYSTICK accepts only word writes with bit15, bit8 and low-eight selectors.
-Other bits/widths, JOYBUTS writes and unsupported reads fault before mutation.
+JOYSTICK accepts only word writes with bit15, bit8 and low-eight selectors, and
+word or aligned-long reads; the long read of JOYBUTS stays refused. Other
+bits/widths, JOYBUTS writes and unsupported reads fault before mutation.
 Bit8 is retained as an unqualified external mute latch; it will not mute raw
 serial samples before the external receiver. This does not qualify analog mute.
 

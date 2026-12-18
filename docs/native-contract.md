@@ -1260,8 +1260,9 @@ instruction and addressing-mode pair and the refusal cases.
 
 Instruction and word/long accesses are explicit big-endian RAM accesses, even aligned and completely
 inside 0..0x1fffff. Addresses above the 24-bit space are rejected, not masked.
-Selected TOM timer/interrupt, controller, OP video and serial-audio word-registers
-are additionally mapped. Profiles 2, 3 and 4 also accept a 16-bit write of any value
+Selected TOM timer/interrupt, controller, OP video and serial-audio registers
+are additionally mapped; the controller pair also accepts one aligned long read.
+Profiles 2, 3 and 4 also accept a 16-bit write of any value
 to 0xF00058 (BG) and a 32-bit write of zero to 0xF02114 (G_CTRL) and 0xF1A114
 (D_CTRL). The values are discarded. Other widths and values, reads and the
 diagnostic profile fault, and no background color or GPU behavior is modeled; on
@@ -1521,14 +1522,17 @@ Native refusal is exit 4; usage 2, host I/O/unavailable host 3, internal/harness
 ## Guest controller input
 
 Input availability now means the supported guest can word-write JOYSTICK and
-word-read JOYSTICK/JOYBUTS, rather than only inspect a software mask. The current
+word-read JOYSTICK/JOYBUTS, rather than only inspect a software mask. An aligned
+long read of `0xF14000` is accepted on every profile and returns
+`(JOYSTICK << 16) | JOYBUTS`; a long read of `0xF14002` stays refused. The current
 call's masks are visible to a bus read in that successful step; candidate pads
 commit only with actual work. Faulting instructions, zero-work and refused calls
 do not latch them. Reset/replacement clears private row/output and input latches.
 All21 standard controls on both ports use the independently checked active-low
 matrix in the [A/V diagnostic contract](av-diagnostic.md#standard-digital-matrix).
 Bit 0 of `$F14000` is a fixed pull-up on profiles 1 to 4 and the
-[EEPROM](#cartridge-eeprom) data output on profile 5.
+[EEPROM](#cartridge-eeprom) data output on profile 5; it is bit 16 of the aligned
+long read.
 Host mapping, physical timing and accessories remain unqualified.
 
 
