@@ -609,8 +609,9 @@ rejected(--wrong-family \"unknown or repeated family\" ${index})
 rejected(--misclassify class_mismatch ${index})
 ")
   endforeach()
-  # The breadth form rows are matched by the pairs of slices 1 to 5; the pairs of the
-  # exceptions slice are matched by the exception rows in the breadth audit.
+  # The breadth form rows are matched by the pairs of slices 1 to 5 and the MOVEM
+  # slice (7); the pairs of the exceptions slice are matched by the exception rows
+  # in the breadth audit.
   set(jw_breadth_slice_last 5)
   # The profile 4 pass over the profile 2 slices has its own deliberately wrong expectation.
   string(APPEND jw_slice_control_calls "rejected(--p4-wrong-pass wrong_expectation 0)\n")
@@ -620,6 +621,10 @@ rejected(--misclassify class_mismatch ${index})
       string(APPEND jw_drop_form_calls "rejected(--drop-form form_mismatch ${index})\n")
     endforeach()
   endif()
+  # The MOVEM slice also replays on profile 2 and its pairs are matched by breadth
+  # form rows, so it gets the same --drop-form control. Slice 6 is profile 4 and is
+  # not eligible.
+  string(APPEND jw_drop_form_calls "rejected(--drop-form form_mismatch 7)\n")
   file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/CpuCorpusControls.cmake" CONTENT "cmake_minimum_required(VERSION 3.20)
 # One control on one slice: the optional third argument aims it with --slice.
 function(rejected flag marker)
