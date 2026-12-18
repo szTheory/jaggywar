@@ -1065,9 +1065,9 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
     } else if (group==6) {
         uint32_t condition=(op>>8)&15,displacement=op&255;
         int taken, less = ((s->sr&8)!=0) != ((s->sr&2)!=0);
-        /* BPL and BMI have only their byte forms in this profile. */
-        if ((condition<2 || condition>7 || condition==6) && condition<12 &&
-            !((condition==10 || condition==11) && displacement)) return 0;
+        /* BNE, BVC, BVS, BT and BF stay outside this profile; BPL and BMI
+         * accept both their byte and 16-bit displacement forms. */
+        if (condition<2 || condition==6 || condition==8 || condition==9) return 0;
         if (!displacement) {
             *address=pc+2;if (!mem_read_extent(m,*address,2)) return -1;
             displacement=mem_read(m,*address,2);

@@ -8,7 +8,8 @@
  *
  * usage: jw-test-cpu-breadth [--expect-wrong | --wrong-form | --wrong-divs | --wrong-tas | --wrong-shift |
  *                             --wrong-immediate-ea | --wrong-jsr-pc | --wrong-cmpw |
- *                             --wrong-movem-d16 | --wrong-movem-store | --drop-form | --partial-commit]
+ *                             --wrong-movem-d16 | --wrong-movem-store | --wrong-bcc-word |
+ *                             --drop-form | --partial-commit]
  *        jw-test-cpu-breadth --audit [--source-dir DIR] [--build-dir DIR]
  *                            [--drop-flag | --duplicate-row | --hide-vector | --drop-digest |
  *                             --wrong-figure | --structure-only | --leave-pending |
@@ -1574,6 +1575,18 @@ static const row rows[] = {
     {.name = "movem.l D0/A7,2(A0): 0x11223344 at 0x1802 and 0x00008000 at 0x1806", .diagnostic = OPCODE,
      .words = {0x48e8, 0x8001, 0x0002}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1006,
      .ram_after = {{0x1802, 4, 0x11223344}, {0x1806, 4, 0x00008000}}},
+    /* BPL.W and BMI.W, PRM section 4 Bcc: the 16-bit displacement follows the
+     * opcode word (the byte form has a non-zero low byte). N is the only
+     * condition used, the flags are unchanged, and a not-taken branch resumes
+     * after the displacement word. */
+    {.name = "bmi.w taken: N set branches to 0x1012", .diagnostic = OPCODE,
+     .words = {0x6b00, 0x0010}, .sr = 0x2708, .sr_after = 0x2708, .pc_after = 0x1012},
+    {.name = "bmi.w not taken: N clear resumes at 0x1004", .diagnostic = OPCODE,
+     .words = {0x6b00, 0x0010}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1004},
+    {.name = "bpl.w taken: N clear branches to 0x1012", .diagnostic = OPCODE,
+     .words = {0x6a00, 0x0010}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1012},
+    {.name = "bpl.w not taken: N set resumes at 0x1004", .diagnostic = OPCODE,
+     .words = {0x6a00, 0x0010}, .sr = 0x2708, .sr_after = 0x2708, .pc_after = 0x1004},
 };
 
 /* Near misses that must fault in every profile: EXT accepts only the register
@@ -2067,6 +2080,26 @@ static int wrong_movem_store(jw_machine *m, jw_machine *before)
     checked.regs_after[0].value = 0x1820;
     if (!run_row(m, before, &checked, 2) || !run_row(m, before, &checked, 3)) return 0;
     fprintf(stderr, "wrong_expectation: movem-store\n");
+    return 1;
+}
+
+/* The BMI.W row against a wrong expectation: N is set, so the branch is taken
+ * to 0x1012 and a not-taken 0x1004 must not match. The correct expectation
+ * must hold on profiles 2 and 3 first, and the wrong one must not. */
+static int wrong_bcc_word(jw_machine *m, jw_machine *before)
+{
+    const row *found = NULL;
+    row checked;
+    size_t j;
+    for (j = 0; j < sizeof(rows)/sizeof(rows[0]); ++j)
+        if (rows[j].words[0] == 0x6b00) { found = &rows[j]; break; }
+    if (!found) return 2;
+    checked = *found;
+    for (uint32_t profile = 2; profile <= 3; ++profile)
+        if (run_row(m, before, &checked, profile)) return 2;
+    checked.pc_after = 0x1004;
+    if (!run_row(m, before, &checked, 2) || !run_row(m, before, &checked, 3)) return 0;
+    fprintf(stderr, "wrong_expectation: bcc-word\n");
     return 1;
 }
 
@@ -2597,11 +2630,13 @@ int main(int argc, char **argv)
     int wrong_cmpw_flag = argc == 2 && !strcmp(argv[1], "--wrong-cmpw");
     int wrong_movem = argc == 2 && !strcmp(argv[1], "--wrong-movem-d16");
     int wrong_movem_store_flag = argc == 2 && !strcmp(argv[1], "--wrong-movem-store");
+    int wrong_bcc_word_flag = argc == 2 && !strcmp(argv[1], "--wrong-bcc-word");
     int drop_form = argc == 2 && !strcmp(argv[1], "--drop-form");
     int dropped = -1;
     if (argc >= 2 && !strcmp(argv[1], "--audit")) return audit(argc, argv);
     CHECK(argc == 1 || expect_wrong || wrong_form || wrong_divs || wrong_tas || wrong_shift || drop_form || partial ||
-          wrong_immediate || wrong_jsr || wrong_cmpw_flag || wrong_movem || wrong_movem_store_flag);
+          wrong_immediate || wrong_jsr || wrong_cmpw_flag || wrong_movem || wrong_movem_store_flag ||
+          wrong_bcc_word_flag);
     other = malloc(sizeof(*other)); /* after the audit dispatch, which allocates its own */
     CHECK(other && jw_machine_create(&config, &m) == JW_OK);
     if (partial) return partial_commit(m, other);
@@ -2610,6 +2645,7 @@ int main(int argc, char **argv)
     if (wrong_cmpw_flag) return wrong_cmpw(m, other);
     if (wrong_movem) return wrong_movem_d16(m, other);
     if (wrong_movem_store_flag) return wrong_movem_store(m, other);
+    if (wrong_bcc_word_flag) return wrong_bcc_word(m, other);
     for (i = 0; i < sizeof(rows)/sizeof(rows[0]) && first_addx < 0; ++i)
         if (!strncmp(rows[i].name, "addx", 4)) first_addx = (int)i;
     CHECK(first_addx >= 0);

@@ -1001,6 +1001,8 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `roxrl`: #imm,Dn; Dn,Dn
 - `tas`: Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
 - `trapv`
+- `bplw`
+- `bmiw`
 - `trap`: #n
 - `chkw`: Dn,Dn; (An),Dn; (An)+,Dn; -(An),Dn; d16(An),Dn; d8(An,Xn),Dn; abs.w,Dn; abs.l,Dn; d16(PC),Dn; d8(PC,Xn),Dn; #imm,Dn
 - `movesr`: SR,Dn; SR,(An); SR,(An)+; SR,-(An); SR,d16(An); SR,d8(An,Xn); SR,abs.w; SR,abs.l
