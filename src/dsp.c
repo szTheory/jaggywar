@@ -97,6 +97,126 @@ static const jw_risc_variant *risc_variant_for(uint32_t variant)
     return variant == JW_RISC_GPU ? &jw_risc_gpu_variant : &jw_risc_dsp_variant;
 }
 
+/* The declarative columns of the per-variant opcode table. Shared rows keep
+ * executing through the one switch below; these name the rule each row
+ * carries so the table states the difference instead of hiding it in code. */
+enum {
+    FLAG_RESULT, FLAG_Z_ONLY, FLAG_UNCHANGED,
+    R1_SOURCE, R1_QUICK_1_32, R1_SIGNED_5, R1_ZERO, R1_SUBOP_0_1, R1_POINTER, R1_OFFSET,
+    IMM_NONE, IMM_TWO_WORDS_LOW_FIRST, IMM_SIGNED_5, IMM_QUICK_1_32
+};
+
+typedef struct jw_risc_op {
+    const char *name;
+    uint32_t handler;
+    uint32_t flags_rule;
+    uint32_t reg1_rule;
+    uint32_t immediate_rule;
+} jw_risc_op;
+
+/* One row per opcode number, generated into both variant tables from this
+ * single list. The six collisions are 32, 33, 42, 48, 62 and 63: each names a
+ * different instruction per variant and the GPU row is unimplemented until
+ * Phase 43. Every other row is shared and uses the DSP name and handler for
+ * both variants. The GPU six carry their documented rules (JagDox table); the
+ * shared rows carry the rules of the existing switch. */
+#define JW_RISC_OPCODES(X) \
+    X(0, "ADD", JW_RISC_HANDLER_SHARED, "ADD", JW_RISC_HANDLER_SHARED, FLAG_RESULT, R1_SOURCE, IMM_NONE) \
+    X(1, "ADDC", JW_RISC_HANDLER_SHARED, "ADDC", JW_RISC_HANDLER_SHARED, FLAG_RESULT, R1_SOURCE, IMM_NONE) \
+    X(2, "ADDQ", JW_RISC_HANDLER_SHARED, "ADDQ", JW_RISC_HANDLER_SHARED, FLAG_RESULT, R1_QUICK_1_32, IMM_QUICK_1_32) \
+    X(3, "ADDQT", JW_RISC_HANDLER_SHARED, "ADDQT", JW_RISC_HANDLER_SHARED, FLAG_UNCHANGED, R1_QUICK_1_32, IMM_QUICK_1_32) \
+    X(4, "SUB", JW_RISC_HANDLER_SHARED, "SUB", JW_RISC_HANDLER_SHARED, FLAG_RESULT, R1_SOURCE, IMM_NONE) \
+    X(5, "SUBC", JW_RISC_HANDLER_SHARED, "SUBC", JW_RISC_HANDLER_SHARED, FLAG_RESULT, R1_SOURCE, IMM_NONE) \
+    X(6, "SUBQ", JW_RISC_HANDLER_SHARED, "SUBQ", JW_RISC_HANDLER_SHARED, FLAG_RESULT, R1_QUICK_1_32, IMM_QUICK_1_32) \
+    X(7, "SUBQT", JW_RISC_HANDLER_SHARED, "SUBQT", JW_RISC_HANDLER_SHARED, FLAG_UNCHANGED, R1_QUICK_1_32, IMM_QUICK_1_32) \
+    X(8, "NEG", JW_RISC_HANDLER_SHARED, "NEG", JW_RISC_HANDLER_SHARED, FLAG_RESULT, R1_ZERO, IMM_NONE) \
+    X(9, "AND", JW_RISC_HANDLER_SHARED, "AND", JW_RISC_HANDLER_SHARED, FLAG_RESULT, R1_SOURCE, IMM_NONE) \
+    X(10, "OR", JW_RISC_HANDLER_SHARED, "OR", JW_RISC_HANDLER_SHARED, FLAG_RESULT, R1_SOURCE, IMM_NONE) \
+    X(11, "XOR", JW_RISC_HANDLER_SHARED, "XOR", JW_RISC_HANDLER_SHARED, FLAG_RESULT, R1_SOURCE, IMM_NONE) \
+    X(12, "NOT", JW_RISC_HANDLER_SHARED, "NOT", JW_RISC_HANDLER_SHARED, FLAG_RESULT, R1_ZERO, IMM_NONE) \
+    X(13, "BTST", JW_RISC_HANDLER_SHARED, "BTST", JW_RISC_HANDLER_SHARED, FLAG_RESULT, R1_SOURCE, IMM_NONE) \
+    X(14, "BSET", JW_RISC_HANDLER_SHARED, "BSET", JW_RISC_HANDLER_SHARED, FLAG_RESULT, R1_SOURCE, IMM_NONE) \
+    X(15, "BCLR", JW_RISC_HANDLER_SHARED, "BCLR", JW_RISC_HANDLER_SHARED, FLAG_RESULT, R1_SOURCE, IMM_NONE) \
+    X(16, "MULT", JW_RISC_HANDLER_SHARED, "MULT", JW_RISC_HANDLER_SHARED, FLAG_RESULT, R1_SOURCE, IMM_NONE) \
+    X(17, "IMULT", JW_RISC_HANDLER_SHARED, "IMULT", JW_RISC_HANDLER_SHARED, FLAG_RESULT, R1_SOURCE, IMM_NONE) \
+    X(18, "IMULTN", JW_RISC_HANDLER_SHARED, "IMULTN", JW_RISC_HANDLER_SHARED, FLAG_RESULT, R1_SOURCE, IMM_NONE) \
+    X(19, "RESMAC", JW_RISC_HANDLER_SHARED, "RESMAC", JW_RISC_HANDLER_SHARED, FLAG_UNCHANGED, R1_ZERO, IMM_NONE) \
+    X(20, "IMACN", JW_RISC_HANDLER_SHARED, "IMACN", JW_RISC_HANDLER_SHARED, FLAG_UNCHANGED, R1_SOURCE, IMM_NONE) \
+    X(21, "DIV", JW_RISC_HANDLER_SHARED, "DIV", JW_RISC_HANDLER_SHARED, FLAG_UNCHANGED, R1_SOURCE, IMM_NONE) \
+    X(22, "ABS", JW_RISC_HANDLER_SHARED, "ABS", JW_RISC_HANDLER_SHARED, FLAG_RESULT, R1_ZERO, IMM_NONE) \
+    X(23, "SH", JW_RISC_HANDLER_SHARED, "SH", JW_RISC_HANDLER_SHARED, FLAG_RESULT, R1_SOURCE, IMM_NONE) \
+    X(24, "SHLQ", JW_RISC_HANDLER_SHARED, "SHLQ", JW_RISC_HANDLER_SHARED, FLAG_RESULT, R1_QUICK_1_32, IMM_QUICK_1_32) \
+    X(25, "SHRQ", JW_RISC_HANDLER_SHARED, "SHRQ", JW_RISC_HANDLER_SHARED, FLAG_RESULT, R1_QUICK_1_32, IMM_QUICK_1_32) \
+    X(26, "SHA", JW_RISC_HANDLER_SHARED, "SHA", JW_RISC_HANDLER_SHARED, FLAG_RESULT, R1_SOURCE, IMM_NONE) \
+    X(27, "SHARQ", JW_RISC_HANDLER_SHARED, "SHARQ", JW_RISC_HANDLER_SHARED, FLAG_RESULT, R1_QUICK_1_32, IMM_QUICK_1_32) \
+    X(28, "ROR", JW_RISC_HANDLER_SHARED, "ROR", JW_RISC_HANDLER_SHARED, FLAG_RESULT, R1_SOURCE, IMM_NONE) \
+    X(29, "RORQ", JW_RISC_HANDLER_SHARED, "RORQ", JW_RISC_HANDLER_SHARED, FLAG_RESULT, R1_QUICK_1_32, IMM_QUICK_1_32) \
+    X(30, "CMP", JW_RISC_HANDLER_SHARED, "CMP", JW_RISC_HANDLER_SHARED, FLAG_RESULT, R1_SOURCE, IMM_NONE) \
+    X(31, "CMPQ", JW_RISC_HANDLER_SHARED, "CMPQ", JW_RISC_HANDLER_SHARED, FLAG_RESULT, R1_SIGNED_5, IMM_SIGNED_5) \
+    X(32, "SUBQMOD", JW_RISC_HANDLER_SHARED, "SAT8", JW_RISC_HANDLER_UNIMPLEMENTED, FLAG_Z_ONLY, R1_ZERO, IMM_NONE) \
+    X(33, "SAT16S", JW_RISC_HANDLER_SHARED, "SAT16", JW_RISC_HANDLER_UNIMPLEMENTED, FLAG_Z_ONLY, R1_ZERO, IMM_NONE) \
+    X(34, "MOVE", JW_RISC_HANDLER_SHARED, "MOVE", JW_RISC_HANDLER_SHARED, FLAG_UNCHANGED, R1_SOURCE, IMM_NONE) \
+    X(35, "MOVEQ", JW_RISC_HANDLER_SHARED, "MOVEQ", JW_RISC_HANDLER_SHARED, FLAG_UNCHANGED, R1_OFFSET, IMM_NONE) \
+    X(36, "MOVETA", JW_RISC_HANDLER_SHARED, "MOVETA", JW_RISC_HANDLER_SHARED, FLAG_UNCHANGED, R1_SOURCE, IMM_NONE) \
+    X(37, "MOVEFA", JW_RISC_HANDLER_SHARED, "MOVEFA", JW_RISC_HANDLER_SHARED, FLAG_UNCHANGED, R1_SOURCE, IMM_NONE) \
+    X(38, "MOVEI", JW_RISC_HANDLER_SHARED, "MOVEI", JW_RISC_HANDLER_SHARED, FLAG_UNCHANGED, R1_ZERO, IMM_TWO_WORDS_LOW_FIRST) \
+    X(39, "LOADB", JW_RISC_HANDLER_SHARED, "LOADB", JW_RISC_HANDLER_SHARED, FLAG_UNCHANGED, R1_SOURCE, IMM_NONE) \
+    X(40, "LOADW", JW_RISC_HANDLER_SHARED, "LOADW", JW_RISC_HANDLER_SHARED, FLAG_UNCHANGED, R1_SOURCE, IMM_NONE) \
+    X(41, "LOAD", JW_RISC_HANDLER_SHARED, "LOAD", JW_RISC_HANDLER_SHARED, FLAG_UNCHANGED, R1_SOURCE, IMM_NONE) \
+    X(42, "SAT32S", JW_RISC_HANDLER_SHARED, "LOADP", JW_RISC_HANDLER_UNIMPLEMENTED, FLAG_UNCHANGED, R1_POINTER, IMM_NONE) \
+    X(43, "LOAD (R14+n)", JW_RISC_HANDLER_SHARED, "LOAD (R14+n)", JW_RISC_HANDLER_SHARED, FLAG_UNCHANGED, R1_OFFSET, IMM_NONE) \
+    X(44, "LOAD (R15+n)", JW_RISC_HANDLER_SHARED, "LOAD (R15+n)", JW_RISC_HANDLER_SHARED, FLAG_UNCHANGED, R1_OFFSET, IMM_NONE) \
+    X(45, "STOREB", JW_RISC_HANDLER_SHARED, "STOREB", JW_RISC_HANDLER_SHARED, FLAG_UNCHANGED, R1_SOURCE, IMM_NONE) \
+    X(46, "STOREW", JW_RISC_HANDLER_SHARED, "STOREW", JW_RISC_HANDLER_SHARED, FLAG_UNCHANGED, R1_SOURCE, IMM_NONE) \
+    X(47, "STORE", JW_RISC_HANDLER_SHARED, "STORE", JW_RISC_HANDLER_SHARED, FLAG_UNCHANGED, R1_SOURCE, IMM_NONE) \
+    X(48, "MIRROR", JW_RISC_HANDLER_SHARED, "STOREP", JW_RISC_HANDLER_UNIMPLEMENTED, FLAG_UNCHANGED, R1_POINTER, IMM_NONE) \
+    X(49, "STORE (R14+n)", JW_RISC_HANDLER_SHARED, "STORE (R14+n)", JW_RISC_HANDLER_SHARED, FLAG_UNCHANGED, R1_OFFSET, IMM_NONE) \
+    X(50, "STORE (R15+n)", JW_RISC_HANDLER_SHARED, "STORE (R15+n)", JW_RISC_HANDLER_SHARED, FLAG_UNCHANGED, R1_OFFSET, IMM_NONE) \
+    X(51, "MOVE PC", JW_RISC_HANDLER_SHARED, "MOVE PC", JW_RISC_HANDLER_SHARED, FLAG_UNCHANGED, R1_ZERO, IMM_NONE) \
+    X(52, "JUMP", JW_RISC_HANDLER_SHARED, "JUMP", JW_RISC_HANDLER_SHARED, FLAG_UNCHANGED, R1_SOURCE, IMM_NONE) \
+    X(53, "JR", JW_RISC_HANDLER_SHARED, "JR", JW_RISC_HANDLER_SHARED, FLAG_UNCHANGED, R1_SIGNED_5, IMM_SIGNED_5) \
+    X(54, "MMULT", JW_RISC_HANDLER_SHARED, "MMULT", JW_RISC_HANDLER_SHARED, FLAG_RESULT, R1_SOURCE, IMM_NONE) \
+    X(55, "MTOI", JW_RISC_HANDLER_SHARED, "MTOI", JW_RISC_HANDLER_SHARED, FLAG_RESULT, R1_SOURCE, IMM_NONE) \
+    X(56, "NORMI", JW_RISC_HANDLER_SHARED, "NORMI", JW_RISC_HANDLER_SHARED, FLAG_RESULT, R1_SOURCE, IMM_NONE) \
+    X(57, "NOP", JW_RISC_HANDLER_SHARED, "NOP", JW_RISC_HANDLER_SHARED, FLAG_UNCHANGED, R1_ZERO, IMM_NONE) \
+    X(58, "LOAD (R14+Rs)", JW_RISC_HANDLER_SHARED, "LOAD (R14+Rs)", JW_RISC_HANDLER_SHARED, FLAG_UNCHANGED, R1_SOURCE, IMM_NONE) \
+    X(59, "LOAD (R15+Rs)", JW_RISC_HANDLER_SHARED, "LOAD (R15+Rs)", JW_RISC_HANDLER_SHARED, FLAG_UNCHANGED, R1_SOURCE, IMM_NONE) \
+    X(60, "STORE (R14+Rs)", JW_RISC_HANDLER_SHARED, "STORE (R14+Rs)", JW_RISC_HANDLER_SHARED, FLAG_UNCHANGED, R1_SOURCE, IMM_NONE) \
+    X(61, "STORE (R15+Rs)", JW_RISC_HANDLER_SHARED, "STORE (R15+Rs)", JW_RISC_HANDLER_SHARED, FLAG_UNCHANGED, R1_SOURCE, IMM_NONE) \
+    X(62, "none", JW_RISC_HANDLER_SHARED, "SAT24", JW_RISC_HANDLER_UNIMPLEMENTED, FLAG_Z_ONLY, R1_ZERO, IMM_NONE) \
+    X(63, "ADDQMOD", JW_RISC_HANDLER_SHARED, "PACK/UNPACK", JW_RISC_HANDLER_UNIMPLEMENTED, FLAG_UNCHANGED, R1_SUBOP_0_1, IMM_NONE)
+
+static const jw_risc_op dsp_ops[64] = {
+#define JW_RISC_DSP_ROW(opcode, dsp_name, dsp_handler, gpu_name, gpu_handler, flag_rule, reg1_rule, imm_rule) \
+    [opcode] = { dsp_name, dsp_handler, flag_rule, reg1_rule, imm_rule },
+    JW_RISC_OPCODES(JW_RISC_DSP_ROW)
+#undef JW_RISC_DSP_ROW
+};
+
+static const jw_risc_op gpu_ops[64] = {
+#define JW_RISC_GPU_ROW(opcode, dsp_name, dsp_handler, gpu_name, gpu_handler, flag_rule, reg1_rule, imm_rule) \
+    [opcode] = { gpu_name, gpu_handler, flag_rule, reg1_rule, imm_rule },
+    JW_RISC_OPCODES(JW_RISC_GPU_ROW)
+#undef JW_RISC_GPU_ROW
+};
+
+/* The one variant lookup of the step. No instruction case body consults the
+ * variant; only this and the row dispatch do. */
+static const jw_risc_op *risc_op_for(uint32_t variant, uint32_t opcode)
+{
+    return variant == JW_RISC_GPU ? &gpu_ops[opcode] : &dsp_ops[opcode];
+}
+
+const char *jw_risc_op_name(uint32_t variant, uint32_t opcode)
+{
+    return risc_op_for(variant, opcode)->name;
+}
+
+uint32_t jw_risc_op_handler(uint32_t variant, uint32_t opcode)
+{
+    return risc_op_for(variant, opcode)->handler;
+}
+
 static int risc_fault(jw_machine *machine, const jw_risc_variant *v, const jw_risc *p,
                       jw_fault kind, uint32_t address, uint32_t opcode, int opcode_valid)
 {
@@ -108,6 +228,21 @@ static int risc_fault(jw_machine *machine, const jw_risc_variant *v, const jw_ri
     s->fault_opcode = opcode;
     s->fault_opcode_valid = (uint32_t)opcode_valid;
     return 0;
+}
+
+/* The variant's own row. The GPU's six rows resolve to a name and fault as
+ * unimplemented until Phase 43 gives them semantics; the handler runs before
+ * any operand check, so reg1 never changes the fault. Only the fault record
+ * changes: the fault helper commits nothing else. */
+static int risc_variant_op(jw_machine *machine, jw_risc *p, const jw_risc_op *row,
+                           uint32_t pc, uint32_t op)
+{
+    switch (row->handler) {
+    case JW_RISC_HANDLER_UNIMPLEMENTED:
+    default:
+        return risc_fault(machine, risc_variant_for(p->variant), p,
+                          JW_FAULT_UNSUPPORTED_OPCODE, pc, op, 1);
+    }
 }
 
 /* Whether `address` starts `bytes` bytes of local RAM, `bytes` being a power of
@@ -259,13 +394,19 @@ int jw_risc_step(jw_machine *machine, jw_risc *p)
     op = word_at(p, pc);
     opcode = op >> 10; reg1 = (op >> 5) & 31u; reg2 = op & 31u;
     next = pc + 2u;
-    /* The manual forbids a jump after a jump, and MOVEI after a jump
-     * (pp.39-40). Refusing both after a jump that was not taken too is emulator
-     * policy. */
-    if (p->slot && (opcode == OP_JR || opcode == OP_JUMP || opcode == OP_MOVEI)) goto unsupported;
-    /* A group opened in a delay slot would continue at the jump target.
-     * Refusing that is emulator policy. */
-    if (p->slot && opcode == OP_IMULTN) goto unsupported;
+    /* One row per step from the per-variant table. A row that is not shared is
+     * the variant's own instruction: the GPU's six fault here until Phase 43.
+     * No instruction case body below consults the variant. */
+    {
+        const jw_risc_op *row = risc_op_for(p->variant, opcode);
+        if (row->handler != JW_RISC_HANDLER_SHARED)
+            return risc_variant_op(machine, p, row, pc, op);
+    }
+    /* The manual forbids a jump after a jump, MOVEI after a jump, MOVE PC in a
+     * delay slot and the multiply-accumulate group in one (pp.39-40). Refusing
+     * all of them after a jump that was not taken too is emulator policy. The
+     * set is the variant descriptor's, not the DSP's. */
+    if (p->slot && ((UINT64_C(1) << opcode) & v->illegal_in_slot)) goto unsupported;
 
     /* IMULTN and IMACN are atomic with the next instruction. The Technical
      * Reference Manual allows IMACN or RESMAC there (p.40), the amended
@@ -647,7 +788,7 @@ int jw_risc_step(jw_machine *machine, jw_risc *p)
     }
     case OP_JR:
     case OP_JUMP: {
-        if (!(JW_DSP_CONDITIONS >> reg2 & 1u)) goto unsupported;
+        if (!(v->condition_mask >> reg2 & 1u)) goto unsupported;
         /* JR takes a signed word offset from the next instruction, JUMP the
          * address in a register. The instruction after either runs before the
          * branch takes effect (pp.39-40). */

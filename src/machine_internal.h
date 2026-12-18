@@ -40,6 +40,11 @@ enum {
  * is the DSP. */
 #define JW_RISC_DSP UINT32_C(0)
 #define JW_RISC_GPU UINT32_C(1)
+/* The handler column of the per-variant opcode tables. A shared row falls
+ * through to the one instruction switch; any other id is the variant's own
+ * instruction. The GPU's six own rows fault as unimplemented until Phase 43. */
+#define JW_RISC_HANDLER_SHARED UINT32_C(0)
+#define JW_RISC_HANDLER_UNIMPLEMENTED UINT32_C(1)
 /* GPU registers and local RAM (TRM rev. 8 "Memory Map"): the register block
  * mirrors the DSP's at 0xf02100, and local RAM is 1024 longs from 0xf03000. */
 #define JW_GPU_REG_BASE UINT32_C(0xf02100)
@@ -124,6 +129,12 @@ struct jw_machine {
 /* One work step of one RISC instance. Returns 0 after recording a guest fault. */
 int jw_risc_run(jw_machine *machine, jw_risc *p);
 int jw_risc_step(jw_machine *machine, jw_risc *p);
+/* The resolved row of the per-variant 64-row opcode table. The name and handler
+ * accessors are the seam the differential test reads; jw_risc_write_flags
+ * applies the flags bits named by the instance's variant. */
+const char *jw_risc_op_name(uint32_t variant, uint32_t opcode);
+uint32_t jw_risc_op_handler(uint32_t variant, uint32_t opcode);
+void jw_risc_write_flags(jw_risc *p, uint32_t value);
 int jw_devices_active(const jw_machine *machine);
 int jw_devices_tick(jw_machine *machine, jw_advance_result *out);
 void jw_devices_reset(jw_machine *machine);
