@@ -1530,6 +1530,12 @@ static const row rows[] = {
     {.name = "cmp.w 4(A0),D0: 0x3344-0x7788 borrows, N and C set, V and X clear", .diagnostic = OPCODE,
      .words = {0xb068, 0x0004}, .sr = 0x2700, .sr_after = 0x2709, .pc_after = 0x1004,
      .ram = {{0x1804, 2, 0x7788}}},
+    {.name = "cmp.w D2,D0: equal operands set Z and clear N, V, C and X", .diagnostic = OPCODE,
+     .words = {0xb042}, .sr = 0x2700, .sr_after = 0x2704, .pc_after = 0x1002,
+     .regs = {{D0, 0x3344}, {D2, 0x3344}}},
+    {.name = "cmp.w D2,D0: 0x8000-0x0001 overflows to 0x7fff, V set and N, Z, C, X clear", .diagnostic = OPCODE,
+     .words = {0xb042}, .sr = 0x2700, .sr_after = 0x2702, .pc_after = 0x1002,
+     .regs = {{D0, 0x8000}, {D2, 0x0001}}},
     /* MOVEM.W/L d16(An),regs, PRM section 4: the displacement is relative to
      * An, the register list follows it, the word form sign-extends into the
      * full register and the base register keeps its value. */
