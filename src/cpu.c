@@ -302,14 +302,15 @@ static const struct { uint16_t opcode; uint8_t modes; } register_forms[] = {
     {0xc0c0,1<<EA_DN|1<<EA_DISP|1<<7},                             /* MULU.W */
     {0x80c0,1<<EA_DN|1<<7},                                        /* DIVU.W */
 };
-/* DIVU.W Dn,Dn. A zero divisor faults before any host division. On overflow Dn
- * is unchanged, N and V are set and Z and C are cleared. */
+/* DIVU.W Dn,Dn. A zero divisor faults at the instruction address before any
+ * host division. On overflow Dn is unchanged, N and V are set and Z and C are
+ * cleared. */
 static int divide_unsigned(jw_state *s, uint32_t n, uint32_t divisor,
-                           uint32_t *address, jw_fault *fault_kind)
+                           uint32_t instruction, uint32_t *address, jw_fault *fault_kind)
 {
     uint32_t dividend=s->d[n],quotient;
     if (!divisor) {
-        *address=s->pc-2;*fault_kind=JW_FAULT_DIVIDE_BY_ZERO;
+        *address=instruction;*fault_kind=JW_FAULT_DIVIDE_BY_ZERO;
         return -1;
     }
     if ((dividend>>16)>=divisor) {
@@ -324,6 +325,9 @@ static int divide_unsigned(jw_state *s, uint32_t n, uint32_t divisor,
 static int register_step(const jw_machine *m, jw_state *s, uint32_t op,
                          uint32_t *address, jw_writes *writes, jw_fault *fault_kind)
 {
+    /* The instruction address, before any extension word is consumed, so a
+     * divide-by-zero reports the instruction and not its source word. */
+    const uint32_t instruction=s->pc-2;
     uint32_t form=op&0xf1c0,n=(op>>9)&7,r=op&7,mode=(op>>3)&7,v;
     /* CMP with an immediate effective address has a different encoding than CMPI. */
     if ((op&0xf1ff)==0xb03c || (op&0xf1ff)==0xb07c || (op&0xf1ff)==0xb0bc) {
@@ -390,7 +394,7 @@ static int register_step(const jw_machine *m, jw_state *s, uint32_t op,
     case 0xc0c0:
         s->d[n]=(s->d[n]&UINT32_C(0xffff))*v;
         jw_move_flags(s,s->d[n],UINT32_C(0x80000000));break;
-    case 0x80c0: return divide_unsigned(s,n,v,address,fault_kind);
+    case 0x80c0: return divide_unsigned(s,n,v,instruction,address,fault_kind);
     default: {
         uint32_t a=*address_register(s,n);
         jw_arithmetic_flags(s,a,v,a-v,mask,1);break;

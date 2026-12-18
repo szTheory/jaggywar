@@ -1626,6 +1626,10 @@ static const failure failures[] = {
      .fault = JW_FAULT_DIVIDE_BY_ZERO, .address = 0x1000},
     {.name = "divs.w (A1)+,D0 with a zero divisor leaves A1 unchanged", .words = {0x81d9},
      .fault = JW_FAULT_DIVIDE_BY_ZERO, .address = 0x1000},
+    /* The immediate form advances PC by two while reading the source word; the
+     * fault must still report the instruction address, not the source word. */
+    {.name = "divu.w #0,D0 with a zero divisor faults at the instruction", .words = {0x80fc, 0x0000},
+     .fault = JW_FAULT_DIVIDE_BY_ZERO, .address = 0x1000},
     {.name = "divs.w (A0),D0 from outside RAM", .words = {0x81d0}, .regs = {{A0, 0x200000}},
      .fault = JW_FAULT_ADDRESS, .address = 0x200000},
     /* Read-modify-write destinations are RAM only: a device address faults with
