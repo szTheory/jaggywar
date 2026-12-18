@@ -598,6 +598,49 @@ static int stores(uint16_t word, uint32_t address, uint32_t at, uint32_t before,
     return matched;
 }
 
+/* As access_runs(), with the instruction and its spin at `pc` instead of the
+ * start of local RAM, so a fixture long at the first local-RAM long survives. */
+static int access_runs_at(jw_machine *machine, uint16_t word, uint32_t address, uint32_t data,
+                          uint32_t pc)
+{
+    machine->dsp.r[1] = address;
+    machine->dsp.r[2] = data;
+    machine->dsp.flags = ALL_FLAGS;
+    machine->dsp.pc = pc;
+    poke(machine, pc, word);
+    if (!reaches_spin(machine, 1, pc + 2) || machine->dsp.r[1] != address ||
+        machine->dsp.flags != ALL_FLAGS)
+        return 0;
+    account(word);
+    return 1;
+}
+
+static int loads_at(uint16_t word, uint32_t address, uint32_t at, uint32_t before, uint32_t result,
+                    uint32_t pc)
+{
+    jw_machine *machine = vector_machine();
+    int matched;
+    if (!machine) return 0;
+    set_long(machine, at, before);
+    matched = access_runs_at(machine, word, address, 0xffffffffu, pc) &&
+        machine->dsp.r[2] == result && long_at(machine, at) == before;
+    jw_machine_destroy(machine);
+    return matched;
+}
+
+static int stores_at(uint16_t word, uint32_t address, uint32_t at, uint32_t before, uint32_t after,
+                     uint32_t pc)
+{
+    jw_machine *machine = vector_machine();
+    int matched;
+    if (!machine) return 0;
+    set_long(machine, at, before);
+    matched = access_runs_at(machine, word, address, 0x11223344u, pc) &&
+        machine->dsp.r[2] == 0x11223344u && long_at(machine, at) == after;
+    jw_machine_destroy(machine);
+    return matched;
+}
+
 typedef struct access {
     uint16_t word;
     uint32_t address, at, before, after; /* `after` is R2 for a load */
@@ -720,9 +763,6 @@ static int memory_faults(void)
     for (unsigned i = 0; i < COUNT(all); ++i) {
         /* Just past main DRAM; there is no mirror (emulator policy). */
         CHECK(access_faults(all[i], 0x200000, 0x11223344u));
-        /* Local RAM off a long boundary: emulator policy. */
-        CHECK(access_faults(all[i], 0xf1b801, 0x11223344u));
-        CHECK(access_faults(all[i], 0xf1b802, 0x11223344u));
     }
     /* A word on an odd address and a long off a long boundary (TRM pp.103,
      * 107 require the alignment; faulting is emulator policy). */
@@ -752,6 +792,54 @@ static int memory_faults(void)
     /* No cartridge was handed to this machine. */
     CHECK(access_faults(LOADB_1_2, 0x800000, 0));
     CHECK(access_faults(LOAD_1_2, 0x800000, 0));
+    return 0;
+}
+
+/* A local-RAM access at any width reads or writes the aligned long. The 32-bit
+ * internal transfer is TRM pp.103, 107; ignoring the low two address bits is
+ * emulator policy. */
+static int local_off_boundary(void)
+{
+    /* LOADB at offsets 1-3, LOADW at offsets 1-2 and LOAD at offset 1 all see
+     * the whole long. */
+    CHECK(loads(LOADB_1_2, 0xf1b311u, 0xf1b310u, 0x11223344u, 0x11223344u));
+    CHECK(loads(LOADB_1_2, 0xf1b312u, 0xf1b310u, 0x11223344u, 0x11223344u));
+    CHECK(loads(LOADB_1_2, 0xf1b313u, 0xf1b310u, 0x11223344u, 0x11223344u));
+    CHECK(loads(LOADW_1_2, 0xf1b311u, 0xf1b310u, 0x11223344u, 0x11223344u));
+    CHECK(loads(LOADW_1_2, 0xf1b312u, 0xf1b310u, 0x11223344u, 0x11223344u));
+    CHECK(loads(LOAD_1_2, 0xf1b311u, 0xf1b310u, 0x11223344u, 0x11223344u));
+    /* The width suffix does not narrow a store: the full register lands. */
+    CHECK(stores(STOREB_2_AT_1, 0xf1b311u, 0xf1b310u, 0x89abcdefu, 0x11223344u));
+    CHECK(stores(STOREW_2_AT_1, 0xf1b312u, 0xf1b310u, 0x89abcdefu, 0x11223344u));
+    CHECK(stores(STORE_2_AT_1, 0xf1b311u, 0xf1b310u, 0x89abcdefu, 0x11223344u));
+    /* The first long is reached from its upper bytes; the instruction and its
+     * spin sit clear of it. */
+    CHECK(loads_at(LOADB_1_2, 0xf1b001u, 0xf1b000u, 0x01234567u, 0x01234567u, RAM + 0x100u));
+    CHECK(loads_at(LOADW_1_2, 0xf1b002u, 0xf1b000u, 0x01234567u, 0x01234567u, RAM + 0x100u));
+    CHECK(stores_at(STORE_2_AT_1, 0xf1b001u, 0xf1b000u, 0x89abcdefu, 0x11223344u, RAM + 0x100u));
+    /* The last long is reached from its upper bytes; one past either end still
+     * faults. */
+    CHECK(loads(LOADB_1_2, 0xf1cfffu, 0xf1cffcu, 0x01234567u, 0x01234567u));
+    CHECK(loads(LOAD_1_2, 0xf1cfffu, 0xf1cffcu, 0x01234567u, 0x01234567u));
+    CHECK(access_faults(LOADB_1_2, 0xf1d000u, 0));
+    CHECK(access_faults(LOADB_1_2, 0xf1afffu, 0));
+    return 0;
+}
+
+/* The measured faulting load: 0x9e71 = LOADB R17,(R19) with R19 = 0xf1b311
+ * and the aligned long 0x00000000. It must load zero, not fault. */
+static int faulting_load(void)
+{
+    jw_machine *machine = vector_machine();
+    CHECK(machine);
+    machine->dsp.r[19] = 0xf1b311u;
+    machine->dsp.r[17] = 0xffffffffu;
+    machine->dsp.ram[0x310 / 4] = 0x00000000u;
+    poke(machine, RAM, 0x9e71u);
+    CHECK(reaches_spin(machine, 1, RAM + 2));
+    CHECK(machine->dsp.r[17] == 0);
+    account(0x9e71u);
+    jw_machine_destroy(machine);
     return 0;
 }
 
@@ -957,8 +1045,8 @@ static int slot_accesses(void)
 static int memory(void)
 {
     return plain_accesses() || store_neighbors() || flags_accesses() || host_sees_copy() ||
-        memory_faults() || cartridge_accesses() || indexed_accesses() || indexed_faults() ||
-        indexed_bank() || slot_accesses();
+        local_off_boundary() || faulting_load() || memory_faults() || cartridge_accesses() ||
+        indexed_accesses() || indexed_faults() || indexed_bank() || slot_accesses();
 }
 
 /* ---- math: multiply, accumulate, saturate, divide, modulo and matrix ----

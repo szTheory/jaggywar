@@ -523,10 +523,14 @@ static int dsp_step(jw_machine *machine)
         const uint32_t width = opcode == OP_LOADB || opcode == OP_STOREB ? 1u
             : opcode == OP_LOADW || opcode == OP_STOREW ? 2u : 4u;
         address = data_address(r, opcode, reg1);
-        if (local(address, 4)) {
-            /* Local RAM is 32 bits wide at every width (pp.103, 107). Refusing
-             * an address off a long boundary is emulator policy. */
-            uint32_t *word = &d->ram[(address - JW_DSP_RAM_BASE) / 4u];
+        const uint32_t aligned = address & ~3u;
+        if (local(aligned, 4)) {
+            /* Local RAM is 32 bits wide at every width (TRM pp.103, 107; the
+             * GPU local-memory long-only rule on p.37 applies through p.98).
+             * Neither manual defines the low two address bits, so ignoring
+             * them is emulator policy, as the pinned reference does with
+             * DSPReadLong(RM & ~3). */
+            uint32_t *word = &d->ram[(aligned - JW_DSP_RAM_BASE) / 4u];
             if (store) *word = r[reg2];
             else r[reg2] = *word;
         } else if (!(address & (width - 1u)) &&
