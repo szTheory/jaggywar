@@ -24,6 +24,10 @@ void jw_devices_reset(jw_machine *machine)
 {
     memset(&machine->devices,0,sizeof(machine->devices));
     memset(&machine->dsp,0,sizeof(machine->dsp));
+    /* The GPU instance is zeroed whole before it is tagged, so a reset machine
+     * and a freshly loaded one agree byte for byte. */
+    memset(&machine->gpu,0,sizeof(machine->gpu));
+    machine->gpu.variant = JW_RISC_GPU;
 }
 
 /* The opt-in handoff stores the TOM startup timing words. A longword on the

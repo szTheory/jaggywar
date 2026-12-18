@@ -36,6 +36,22 @@ enum {
 #define JW_LTXD_ADDRESS UINT32_C(0xf1a148)
 #define JW_RTXD_ADDRESS UINT32_C(0xf1a14c)
 
+/* The RISC variants share one interpreter. JW_RISC_DSP is 0 so a zeroed instance
+ * is the DSP. */
+#define JW_RISC_DSP UINT32_C(0)
+#define JW_RISC_GPU UINT32_C(1)
+/* GPU registers and local RAM (TRM rev. 8 "Memory Map"): the register block
+ * mirrors the DSP's at 0xf02100, and local RAM is 1024 longs from 0xf03000. */
+#define JW_GPU_REG_BASE UINT32_C(0xf02100)
+#define JW_GPU_END_ADDRESS UINT32_C(0xf0210c)
+#define JW_GPU_PC_ADDRESS UINT32_C(0xf02110)
+#define JW_GPU_CTRL_ADDRESS UINT32_C(0xf02114)
+#define JW_GPU_RAM_BASE UINT32_C(0xf03000)
+#define JW_GPU_RAM_WORDS UINT32_C(1024)
+/* GPU instructions executed in one work step; the DSP's count, as emulator
+ * policy. */
+#define JW_GPU_INSTRUCTIONS_PER_STEP 9u
+
 typedef struct jw_profile_desc {
     uint32_t id;
     const char *name;
@@ -66,25 +82,31 @@ typedef struct jw_devices {
     jw_eeprom eeprom;   /* cartridge EEPROM serial state */
 } jw_devices;
 
-/* JERRY DSP state. Every member is uint32_t, so there is no padding. flags
- * holds Z in bit 0, C in bit 1 and N in bit 2 (TRM rev. 8 p.108). slot is 1
- * after a jump that was not taken, 2 after a taken one and 0 otherwise. imask,
- * enable and latch are 0 or 1: the interrupt mask, the sound interrupt enable
- * and its pending latch (pp.108-111). ALU results overwrite flags, so these
- * are kept apart from it. The multiply-accumulate sum is 40 bits: acc is its
- * low 32 and the low 8 bits of acc_hi its top (p.99). mac is 1 while an IMULTN
- * group is open. mtxc and mtxa are D_MTXC and, as an offset into local RAM,
- * D_MTXA; mod is D_MOD, divctrl D_DIVCTRL and remain D_REMAIN (pp.109, 111).
- * last_ls is 1 when the last instruction executed was a load or store outside
- * a delay slot and no interrupt entry has followed it (p.42; the exceptions
- * are emulator policy). r is register bank 0 and bank1 the other; regpage is
- * D_FLAGS bit 14 (pp.42-43). */
-typedef struct jw_dsp {
+/* JERRY DSP and TOM GPU RISC state. One type serves both variants; `variant`
+ * selects the behavior descriptor. Every member is uint32_t, so there is no
+ * padding and whole-instance comparison is exact. flags holds Z in bit 0, C in
+ * bit 1 and N in bit 2 (TRM rev. 8 p.108). slot is 1 after a jump that was not
+ * taken, 2 after a taken one and 0 otherwise. imask, enable and latch are 0 or
+ * 1: the interrupt mask, the sound interrupt enable and its pending latch
+ * (pp.108-111). ALU results overwrite flags, so these are kept apart from it.
+ * The multiply-accumulate sum is 40 bits: acc is its low 32 and the low 8 bits
+ * of acc_hi its top (p.99). mac is 1 while an IMULTN group is open. mtxc and
+ * mtxa are D_MTXC and, as an offset into local RAM, D_MTXA; mod is D_MOD,
+ * divctrl D_DIVCTRL and remain D_REMAIN (pp.109, 111). last_ls is 1 when the
+ * last instruction executed was a load or store outside a delay slot and no
+ * interrupt entry has followed it (p.42; the exceptions are emulator policy). r
+ * is register bank 0 and bank1 the other; regpage is D_FLAGS bit 14
+ * (pp.42-43). int_ena and int_latch are the GPU's five interrupt enables and
+ * latches; they stay zero on the DSP. ram is sized for the DSP's 2048 longs;
+ * the GPU uses its first JW_GPU_RAM_WORDS. variant is last. */
+typedef struct jw_risc {
     uint32_t r[32], pc, flags, go, slot, target, data_org, imask, enable, latch, acc, mac;
     uint32_t bank1[32], regpage;
     uint32_t acc_hi, mtxc, mtxa, mod, divctrl, remain, last_ls;
+    uint32_t int_ena[5], int_latch[5];
     uint32_t ram[JW_DSP_RAM_WORDS];
-} jw_dsp;
+    uint32_t variant;
+} jw_risc;
 
 struct jw_machine {
     uint32_t profile_id;
@@ -92,14 +114,16 @@ struct jw_machine {
     uint32_t handoff_header_bytes;
     jw_state state;
     jw_devices devices;
-    jw_dsp dsp;
+    jw_risc dsp;
+    jw_risc gpu;
     /* Outside jw_devices: the cells persist across reset. */
     uint16_t eeprom_cells[JW_EEPROM_WORDS];
     uint8_t ram[JW_ARENA_BYTES];
     uint8_t payload[JW_MAX_PAYLOAD_BYTES];
 };
-/* One work step of the DSP. Returns 0 after recording a guest fault. */
-int jw_dsp_run(jw_machine *machine);
+/* One work step of one RISC instance. Returns 0 after recording a guest fault. */
+int jw_risc_run(jw_machine *machine, jw_risc *p);
+int jw_risc_step(jw_machine *machine, jw_risc *p);
 int jw_devices_active(const jw_machine *machine);
 int jw_devices_tick(jw_machine *machine, jw_advance_result *out);
 void jw_devices_reset(jw_machine *machine);

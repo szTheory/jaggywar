@@ -911,7 +911,7 @@ static int access_while_running(void)
 
 static int access_while_idle(void)
 {
-    static jw_dsp before;
+    static jw_risc before;
     jw_machine *machine = vector_machine();
     CHECK(machine);
     machine->dsp.go = 0;
@@ -960,7 +960,7 @@ static int latch_across_serial_writes(void)
 static int restart_reset_and_load(void)
 {
     static guest g;
-    static const jw_dsp zero;
+    static const jw_risc zero;
     uint32_t registers[32];
     jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
     build_polling(&g);
@@ -1674,7 +1674,7 @@ static const struct {
     {0x5014, 0x11223344u}
 };
 
-static int full_bank1_filled(const jw_dsp *d)
+static int full_bank1_filled(const jw_risc *d)
 {
     for (unsigned i = 0; i < 32; ++i)
         if (d->bank1[i]) return 1;
@@ -1791,7 +1791,7 @@ enum {
     STOP_WAITING_ON_SLOT = 8, STOP_WAITING_ON_GROUP = 16
 };
 
-static unsigned stop_kind(const jw_dsp *d)
+static unsigned stop_kind(const jw_risc *d)
 {
     const int waiting = d->latch && !d->imask;
     return (d->slot ? STOP_SLOT : 0u) | (d->mac ? STOP_GROUP : 0u) |
@@ -1844,7 +1844,7 @@ static int cleared_from(unsigned kind, int reload)
 {
     static guest g;
     static stream fresh_out, out;
-    static const jw_dsp zero;
+    static const jw_risc zero;
     jw_machine *fresh = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
     jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
     const uint32_t start = build_tone(&g, 0, dsp_tone_left, dsp_tone_right);

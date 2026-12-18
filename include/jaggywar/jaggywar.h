@@ -95,6 +95,7 @@ typedef enum jw_fault {
 /* Values of jw_state.fault_processor. */
 #define JW_PROCESSOR_68000 UINT32_C(0)
 #define JW_PROCESSOR_DSP UINT32_C(1)
+#define JW_PROCESSOR_GPU UINT32_C(2)
 
 typedef struct jw_tom_state {
     uint32_t pit0, pit1, pending, enabled, priority_restored;

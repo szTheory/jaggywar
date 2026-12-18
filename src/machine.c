@@ -524,7 +524,7 @@ jw_status jw_machine_advance(jw_machine *machine, uint32_t steps, const jw_input
                 /* The DSP runs after the 68000 action, so a start written in
                  * this step executes in it. This order is emulator policy. A
                  * DSP fault keeps the counted step and ticks no device. */
-                if (machine->dsp.go && !jw_dsp_run(machine)) {
+                if (machine->dsp.go && !jw_risc_run(machine, &machine->dsp)) {
                     out->status = JW_GUEST_FAULT; out->stop_reason = JW_STOP_GUEST_FAULT; break;
                 }
                 tom_tick(&machine->state.tom, timer_restarted);

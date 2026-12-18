@@ -43,12 +43,67 @@ enum {
 /* The condition codes the manual defines; it reserves the others (p.41). */
 #define JW_DSP_CONDITIONS UINT32_C(0x87700777)
 
-static int dsp_fault(jw_machine *machine, jw_fault kind, uint32_t address, uint32_t opcode, int opcode_valid)
+/* The variant descriptor carries what differs between the DSP and the GPU: the
+ * local-RAM window, the D_END status address, the work-step quantum, the flag
+ * bit positions and the fault processor. It is static const and never stored in
+ * an instance, so jw_risc stays all uint32_t. The per-variant opcode tables
+ * arrive in Plan 02. */
+typedef struct jw_risc_variant {
+    uint32_t fault_processor;
+    uint32_t ram_base, ram_words;
+    uint32_t end_address;
+    uint32_t instructions_per_step;
+    uint32_t flags_result_mask;
+    uint32_t flags_imask_bit, flags_regpage_bit;
+    uint32_t flags_enable_bit, flags_latch_clear_bit;
+    uint32_t flags_int_ena_first, flags_int_clr_first, flags_dmaen_bit;
+    uint32_t flags_accepted_mask;
+    uint32_t condition_mask;
+    uint64_t illegal_in_slot;
+    uint32_t has_sound_interrupt;
+} jw_risc_variant;
+
+/* MOVEI, IMULTN, MOVE PC, JR and JUMP may not run in a delay slot (p.40). */
+#define JW_RISC_ILLEGAL_IN_SLOT (UINT64_C(1) << 18 | UINT64_C(1) << 38 | UINT64_C(1) << 51 | \
+    UINT64_C(1) << 52 | UINT64_C(1) << 53 | UINT64_C(1) << 54)
+
+static const jw_risc_variant jw_risc_dsp_variant = {
+    JW_PROCESSOR_DSP, JW_DSP_RAM_BASE, JW_DSP_RAM_WORDS, JW_DSP_END_ADDRESS,
+    JW_DSP_INSTRUCTIONS_PER_STEP,
+    0x7u, 3u, 14u, 5u, 10u,
+    4u, 9u, 15u,
+    JW_DSP_FLAGS_MASK,
+    JW_DSP_CONDITIONS,
+    JW_RISC_ILLEGAL_IN_SLOT,
+    1u
+};
+
+static const jw_risc_variant jw_risc_gpu_variant = {
+    JW_PROCESSOR_GPU, JW_GPU_RAM_BASE, JW_GPU_RAM_WORDS, JW_GPU_END_ADDRESS,
+    JW_GPU_INSTRUCTIONS_PER_STEP,
+    0x7u, 3u, 14u, 5u, 10u,
+    4u, 9u, 15u,
+    /* The GPU layout names INT_ENA0-4 (4-8), INT_CLR0-4 (9-13) and DMAEN (15). */
+    UINT32_C(0x7fff),
+    JW_DSP_CONDITIONS,
+    /* The GPU's illegal-in-slot set is the DSP's this phase; Phase 43 re-derives
+     * it from the manual. No GPU execution reaches it until then. */
+    JW_RISC_ILLEGAL_IN_SLOT,
+    0u
+};
+
+static const jw_risc_variant *risc_variant_for(uint32_t variant)
+{
+    return variant == JW_RISC_GPU ? &jw_risc_gpu_variant : &jw_risc_dsp_variant;
+}
+
+static int risc_fault(jw_machine *machine, const jw_risc_variant *v, const jw_risc *p,
+                      jw_fault kind, uint32_t address, uint32_t opcode, int opcode_valid)
 {
     jw_state *s = &machine->state;
     s->fault = kind;
-    s->fault_processor = JW_PROCESSOR_DSP;
-    s->fault_pc = machine->dsp.pc;
+    s->fault_processor = v->fault_processor;
+    s->fault_pc = p->pc;
     s->fault_address = address;
     s->fault_opcode = opcode;
     s->fault_opcode_valid = (uint32_t)opcode_valid;
@@ -57,16 +112,17 @@ static int dsp_fault(jw_machine *machine, jw_fault kind, uint32_t address, uint3
 
 /* Whether `address` starts `bytes` bytes of local RAM, `bytes` being a power of
  * two and the required alignment. The subtraction wraps below the base. */
-static int local(uint32_t address, uint32_t bytes)
+static int local(const jw_risc_variant *v, uint32_t address, uint32_t bytes)
 {
-    return !(address & (bytes - 1u)) && address - JW_DSP_RAM_BASE <= 4u * JW_DSP_RAM_WORDS - bytes;
+    return !(address & (bytes - 1u)) && address - v->ram_base <= 4u * v->ram_words - bytes;
 }
 
 /* With BIG_INSTR the word at the lower address is the high half (p.60). */
-static uint32_t word_at(const jw_dsp *dsp, uint32_t address)
+static uint32_t word_at(const jw_risc *p, uint32_t address)
 {
-    const uint32_t offset = address - JW_DSP_RAM_BASE;
-    return (dsp->ram[offset / 4u] >> (offset & 2u ? 0 : 16)) & 0xffffu;
+    const jw_risc_variant *v = risc_variant_for(p->variant);
+    const uint32_t offset = address - v->ram_base;
+    return (p->ram[offset / 4u] >> (offset & 2u ? 0 : 16)) & 0xffffu;
 }
 
 static uint32_t result_flags(uint32_t result, int carry)
@@ -110,15 +166,15 @@ static uint32_t product(uint32_t a, uint32_t b)
 
 /* The 40-bit accumulator in the low bits of 64, so that adding wraps without
  * overflowing (p.99). */
-static uint64_t accumulator(const jw_dsp *d)
+static uint64_t accumulator(const jw_risc *p)
 {
-    return (uint64_t)d->acc_hi << 32 | d->acc;
+    return (uint64_t)p->acc_hi << 32 | p->acc;
 }
 
-static void set_accumulator(jw_dsp *d, uint64_t value)
+static void set_accumulator(jw_risc *p, uint64_t value)
 {
-    d->acc = (uint32_t)value;
-    d->acc_hi = (uint32_t)(value >> 32) & 0xffu;
+    p->acc = (uint32_t)value;
+    p->acc_hi = (uint32_t)(value >> 32) & 0xffu;
 }
 
 static uint64_t sign_extended(uint32_t value)
@@ -146,14 +202,15 @@ static uint32_t data_address(const uint32_t *r, uint32_t opcode, uint32_t reg1)
 
 /* IMASK can only be cleared here, and only a set clear bit drops the latch. The
  * manual warns that a flags write takes effect late in the pipeline; applying
- * it at once is emulator policy. */
-static void write_flags(jw_dsp *d, uint32_t value)
+ * it at once is emulator policy. The descriptor supplies the bit positions; the
+ * writer still applies only the DSP's set of effects this phase. */
+static void write_flags(const jw_risc_variant *v, jw_risc *p, uint32_t value)
 {
-    d->flags = value & (DSP_Z | DSP_C | DSP_N);
-    if (!(value & DSP_IMASK)) d->imask = 0;
-    d->enable = value & DSP_ENABLE ? 1u : 0u;
-    d->regpage = value & DSP_REGPAGE ? 1u : 0u;
-    if (value & DSP_CLEAR_LATCH) d->latch = 0;
+    p->flags = value & v->flags_result_mask;
+    if (!(value & (UINT32_C(1) << v->flags_imask_bit))) p->imask = 0;
+    p->enable = value & (UINT32_C(1) << v->flags_enable_bit) ? 1u : 0u;
+    p->regpage = value & (UINT32_C(1) << v->flags_regpage_bit) ? 1u : 0u;
+    if (value & (UINT32_C(1) << v->flags_latch_clear_bit)) p->latch = 0;
 }
 
 /* Interrupt entry (pp.38-39): push the last executed address, set IMASK and
@@ -162,66 +219,67 @@ static void write_flags(jw_dsp *d, uint32_t value)
  * that the handler's add of 2 returns to the target. The manuals say the
  * interrupt corrupts R30, so no handler may rely on it; leaving it unchanged is
  * emulator policy. */
-static int enter_interrupt(jw_machine *machine)
+static int enter_interrupt(jw_machine *machine, const jw_risc_variant *v, jw_risc *p)
 {
-    jw_dsp *d = &machine->dsp;
-    const uint32_t stack = d->r[31] - 4u;
-    if (!local(stack, 4)) return dsp_fault(machine, JW_FAULT_ADDRESS, stack, 0, 0);
-    d->ram[(stack - JW_DSP_RAM_BASE) / 4u] = d->pc - 2u;
-    d->r[31] = stack;
-    d->imask = 1;
+    const uint32_t stack = p->r[31] - 4u;
+    if (!local(v, stack, 4)) return risc_fault(machine, v, p, JW_FAULT_ADDRESS, stack, 0, 0);
+    p->ram[(stack - v->ram_base) / 4u] = p->pc - 2u;
+    p->r[31] = stack;
+    p->imask = 1;
     /* A program cannot place its instructions around an interrupt, so entry
      * forgets the load or store before it: emulator policy. */
-    d->last_ls = 0;
-    d->pc = JW_DSP_SOUND_VECTOR;
+    p->last_ls = 0;
+    p->pc = JW_DSP_SOUND_VECTOR;
     return 1;
 }
 
-static int dsp_step(jw_machine *machine)
+int jw_risc_step(jw_machine *machine, jw_risc *p)
 {
-    jw_dsp *d = &machine->dsp;
-    const uint32_t pc = d->pc;
+    const jw_risc_variant *v = risc_variant_for(p->variant);
+    const uint32_t pc = p->pc;
     uint32_t op, opcode, reg1, reg2, next, result, address;
     uint32_t *r, *alt;
     int carry;
     uint32_t access = 0;
 
-    if ((d->data_org & JW_DSP_BIG_INSTR) != JW_DSP_BIG_INSTR)
-        return dsp_fault(machine, JW_FAULT_STATUS, JW_DSP_END_ADDRESS, 0, 0);
+    if ((p->data_org & JW_DSP_BIG_INSTR) != JW_DSP_BIG_INSTR)
+        return risc_fault(machine, v, p, JW_FAULT_STATUS, v->end_address, 0, 0);
     /* Checked before entry, so that a bad value is never pushed. */
-    if (!local(pc, 2)) return dsp_fault(machine, JW_FAULT_ADDRESS, pc, 0, 0);
+    if (!local(v, pc, 2)) return risc_fault(machine, v, p, JW_FAULT_ADDRESS, pc, 0, 0);
     /* Taken between instructions, never before a pending delay slot or inside a
-     * multiply-accumulate group. */
-    if (d->latch && d->enable && !d->imask && !d->slot && !d->mac) return enter_interrupt(machine);
+     * multiply-accumulate group. The sound interrupt is the DSP's; the GPU's
+     * interrupt route is Phase 42. */
+    if (v->has_sound_interrupt && p->latch && p->enable && !p->imask && !p->slot && !p->mac)
+        return enter_interrupt(machine, v, p);
     /* IMASK forces bank 0; otherwise REGPAGE chooses (pp.42-43). Interrupt
      * entry above always uses bank 0. A change takes effect with the next
      * instruction; modeling no pipeline delay is emulator policy. */
-    r = d->imask || !d->regpage ? d->r : d->bank1;
-    alt = r == d->r ? d->bank1 : d->r;
-    op = word_at(d, pc);
+    r = p->imask || !p->regpage ? p->r : p->bank1;
+    alt = r == p->r ? p->bank1 : p->r;
+    op = word_at(p, pc);
     opcode = op >> 10; reg1 = (op >> 5) & 31u; reg2 = op & 31u;
     next = pc + 2u;
     /* The manual forbids a jump after a jump, and MOVEI after a jump
      * (pp.39-40). Refusing both after a jump that was not taken too is emulator
      * policy. */
-    if (d->slot && (opcode == OP_JR || opcode == OP_JUMP || opcode == OP_MOVEI)) goto unsupported;
+    if (p->slot && (opcode == OP_JR || opcode == OP_JUMP || opcode == OP_MOVEI)) goto unsupported;
     /* A group opened in a delay slot would continue at the jump target.
      * Refusing that is emulator policy. */
-    if (d->slot && opcode == OP_IMULTN) goto unsupported;
+    if (p->slot && opcode == OP_IMULTN) goto unsupported;
 
     /* IMULTN and IMACN are atomic with the next instruction. The Technical
      * Reference Manual allows IMACN or RESMAC there (p.40), the amended
      * Software Reference V10 (p.48) only IMACN after IMULTN; following the
      * former is emulator policy, and so is faulting on any other sequence. */
-    if (d->mac && opcode != OP_IMACN && opcode != OP_RESMAC) goto unsupported;
+    if (p->mac && opcode != OP_IMACN && opcode != OP_RESMAC) goto unsupported;
 
     switch (opcode) {
     case OP_ADD:
     case OP_ADDC: {
         const uint64_t sum = (uint64_t)r[reg2] + r[reg1] +
-            (opcode == OP_ADDC && d->flags & DSP_C ? 1u : 0u);
+            (opcode == OP_ADDC && p->flags & DSP_C ? 1u : 0u);
         result = (uint32_t)sum;
-        d->flags = result_flags(result, sum >> 32 != 0);
+        p->flags = result_flags(result, sum >> 32 != 0);
         r[reg2] = result;
         break;
     }
@@ -230,16 +288,16 @@ static int dsp_step(jw_machine *machine)
     case OP_CMP: {
         /* SUBC's borrow is taken wider than 32 bits, so that FFFFFFFF with a
          * carry in still borrows (p.108). */
-        const uint32_t borrow = opcode == OP_SUBC && d->flags & DSP_C ? 1u : 0u;
+        const uint32_t borrow = opcode == OP_SUBC && p->flags & DSP_C ? 1u : 0u;
         result = r[reg2] - r[reg1] - borrow;
-        d->flags = result_flags(result, (uint64_t)r[reg2] < (uint64_t)r[reg1] + borrow);
+        p->flags = result_flags(result, (uint64_t)r[reg2] < (uint64_t)r[reg1] + borrow);
         if (opcode != OP_CMP) r[reg2] = result;
         break;
     }
     case OP_CMPQ: {
         /* The field is -16 to 15 (p.102). */
         const uint32_t n = (reg1 ^ 16u) - 16u;
-        d->flags = result_flags(r[reg2] - n, n > r[reg2]);
+        p->flags = result_flags(r[reg2] - n, n > r[reg2]);
         break;
     }
     case OP_ADDQ:
@@ -253,14 +311,14 @@ static int dsp_step(jw_machine *machine)
         const int add = opcode == OP_ADDQ || opcode == OP_ADDQT;
         result = add ? value + n : value - n;
         if (opcode == OP_ADDQ || opcode == OP_SUBQ)
-            d->flags = result_flags(result, add ? result < value : n > value);
+            p->flags = result_flags(result, add ? result < value : n > value);
         r[reg2] = result;
         break;
     }
     case OP_NEG:
         if (reg1) goto unsupported;
         result = 0u - r[reg2];
-        d->flags = result_flags(result, r[reg2] != 0);
+        p->flags = result_flags(result, r[reg2] != 0);
         r[reg2] = result;
         break;
     case OP_AND:
@@ -271,7 +329,7 @@ static int dsp_step(jw_machine *machine)
         const uint32_t both = r[reg1] & r[reg2];
         result = opcode == OP_AND ? both
             : opcode == OP_OR ? r[reg2] | r[reg1] : r[reg2] ^ r[reg1];
-        d->flags = result_flags(result, both >> 31 != 0);
+        p->flags = result_flags(result, both >> 31 != 0);
         r[reg2] = result;
         break;
     }
@@ -279,7 +337,7 @@ static int dsp_step(jw_machine *machine)
         if (reg1) goto unsupported;
         /* C unless the operand was 0 (V10 p.98; TRM leaves it undefined). */
         result = ~r[reg2];
-        d->flags = result_flags(result, r[reg2] != 0);
+        p->flags = result_flags(result, r[reg2] != 0);
         r[reg2] = result;
         break;
     case OP_BTST:
@@ -291,12 +349,12 @@ static int dsp_step(jw_machine *machine)
          * BCLR. */
         const uint32_t bit = UINT32_C(1) << reg1, value = r[reg2];
         if (opcode == OP_BTST) {
-            d->flags = (value & bit ? 0u : DSP_Z) |
+            p->flags = (value & bit ? 0u : DSP_Z) |
                 ((value & bit) >> 31 ? DSP_N | DSP_C : 0u);
             break;
         }
         result = opcode == OP_BSET ? value | bit : value & ~bit;
-        d->flags = result_flags(result, (opcode == OP_BSET ? value & bit : value) >> 31 != 0);
+        p->flags = result_flags(result, (opcode == OP_BSET ? value & bit : value) >> 31 != 0);
         r[reg2] = result;
         break;
     }
@@ -305,14 +363,14 @@ static int dsp_step(jw_machine *machine)
         const uint32_t negative = r[reg2] >> 31;
         if (reg1) goto unsupported;
         result = negative ? 0u - r[reg2] : r[reg2];
-        d->flags = result_flags(result, (int)negative);
+        p->flags = result_flags(result, (int)negative);
         r[reg2] = result;
         break;
     }
     case OP_SH:
     case OP_SHA:
         result = shifted(r[reg2], r[reg1], opcode == OP_SHA, &carry);
-        d->flags = result_flags(result, carry);
+        p->flags = result_flags(result, carry);
         r[reg2] = result;
         break;
     case OP_SHLQ:
@@ -322,7 +380,7 @@ static int dsp_step(jw_machine *machine)
          * reading a field of 0 as 32 is emulator policy. */
         const uint32_t n = opcode == OP_SHLQ ? 0u - (32u - reg1) : reg1 ? reg1 : 32u;
         result = shifted(r[reg2], n, opcode == OP_SHARQ, &carry);
-        d->flags = result_flags(result, carry);
+        p->flags = result_flags(result, carry);
         r[reg2] = result;
         break;
     }
@@ -332,7 +390,7 @@ static int dsp_step(jw_machine *machine)
          * Reading a field of 0 as 32 is emulator policy. */
         const uint32_t n = (opcode == OP_ROR ? r[reg1] : reg1) & 31u, value = r[reg2];
         result = n ? value >> n | value << (32u - n) : value;
-        d->flags = result_flags(result, value >> 31 != 0);
+        p->flags = result_flags(result, value >> 31 != 0);
         r[reg2] = result;
         break;
     }
@@ -341,7 +399,7 @@ static int dsp_step(jw_machine *machine)
         result = 0;
         for (unsigned bit = 0; bit < 32u; ++bit) result |= (r[reg2] >> bit & 1u) << (31u - bit);
         /* Neither manual defines C; clearing it is emulator policy. */
-        d->flags = result_flags(result, 0);
+        p->flags = result_flags(result, 0);
         r[reg2] = result;
         break;
     case OP_MOVE:
@@ -357,7 +415,7 @@ static int dsp_step(jw_machine *machine)
         /* This instruction's own address (p.104). Refusing it in a delay slot,
          * where the manual calls the value unreliable for a jump (p.40), is
          * emulator policy. */
-        if (reg1 || d->slot) goto unsupported;
+        if (reg1 || p->slot) goto unsupported;
         r[reg2] = pc;
         break;
     case OP_MTOI: {
@@ -366,7 +424,7 @@ static int dsp_step(jw_machine *machine)
          * Reference V10 (p.97). */
         const uint32_t magnitude = (r[reg1] & 0x7fffffu) | 0x800000u;
         result = r[reg1] >> 31 ? 0u - magnitude : magnitude;
-        d->flags = result_flags(result, result >> 31 != 0);
+        p->flags = result_flags(result, result >> 31 != 0);
         r[reg2] = result;
         break;
     }
@@ -379,7 +437,7 @@ static int dsp_step(jw_machine *machine)
         if (!value) goto unsupported;
         while (value >> top >> 1) ++top;
         result = top - 23u;
-        d->flags = result_flags(result, value < 0x10u);
+        p->flags = result_flags(result, value < 0x10u);
         r[reg2] = result;
         break;
     }
@@ -391,8 +449,8 @@ static int dsp_step(jw_machine *machine)
         const uint32_t n = reg1 ? reg1 : 32u, value = r[reg2];
         const int add = opcode == OP_ADDQMOD;
         const uint32_t sum = add ? value + n : value - n;
-        result = (value & d->mod) | (sum & ~d->mod);
-        d->flags = result_flags(result, add ? sum < value : n > value);
+        result = (value & p->mod) | (sum & ~p->mod);
+        p->flags = result_flags(result, add ? sum < value : n > value);
         r[reg2] = result;
         break;
     }
@@ -401,29 +459,29 @@ static int dsp_step(jw_machine *machine)
          * Reference V10 (p.97) sets it when the result is not 0. The
          * accumulator is left alone by MULT and IMULT: emulator policy. */
         result = (r[reg1] & 0xffffu) * (r[reg2] & 0xffffu);
-        d->flags = result_flags(result, result != 0);
+        p->flags = result_flags(result, result != 0);
         r[reg2] = result;
         break;
     case OP_IMULT:
         /* C is bit 31 of the old destination (V10 p.93). */
         result = product(r[reg1], r[reg2]);
-        d->flags = result_flags(result, r[reg2] >> 31 != 0);
+        p->flags = result_flags(result, r[reg2] >> 31 != 0);
         r[reg2] = result;
         break;
     case OP_IMULTN:
         result = product(r[reg1], r[reg2]);
-        set_accumulator(d, sign_extended(result));
-        d->flags = result_flags(result, r[reg2] >> 31 != 0);
-        d->mac = 1;
+        set_accumulator(p, sign_extended(result));
+        p->flags = result_flags(result, r[reg2] >> 31 != 0);
+        p->mac = 1;
         break;
     case OP_IMACN:
-        if (!d->mac) goto unsupported;
-        set_accumulator(d, accumulator(d) + sign_extended(product(r[reg1], r[reg2])));
+        if (!p->mac) goto unsupported;
+        set_accumulator(p, accumulator(p) + sign_extended(product(r[reg1], r[reg2])));
         break;
     case OP_RESMAC:
-        if (!d->mac || reg1) goto unsupported;
-        r[reg2] = d->acc;
-        d->mac = 0;
+        if (!p->mac || reg1) goto unsupported;
+        r[reg2] = p->acc;
+        p->mac = 0;
         break;
     case OP_SAT16S:
         /* -32768 to 32767, N cleared (p.106). Clearing C, which the manual
@@ -431,7 +489,7 @@ static int dsp_step(jw_machine *machine)
         if (reg1) goto unsupported;
         result = r[reg2];
         if (result + 0x8000u > 0xffffu) result = result >> 31 ? 0xffff8000u : 0x7fffu;
-        d->flags = result ? 0u : DSP_Z;
+        p->flags = result ? 0u : DSP_Z;
         r[reg2] = result;
         break;
     case OP_SAT32S: {
@@ -440,8 +498,8 @@ static int dsp_step(jw_machine *machine)
         if (reg1) goto unsupported;
         const uint32_t sign = r[reg2] >> 31 ? 0xffu : 0u;
         result = r[reg2];
-        if (d->acc_hi != sign) result = d->acc_hi & 0x80u ? 0x80000000u : 0x7fffffffu;
-        d->flags = result_flags(result, 0);
+        if (p->acc_hi != sign) result = p->acc_hi & 0x80u ? 0x80000000u : 0x7fffffffu;
+        p->flags = result_flags(result, 0);
         r[reg2] = result;
         break;
     }
@@ -454,26 +512,26 @@ static int dsp_step(jw_machine *machine)
          * instruction. It may not follow a load or store (p.42); refusing that,
          * and a delay slot, is emulator policy, and so is not counting a load or
          * store run in a delay slot or before an interrupt entry. */
-        const uint32_t width = d->mtxc & 15u, stride = d->mtxc & 16u ? width : 1u;
-        const uint32_t first = d->mtxa / 4u;
+        const uint32_t width = p->mtxc & 15u, stride = p->mtxc & 16u ? width : 1u;
+        const uint32_t first = p->mtxa / 4u;
         uint32_t term = 0;
         uint64_t sum = 0;
-        if (d->slot || d->last_ls || width < 3u || reg1 + (width - 1u) / 2u > 31u)
+        if (p->slot || p->last_ls || width < 3u || reg1 + (width - 1u) / 2u > 31u)
             goto unsupported;
         /* The matrix stays in the low 4K (p.141). */
         for (uint32_t k = 0; k < width; ++k) {
-            address = JW_DSP_RAM_BASE + 4u * (first + k * stride);
-            if (address >= JW_DSP_RAM_BASE + UINT32_C(0x1000)) goto bad_address;
+            address = v->ram_base + 4u * (first + k * stride);
+            if (address >= v->ram_base + UINT32_C(0x1000)) goto bad_address;
         }
         for (uint32_t k = 0; k < width; ++k) {
-            term = product(d->bank1[reg1 + k / 2u] >> (k & 1u ? 16 : 0),
-                           d->ram[first + k * stride]);
+            term = product(p->bank1[reg1 + k / 2u] >> (k & 1u ? 16 : 0),
+                           p->ram[first + k * stride]);
             sum += sign_extended(term);
         }
-        set_accumulator(d, sum);
+        set_accumulator(p, sum);
         result = (uint32_t)sum;
         /* The low half wrapped below the last term if that addition carried. */
-        d->flags = result_flags(result, result < term);
+        p->flags = result_flags(result, result < term);
         r[reg2] = result;
         break;
     }
@@ -482,11 +540,11 @@ static int dsp_step(jw_machine *machine)
          * (pp.42, 61, 102). Finishing at once, keeping the true remainder and
          * refusing a quotient over 32 bits are emulator policy. */
         const uint32_t divisor = r[reg1];
-        if (!divisor) return dsp_fault(machine, JW_FAULT_DIVIDE_BY_ZERO, pc, op, 1);
-        const uint64_t dividend = (uint64_t)r[reg2] << (d->divctrl ? 16 : 0);
+        if (!divisor) return risc_fault(machine, v, p, JW_FAULT_DIVIDE_BY_ZERO, pc, op, 1);
+        const uint64_t dividend = (uint64_t)r[reg2] << (p->divctrl ? 16 : 0);
         const uint64_t quotient = dividend / divisor;
         if (quotient >> 32) goto unsupported;
-        d->remain = (uint32_t)(dividend % divisor);
+        p->remain = (uint32_t)(dividend % divisor);
         r[reg2] = (uint32_t)quotient;
         break;
     }
@@ -495,10 +553,10 @@ static int dsp_step(jw_machine *machine)
         break;
     case OP_MOVEI:
         if (reg1) goto unsupported;
-        if (!local(pc + 2u, 2) || !local(pc + 4u, 2))
-            return dsp_fault(machine, JW_FAULT_ADDRESS, pc, op, 1);
+        if (!local(v, pc + 2u, 2) || !local(v, pc + 4u, 2))
+            return risc_fault(machine, v, p, JW_FAULT_ADDRESS, pc, op, 1);
         /* Low word first, whatever D_END says (p.60, p.110). */
-        r[reg2] = word_at(d, pc + 2u) | word_at(d, pc + 4u) << 16;
+        r[reg2] = word_at(p, pc + 2u) | word_at(p, pc + 4u) << 16;
         next = pc + 6u;
         break;
     case OP_LOADB:
@@ -524,13 +582,13 @@ static int dsp_step(jw_machine *machine)
             : opcode == OP_LOADW || opcode == OP_STOREW ? 2u : 4u;
         address = data_address(r, opcode, reg1);
         const uint32_t aligned = address & ~3u;
-        if (local(aligned, 4)) {
+        if (local(v, aligned, 4)) {
             /* Local RAM is 32 bits wide at every width (TRM pp.103, 107; the
              * GPU local-memory long-only rule on p.37 applies through p.98).
              * Neither manual defines the low two address bits, so ignoring
              * them is emulator policy, as the pinned reference does with
              * DSPReadLong(RM & ~3). */
-            uint32_t *word = &d->ram[(aligned - JW_DSP_RAM_BASE) / 4u];
+            uint32_t *word = &p->ram[(aligned - v->ram_base) / 4u];
             if (store) *word = r[reg2];
             else r[reg2] = *word;
         } else if (!(address & (width - 1u)) &&
@@ -545,42 +603,42 @@ static int dsp_step(jw_machine *machine)
         } else if (!store) {
             if (address == JW_DSP_FLAGS_ADDRESS)
                 /* The clear bit reads 0. */
-                r[reg2] = d->flags | (d->imask ? DSP_IMASK : 0u) |
-                    (d->enable ? DSP_ENABLE : 0u) | (d->regpage ? DSP_REGPAGE : 0u);
+                r[reg2] = p->flags | (p->imask ? DSP_IMASK : 0u) |
+                    (p->enable ? DSP_ENABLE : 0u) | (p->regpage ? DSP_REGPAGE : 0u);
             else if (address == JW_DSP_DIVIDE_ADDRESS)
-                r[reg2] = d->remain;
+                r[reg2] = p->remain;
             else if (address == JW_DSP_MACHI_ADDRESS)
                 /* The top 8 bits, sign-extended (p.111). */
-                r[reg2] = d->acc_hi & 0x80u ? d->acc_hi | 0xffffff00u : d->acc_hi;
+                r[reg2] = p->acc_hi & 0x80u ? p->acc_hi | 0xffffff00u : p->acc_hi;
             else goto bad_address;
         } else if (address == JW_DSP_CTRL_ADDRESS && !r[reg2]) {
             /* The DSP stops itself. Stopping at once, dropping a pending jump
              * and clearing the program counter are emulator policy; on the
              * hardware the counter is corrupted (p.110). */
-            d->go = d->pc = d->slot = d->target = d->last_ls = 0;
+            p->go = p->pc = p->slot = p->target = p->last_ls = 0;
             return 1;
         } else if (address == JW_DSP_FLAGS_ADDRESS) {
             /* Refusing the other interrupt sources and DMAEN is emulator
              * policy. */
             if (r[reg2] & ~JW_DSP_FLAGS_MASK) goto bad_address;
-            write_flags(d, r[reg2]);
+            write_flags(v, p, r[reg2]);
         } else if (address == JW_DSP_MTXC_ADDRESS) {
             /* Refusing the values these registers do not define is emulator
              * policy. */
             if (r[reg2] & ~UINT32_C(0x1f)) goto bad_address;
-            d->mtxc = r[reg2];
+            p->mtxc = r[reg2];
         } else if (address == JW_DSP_MTXA_ADDRESS) {
             /* A long in the low 4K of local RAM (p.141), as an offset or a full
              * address. */
             const uint32_t offset = r[reg2] >= JW_DSP_RAM_BASE ? r[reg2] - JW_DSP_RAM_BASE : r[reg2];
             if (offset & ~UINT32_C(0xffc)) goto bad_address;
-            d->mtxa = offset;
+            p->mtxa = offset;
         } else if (address == JW_DSP_MOD_ADDRESS) {
-            d->mod = r[reg2];
+            p->mod = r[reg2];
         } else if (address == JW_DSP_DIVIDE_ADDRESS) {
             /* Bit 0 (p.61; the DSP page 111 prints bit 1). */
             if (r[reg2] > 1u) goto bad_address;
-            d->divctrl = r[reg2];
+            p->divctrl = r[reg2];
         } else if ((address == JW_LTXD_ADDRESS || address == JW_RTXD_ADDRESS) &&
                    jw_devices_writable(machine, address, 4, r[reg2]))
             jw_devices_write(machine, &machine->state, address, 4, r[reg2]);
@@ -593,10 +651,10 @@ static int dsp_step(jw_machine *machine)
         /* JR takes a signed word offset from the next instruction, JUMP the
          * address in a register. The instruction after either runs before the
          * branch takes effect (pp.39-40). */
-        d->target = opcode == OP_JUMP ? r[reg1] : next + 2u * reg1 - (reg1 & 16u ? 64u : 0u);
-        d->slot = condition_holds(reg2, d->flags) ? 2u : 1u;
-        d->last_ls = 0;
-        d->pc = next;
+        p->target = opcode == OP_JUMP ? r[reg1] : next + 2u * reg1 - (reg1 & 16u ? 64u : 0u);
+        p->slot = condition_holds(reg2, p->flags) ? 2u : 1u;
+        p->last_ls = 0;
+        p->pc = next;
         return 1;
     }
     case OP_NOP:
@@ -605,21 +663,22 @@ static int dsp_step(jw_machine *machine)
     default:
         goto unsupported;
     }
-    d->pc = d->slot == 2u ? d->target : next;
+    p->pc = p->slot == 2u ? p->target : next;
     /* A handler returns with its D_FLAGS store in a delay slot, so an access
      * there does not hold back an MMULT: emulator policy. */
-    d->last_ls = d->slot ? 0u : access;
-    d->slot = 0;
+    p->last_ls = p->slot ? 0u : access;
+    p->slot = 0;
     return 1;
 unsupported:
-    return dsp_fault(machine, JW_FAULT_UNSUPPORTED_OPCODE, pc, op, 1);
+    return risc_fault(machine, v, p, JW_FAULT_UNSUPPORTED_OPCODE, pc, op, 1);
 bad_address:
-    return dsp_fault(machine, JW_FAULT_ADDRESS, address, op, 1);
+    return risc_fault(machine, v, p, JW_FAULT_ADDRESS, address, op, 1);
 }
 
-int jw_dsp_run(jw_machine *machine)
+int jw_risc_run(jw_machine *machine, jw_risc *p)
 {
-    for (unsigned n = 0; n < JW_DSP_INSTRUCTIONS_PER_STEP && machine->dsp.go; ++n)
-        if (!dsp_step(machine)) return 0;
+    const jw_risc_variant *v = risc_variant_for(p->variant);
+    for (unsigned n = 0; n < v->instructions_per_step && p->go; ++n)
+        if (!jw_risc_step(machine, p)) return 0;
     return 1;
 }
