@@ -23,9 +23,12 @@ typedef struct dsp_tone_write { uint32_t address, value; } dsp_tone_write;
 
 /* A program under construction. `count` counts words; `instructions` counts
  * instruction slots, so MOVEI (three words) is one. `opcodes` records every
- * emitted opcode and `overflow` is set when a word would exceed capacity. */
+ * emitted opcode, `opcode_at` records each slot's opcode so a caller can drop
+ * the slots it knows are not executed, and `overflow` is set when a word would
+ * exceed capacity. */
 typedef struct dsp_tone_code {
     uint16_t words[DSP_CODE_MAX_WORDS];
+    uint8_t opcode_at[DSP_CODE_MAX_WORDS];
     size_t count;
     size_t instructions;
     uint64_t opcodes;
@@ -40,7 +43,7 @@ static void dsp_tone_op(dsp_tone_code *code, unsigned opcode, unsigned reg1, uns
         return;
     }
     code->words[code->count++] = (uint16_t)(opcode << 10 | (reg1 & 31u) << 5 | (reg2 & 31u));
-    ++code->instructions;
+    code->opcode_at[code->instructions++] = (uint8_t)opcode;
     code->opcodes |= UINT64_C(1) << opcode;
 }
 

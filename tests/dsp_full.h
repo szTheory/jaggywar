@@ -8,7 +8,9 @@
  * The program is built for the public API: the caller copies the writes into
  * DSP RAM, then sets SCLK, D_END, D_PC, D_CTRL and SMODE. `dsp_full_build`
  * returns the number of 68000 instructions up to and including the SMODE write
- * (the test's `start`) and fills the alignment record and the opcode mask. */
+ * (the test's `start`) and fills the alignment record and the executed-opcode
+ * mask: opcodes emitted only on the skipped branch or the never-taken fail
+ * path are left out, so the mask pins what can execute, not what was written. */
 #ifndef JW_TESTS_DSP_FULL_H
 #define JW_TESTS_DSP_FULL_H
 
@@ -31,7 +33,8 @@
 
 /* The alignment record. `group_offset` and `machi_offset` count executed
  * instruction slots from DSP_TONE_MAIN, so the group and its D_MACHI read stay
- * inside one work step. */
+ * inside one work step. These are layout invariants derived from the builder's
+ * nine-slot policy, not measurements of a run. */
 typedef struct dsp_full_code {
     size_t handler_length; /* H: handler instructions, one per slot */
     size_t setup_length;   /* straight-line instructions before the loop body */
@@ -56,6 +59,7 @@ static size_t dsp_full_build(unsigned padding, const uint32_t *left, const uint3
 {
     dsp_tone_code handler = {0}, main = {0};
     size_t count = 0, loop_operand, group_straight, group_word, move_pc_word, move_pc_slot;
+    size_t skip_start, fail_start;
 
     /* ---- handler: the tone handler plus the two witnesses ---- */
     dsp_tone_movei(&handler, 0xf1a100, 30);       /* D_FLAGS address */
@@ -313,6 +317,7 @@ static size_t dsp_full_build(unsigned padding, const uint32_t *left, const uint3
     dsp_full_store(&main, 10);                    /* untaken marker */
     dsp_tone_op(&main, 53, 10, 1);                /* JR NZ,+10: taken */
     dsp_tone_op(&main, 57, 0, 0);                 /* delay slot */
+    skip_start = main.instructions;
     for (unsigned n = 0; n < 9; ++n) dsp_tone_op(&main, 57, 0, 0); /* skipped */
     dsp_tone_movei(&main, 0x2222u, 10);
     dsp_full_store(&main, 10);                    /* taken marker */
@@ -351,6 +356,7 @@ static size_t dsp_full_build(unsigned padding, const uint32_t *left, const uint3
     dsp_tone_op(&main, 57, 0, 0);                 /* delay slot */
     dsp_tone_op(&main, 52, 7, 0);                 /* JUMP (R7) */
     dsp_tone_op(&main, 2, 1, 8);                  /* ADDQ #1,R8, delay slot */
+    fail_start = main.instructions;
     dsp_tone_op(&main, 47, 11, 12);               /* fail: STORE R12,(R11) */
     dsp_tone_op(&main, 53, 31, 0);                /* JR to itself */
     dsp_tone_op(&main, 57, 0, 0);
@@ -379,7 +385,15 @@ static size_t dsp_full_build(unsigned padding, const uint32_t *left, const uint3
     out->loop_length = 9;
     out->move_pc_slot = move_pc_slot;
     out->move_pc_value = DSP_FULL_MAIN + 2u * (uint32_t)move_pc_word;
-    out->opcodes = handler.opcodes | main.opcodes;
+    /* The handler always runs. In the main body, drop the nine slots the taken
+     * JR skips and the never-taken fail path. An opcode emitted only in either
+     * region therefore cannot satisfy the mask: it must also appear on an
+     * executed slot, which is the coverage claim the test makes. */
+    out->opcodes = handler.opcodes;
+    for (size_t i = 0; i < main.instructions; ++i) {
+        if ((i >= skip_start && i < skip_start + 9u) || i >= fail_start) continue;
+        out->opcodes |= UINT64_C(1) << main.opcode_at[i];
+    }
     if (opcodes) *opcodes = out->opcodes;
     return count;
 }

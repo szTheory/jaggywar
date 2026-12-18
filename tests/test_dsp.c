@@ -1683,7 +1683,7 @@ static int full_bank1_filled(const jw_dsp *d)
 
 /* Play the full-state program and compare every hand-derived result: the DRAM
  * witnesses, the memory effects, the DSP-only state, the handler count, the
- * entry witness, the exact PCM and the emitted opcode mask. `offset` is added
+ * entry witness, the exact PCM and the executed opcode mask. `offset` is added
  * to the first expected witness, so a planted wrong expectation is rejected by
  * the same comparison. Returns 1 on a match. */
 static int full_state_matches(jw_machine *machine, uint32_t start, int offset)
@@ -1739,8 +1739,10 @@ static int full_state_matches(jw_machine *machine, uint32_t start, int offset)
 
 /* The full-state program runs through the public API under the sound
  * interrupt. The handler's entry witness, count and the bank-1 pass counter
- * prove the interrupt fired between bank-1 passes; the alignment record proves
- * the accumulator group and its D_MACHI read cannot straddle a work step. */
+ * prove the interrupt fired between bank-1 passes. The alignment record is a
+ * builder layout invariant under the nine-slot policy: it shows the accumulator
+ * group and its D_MACHI read cannot straddle a work step, not that a run
+ * measured the split. */
 static int full_state_under_interrupt(void)
 {
     static guest g;
