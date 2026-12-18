@@ -496,7 +496,7 @@ The DSP alone reaches the following registers, with long loads and stores; a
 
 | Target | DSP loads and stores |
 |---|---|
-| Local RAM `0xF1B000`–`0xF1CFFF` | `LOADB`, `LOADW`, `LOAD` and the matching stores; each moves 32 bits (pages 103 and 107). Emulator policy: on a long boundary only. |
+| Local RAM `0xF1B000`–`0xF1CFFF` | `LOADB`, `LOADW`, `LOAD` and the matching stores; internal memory moves 32 bits at every width (pages 37, 98, 103 and 107). Neither manual defines the low two address bits; emulator policy ignores them and accesses the aligned long, as the Virtual Jaguar reference does (`github.com/libretro/virtualjaguar-libretro` at `cf21e7168`). |
 | Main DRAM `0x000000`–`0x1FFFFF` | Read and write bytes, words on an even address and longs on a long boundary; byte and word loads are zero-extended. No mirrors. |
 | Cartridge `0x800000`–`0x9FFFFF`, with a handoff | The same loads; a store faults. |
 | D_FLAGS | Long load and store. |
@@ -561,15 +561,15 @@ this model does.
 | 36 | `MOVETA Rs,Rd` | Rs to Rd of the other bank | unchanged | TRM 104 |
 | 37 | `MOVEFA Rs,Rd` | Rs of the other bank to Rd | unchanged | TRM 104 |
 | 38 | `MOVEI #n,Rd` | the next two words, low word first whatever D_END says | unchanged | TRM 104, 110 |
-| 39 | `LOADB (Ra),Rd` | byte at Ra | unchanged | TRM 103 |
-| 40 | `LOADW (Ra),Rd` | word at Ra | unchanged | TRM 103 |
-| 41 | `LOAD (Ra),Rd` | long at Ra | unchanged | TRM 103 |
+| 39 | `LOADB (Ra),Rd` | byte at Ra; local RAM reads the aligned long | unchanged | TRM 37, 98, 103; low bits emulator policy |
+| 40 | `LOADW (Ra),Rd` | word at Ra; local RAM reads the aligned long | unchanged | TRM 37, 98, 103; low bits emulator policy |
+| 41 | `LOAD (Ra),Rd` | the aligned long at Ra | unchanged | TRM 103; low bits emulator policy |
 | 42 | `SAT32S Rd` | the accumulator's top 8 bits above Rd, clamped to signed 32 bits | Z, N, C cleared | TRM 99, 106; C emulator policy |
 | 43 | `LOAD (R14+n),Rd` | long at R14 + 4n | unchanged | TRM 103 |
 | 44 | `LOAD (R15+n),Rd` | long at R15 + 4n | unchanged | TRM 103 |
-| 45 | `STOREB Rd,(Ra)` | low byte of Rd to Ra | unchanged | TRM 107 |
-| 46 | `STOREW Rd,(Ra)` | low word of Rd to Ra | unchanged | TRM 107 |
-| 47 | `STORE Rd,(Ra)` | Rd to the long at Ra | unchanged | TRM 107 |
+| 45 | `STOREB Rd,(Ra)` | low byte of Rd to Ra; local RAM writes Rd to the aligned long | unchanged | TRM 37, 98, 107; low bits and store data emulator policy |
+| 46 | `STOREW Rd,(Ra)` | low word of Rd to Ra; local RAM writes Rd to the aligned long | unchanged | TRM 37, 98, 107; low bits and store data emulator policy |
+| 47 | `STORE Rd,(Ra)` | Rd to the aligned long at Ra | unchanged | TRM 107; low bits emulator policy |
 | 48 | `MIRROR Rd` | reverses the bits | Z, N, C cleared | TRM 104; C emulator policy |
 | 49 | `STORE Rd,(R14+n)` | Rd to R14 + 4n; n is the first field | unchanged | TRM 107 |
 | 50 | `STORE Rd,(R15+n)` | Rd to R15 + 4n | unchanged | TRM 107 |
@@ -648,7 +648,7 @@ Reference Manual leaves a flag undefined.
 | `MMULT` after a D_CTRL stop or an interrupt entry | Policy: both clear the load/store condition, so a handler may start with `MMULT`, and an `MMULT` also runs when an interrupt was taken after a load or store just before it. |
 | Value of `MTOI` | Policy: the 23 mantissa bits with the implicit bit, negated when the sign is set. |
 | Value of `NORMI` | Policy: the position of the highest set bit minus 23. `NORMI` of 0 faults. |
-| Byte or word access to local RAM | Policy: it needs a long boundary and moves 32 bits; off a long boundary it faults. |
+| Byte, word or long access to local RAM | The 32-bit internal width is TRM 37, 98, 103, 107. Policy: the low two address bits are ignored, so every width reads or writes the aligned long. The full-register store is policy; the Virtual Jaguar reference zero-extends the low byte or word instead. |
 | Byte or word access to a register, any access to the wave table ROM | Fault. |
 | D_FLAGS REGPAGE read while IMASK is set | Policy: the stored bit, although bank 0 is in use. |
 | `MOVE PC` in a delay slot, nonzero unused field | Fault. |
@@ -757,7 +757,7 @@ interrupt entry, `fault_pc` is the instruction that would have run next.
 | BIG_INSTR missing from either half of D_END | `JW_FAULT_STATUS` | `0xF1A10C` | no |
 | Program counter odd or outside local RAM | `JW_FAULT_ADDRESS` | the program counter | no |
 | `MOVEI` data words outside local RAM | `JW_FAULT_ADDRESS` | the instruction | yes |
-| A load or store unaligned or reaching an address not listed above for it | `JW_FAULT_ADDRESS` | the data address | yes |
+| A load or store reaching an address not listed above for it, or a main-DRAM or register access that is misaligned or of the wrong width | `JW_FAULT_ADDRESS` | the data address | yes |
 | Store to the cartridge | `JW_FAULT_ADDRESS` | the data address | yes |
 | Refused D_MTXC, D_MTXA or D_DIVCTRL value, or a nonzero D_CTRL store | `JW_FAULT_ADDRESS` | the register | yes |
 | D_FLAGS store with a bit that is not accepted | `JW_FAULT_ADDRESS` | `0xF1A100` | yes |
