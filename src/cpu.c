@@ -60,10 +60,14 @@ int jw_bus_read(const jw_machine *machine, const jw_state *candidate, jw_writes 
         return eeprom_strobe(machine, writes, address, width, NULL);
     }
     if (!jw_devices_read(machine, candidate, address, width, value)) return 0;
-    /* A cartridge's EEPROM drives bit 0 of this word. */
-    if (has_eeprom(machine) && address == 0xf14000)
-        *value = (*value & ~UINT32_C(1)) |
-            jw_eeprom_do(writes->eeprom_used ? &writes->eeprom : &machine->devices.eeprom);
+    /* A cartridge's EEPROM drives bit 0 of the JOYSTICK word. A width-2 read
+     * returns that word alone; a width-4 read returns (JOYSTICK << 16) | JOYBUTS,
+     * so the bit is at 16 there and bit 0 would be JOYBUTS bit 0 (Pause). */
+    if (has_eeprom(machine) && address == 0xf14000) {
+        const uint32_t bit = width == 4 ? (UINT32_C(1) << 16) : UINT32_C(1);
+        const uint32_t data = jw_eeprom_do(writes->eeprom_used ? &writes->eeprom : &machine->devices.eeprom);
+        *value = (*value & ~bit) | (data ? bit : 0u);
+    }
     return 1;
 #endif
 }
