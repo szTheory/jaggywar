@@ -227,7 +227,9 @@ static int run_guest(int argc,char **argv)
             if(status!=JW_OK) break;
             if(result.audio.frames>JW_MAX_AUDIO_FRAMES-wav_frames) {
                 free(wav_samples);free(wav_periods);jw_machine_destroy(machine);
-                puts("{\"status\":\"limit_exceeded\",\"admitted\":true,\"executed\":false,\"wav_written\":false}");
+                /* The cap can only trip after a call returned pairs, so at
+                 * least one instruction retired. */
+                puts("{\"status\":\"limit_exceeded\",\"admitted\":true,\"executed\":true,\"wav_written\":false}");
                 return 4;
             }
             for(i=0;i<result.audio.frames;++i) {
