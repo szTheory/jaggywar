@@ -249,7 +249,7 @@ address fault in profile 4 as in the others, and the trace bit is refused.
   set is covered by the hand rows and the corpus slice instead.
 - The exceptions corpus slice described under [CPU evidence record](#cpu-evidence-record):
   1,600 compared cases, replayed with both stack pointers and the frame bytes
-  compared; the seven earlier slices replay a second time on profile 4 and give profile
+  compared; the seven profile-2 slices replay a second time on profile 4 and give profile
   2's results for all 20,746 cases. The corpus is one emulator's behavior and the slice
   holds almost no executed RTE case, so the RTE evidence is mostly the privilege
   violation.
