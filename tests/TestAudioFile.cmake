@@ -181,3 +181,29 @@ if(NOT checked STREQUAL "1" OR NOT error MATCHES "wav status")
   message(FATAL_ERROR "Planted-wrong wav io status was not rejected: ${checked}: ${output}${error}")
 endif()
 
+# The cap boundary is exact. Divider 0 gives period 64 (64*(0+1)); the machine
+# advances 9 system clocks per step and a development-profile advance yields at
+# the first pair, so the 15,626th pair completes at the observed 111,375th step
+# and the 15,627th trips the cap at 111,380. write_wav accepts exactly 15,626
+# frames because its guard is frames > cap.
+execute_process(COMMAND "${JW_CLI}" capture --profile 5 --content "${JW_TEST_DIR}/tone-div0.jgd"
+    --steps 111375 --pad0 0 --pad1 0 --wav "${JW_TEST_DIR}/tone-boundary.wav"
+  RESULT_VARIABLE boundary_result OUTPUT_VARIABLE boundary_report ERROR_VARIABLE boundary_errors TIMEOUT 10)
+jw_write_receipt("${JW_TEST_DIR}/tone-boundary-capture.json" "${boundary_report}")
+jw_write_receipt("${JW_TEST_DIR}/tone-boundary-capture.stderr.txt" "${boundary_errors}")
+if(NOT boundary_result STREQUAL "0")
+  message(FATAL_ERROR "boundary capture failed: ${boundary_result}; ${boundary_errors}")
+endif()
+field("${boundary_report}" status ok "boundary capture")
+field("${boundary_report}" audio_frames 15626 "boundary capture")
+field("${boundary_report}" wav_written ON "boundary capture")
+
+execute_process(COMMAND "${JW_CLI}" capture --profile 5 --content "${JW_TEST_DIR}/tone-div0.jgd"
+    --steps 111380 --pad0 0 --pad1 0 --wav "${JW_TEST_DIR}/tone-trip.wav"
+  RESULT_VARIABLE trip_result OUTPUT_VARIABLE trip_report ERROR_VARIABLE trip_errors TIMEOUT 10)
+jw_write_receipt("${JW_TEST_DIR}/tone-trip-capture.json" "${trip_report}")
+jw_write_receipt("${JW_TEST_DIR}/tone-trip-capture.stderr.txt" "${trip_errors}")
+jw_check_wav_limit("${trip_result}" "${trip_report}")
+if(EXISTS "${JW_TEST_DIR}/tone-trip.wav")
+  message(FATAL_ERROR "cap-trip capture wrote a file")
+endif()
