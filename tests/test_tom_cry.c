@@ -83,12 +83,15 @@ static void joystick_handoff(uint8_t *image)
     store_be(rom + 6, 4, 0x4e722700); /* STOP #$2700 */
 }
 
-/* The default joystick control leaves both words at 0xffff, so a long read of
- * JOYSTICK returns 0xffffffff; the aligned long is the only accepted one. */
+/* A distinct selector, pad and EEPROM state pins the word order and the EEPROM
+ * bit position. With 0x807E in JOYSTICK, pad 0 Up+A and the EEPROM busy, the
+ * JOYSTICK word reads 0xfe7e (data output 0 in bit 0) and JOYBUTS reads 0xfffd,
+ * so the aligned long is 0xfe7efffd. Profiles 1 to 4 have no EEPROM and keep
+ * JOYSTICK bit 0 high. */
 static int joystick_long_read(void)
 {
     const jw_config config = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM};
-    const jw_input input = {{0, 0}};
+    const jw_input input = {{JW_PAD_UP | JW_PAD_A, 0}};
     jw_advance_result result;
     jw_machine *machine = NULL;
     uint8_t *image = malloc(JW_HANDOFF_CONTENT_BYTES);
@@ -96,10 +99,33 @@ static int joystick_long_read(void)
     CHECK(image && jw_machine_create(&config, &machine) == JW_OK);
     joystick_handoff(image);
     CHECK(jw_machine_load_cartridge_handoff(machine, image, JW_HANDOFF_CONTENT_BYTES) == JW_OK);
+    machine->devices.joystick = 0x807e;
+    machine->devices.eeprom.busy = 1;
     CHECK(jw_machine_advance(machine, 1000, &input, &result) == JW_OK && !machine->state.fault);
-    CHECK(machine->state.d[0] == 0xffffffff);
+    CHECK(machine->state.d[0] == 0xfe7efffd);
+    CHECK((machine->state.d[0] >> 16) == 0xfe7e);        /* JOYSTICK half */
+    CHECK((machine->state.d[0] & 0xffff) == 0xfffd);     /* JOYBUTS half */
+    CHECK(!((machine->state.d[0] >> 16) & 1u));          /* EEPROM DO in JOYSTICK bit 0 */
     CHECK(!jw_devices_read(machine, &machine->state, 0xf14002, 4, &word));
     jw_machine_destroy(machine);
+
+    /* The aligned long is accepted on every profile; only profile 5 replaces the
+     * JOYSTICK bit-0 pull-up with the EEPROM data output. */
+    for (uint32_t profile = JW_PROFILE_DIAGNOSTIC_NTSC;
+         profile < JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM; ++profile) {
+        const jw_config plain = {JW_API_VERSION, profile};
+        jw_writes writes;
+        machine = NULL;
+        CHECK(jw_machine_create(&plain, &machine) == JW_OK);
+        machine->devices.joystick = 0x807e;
+        machine->state.pads[0] = JW_PAD_UP | JW_PAD_A;
+        memset(&writes, 0, sizeof(writes));
+        CHECK(jw_bus_read(machine, &machine->state, &writes, 0xf14000, 4, &word));
+        CHECK(word == 0xfe7ffffd);
+        CHECK((word >> 16) == 0xfe7f);                   /* pull-up, not the EEPROM */
+        CHECK((word & 0xffff) == 0xfffd);
+        jw_machine_destroy(machine);
+    }
     free(image);
     return 0;
 }
