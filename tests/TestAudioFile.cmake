@@ -181,13 +181,16 @@ if(NOT checked STREQUAL "1" OR NOT error MATCHES "wav status")
   message(FATAL_ERROR "Planted-wrong wav io status was not rejected: ${checked}: ${output}${error}")
 endif()
 
-# The cap boundary is exact. Divider 0 gives period 64 (64*(0+1)); the machine
-# advances 9 system clocks per step and a development-profile advance yields at
-# the first pair, so the 15,626th pair completes at the observed 111,375th step
-# and the 15,627th trips the cap at 111,380. write_wav accepts exactly 15,626
-# frames because its guard is frames > cap.
+# The cap boundary is exact. Divider 0 gives period 64 (64*(0+1)); after the
+# 252-step guest setup the machine advances 9 system clocks per step and a
+# development-profile advance yields at the first pair, so the 15,626th pair
+# completes at step 111,371 and every budget through 111,377 still returns
+# 15,626 frames. The 15,627th pair completes at step 111,378, the first budget
+# that trips the cap. write_wav accepts exactly 15,626 frames because its guard
+# is frames > cap.
+# Last budget that still completes the capped stream:
 execute_process(COMMAND "${JW_CLI}" capture --profile 5 --content "${JW_TEST_DIR}/tone-div0.jgd"
-    --steps 111375 --pad0 0 --pad1 0 --wav "${JW_TEST_DIR}/tone-boundary.wav"
+    --steps 111377 --pad0 0 --pad1 0 --wav "${JW_TEST_DIR}/tone-boundary.wav"
   RESULT_VARIABLE boundary_result OUTPUT_VARIABLE boundary_report ERROR_VARIABLE boundary_errors TIMEOUT 10)
 jw_write_receipt("${JW_TEST_DIR}/tone-boundary-capture.json" "${boundary_report}")
 jw_write_receipt("${JW_TEST_DIR}/tone-boundary-capture.stderr.txt" "${boundary_errors}")
@@ -198,8 +201,9 @@ field("${boundary_report}" status ok "boundary capture")
 field("${boundary_report}" audio_frames 15626 "boundary capture")
 field("${boundary_report}" wav_written ON "boundary capture")
 
+# First budget whose next pair exceeds JW_MAX_AUDIO_FRAMES:
 execute_process(COMMAND "${JW_CLI}" capture --profile 5 --content "${JW_TEST_DIR}/tone-div0.jgd"
-    --steps 111380 --pad0 0 --pad1 0 --wav "${JW_TEST_DIR}/tone-trip.wav"
+    --steps 111378 --pad0 0 --pad1 0 --wav "${JW_TEST_DIR}/tone-trip.wav"
   RESULT_VARIABLE trip_result OUTPUT_VARIABLE trip_report ERROR_VARIABLE trip_errors TIMEOUT 10)
 jw_write_receipt("${JW_TEST_DIR}/tone-trip-capture.json" "${trip_report}")
 jw_write_receipt("${JW_TEST_DIR}/tone-trip-capture.stderr.txt" "${trip_errors}")
