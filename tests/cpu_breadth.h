@@ -539,6 +539,8 @@ static const breadth_form breadth_forms[] = {
     {"tas abs.W", 0xffff, 0x4af8, 2, "PRM TAS; vector only, the corpus marks TAS unverified", FORM_VECTOR},
     {"tas abs.L", 0xffff, 0x4af9, 3, "PRM TAS; vector only, the corpus marks TAS unverified", FORM_VECTOR},
     {"trapv", 0xffff, 0x4e76, 1, "PRM TRAPV; vector only, the corpus marks TRAPV unverified", FORM_VECTOR},
+    {"muluw #imm,Dn", 0xf1ff, 0xc0fc, 2, "PRM MULU; immediate EA", FORM_VECTOR},
+    {"divuw #imm,Dn", 0xf1ff, 0x80fc, 2, "PRM DIVU; immediate EA", FORM_VECTOR},
 };
 #define BREADTH_FORMS ((unsigned)(sizeof(breadth_forms)/sizeof(breadth_forms[0])))
 

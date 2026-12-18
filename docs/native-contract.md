@@ -871,7 +871,7 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `cmpiw`: #imm,Dn; #imm,d16(An)
 - `cmpl`: An,Dn; d16(An),Dn; #imm,Dn
 - `dbf`: Dn,label
-- `divuw`: Dn,Dn
+- `divuw`: Dn,Dn; #imm,Dn
 - `jsr`: (An); abs.l
 - `lea`: abs.l,An; d16(An),An; d8(An,Xn),An; d16(PC),An; (An),An; abs.w,An; d8(PC,Xn),An
 - `lsll`: #imm,Dn; Dn,Dn
@@ -883,7 +883,7 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `moveml`: (An)+,list; list,-(An)
 - `moveq`: #imm,Dn
 - `movew`: #imm,SR; Dn,(An)+; Dn,Dn; Dn,abs.l; d16(An),Dn; Dn,d16(An); (An)+,(An)+; -(An),(An)+; #imm,d16(An); Dn,abs.w; An,abs.w; An,abs.l; #imm,(An); #imm,(An)+; #imm,-(An); #imm,abs.w; An,Dn; -(An),Dn; d8(An,Xn),Dn; abs.w,Dn; d16(PC),Dn; d8(PC,Xn),Dn; (An),Dn; (An)+,Dn; #imm,Dn; Dn,(An); #imm,abs.l; abs.l,Dn; Dn,CCR; (An),CCR; (An)+,CCR; -(An),CCR; d16(An),CCR; d8(An,Xn),CCR; abs.W,CCR; abs.L,CCR; d16(PC),CCR; d8(PC,Xn),CCR; #imm,CCR
-- `muluw`: Dn,Dn; d16(An),Dn
+- `muluw`: Dn,Dn; d16(An),Dn; #imm,Dn
 - `negb`: Dn
 - `negl`: Dn
 - `nop`

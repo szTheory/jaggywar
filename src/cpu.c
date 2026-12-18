@@ -291,8 +291,8 @@ static const struct { uint16_t opcode; uint8_t modes; } register_forms[] = {
     {0xb000,1<<EA_POST},                                           /* CMP.B */
     {0xb080,1<<EA_AN|1<<EA_DISP},                                  /* CMP.L */
     {0xb1c0,1<<EA_AN},                                             /* CMPA.L */
-    {0xc0c0,1<<EA_DN|1<<EA_DISP},                                  /* MULU.W */
-    {0x80c0,1<<EA_DN},                                             /* DIVU.W */
+    {0xc0c0,1<<EA_DN|1<<EA_DISP|1<<7},                             /* MULU.W */
+    {0x80c0,1<<EA_DN|1<<7},                                        /* DIVU.W */
 };
 /* DIVU.W Dn,Dn. A zero divisor faults before any host division. On overflow Dn
  * is unchanged, N and V are set and Z and C are cleared. */
@@ -348,7 +348,16 @@ static int register_step(const jw_machine *m, jw_state *s, uint32_t op,
     for (i=0;i<sizeof(register_forms)/sizeof(register_forms[0]);++i)
         if (register_forms[i].opcode==form && (register_forms[i].modes>>mode&1)) break;
     if (i==sizeof(register_forms)/sizeof(register_forms[0])) return 0;
-    if (mode==EA_DN) v=s->d[r]&mask;
+    if (mode==7) {
+        /* The immediate source: only the immediate sub-form (r==4) is
+         * implemented; absolute, PC-relative and indexed sources stay
+         * unimplemented. */
+        if (r!=4) return 0;
+        *address=s->pc;
+        if (!mem_read_extent(m,*address,2)) return -1;
+        v=mem_read(m,*address,2)&mask;
+        s->pc+=2;
+    } else if (mode==EA_DN) v=s->d[r]&mask;
     else if (mode==EA_AN) v=*address_register(s,r)&mask;
     else {
         *address=*address_register(s,r);

@@ -403,6 +403,17 @@ static const row rows[] = {
     {.name = "divs.w d16(PC),D0: 10/-3 = -3 remainder 1", .diagnostic = OPCODE,
      .words = {0x81fa, 0x0010}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1004,
      .regs = {{D0, 10}}, .ram = {{0x1012, 2, 0xfffd}}, .regs_after = {{D0, 0x0001fffd}}},
+    /* MULU.W and DIVU.W with an immediate source, PRM section 4 (4-133 and
+     * 4-93): the word immediate is the source. The unsigned multiply puts the
+     * 32-bit product in all of Dn; the unsigned divide puts the remainder in
+     * the high word and the quotient in the low word. N and Z come from the
+     * result, V and C are cleared and X is not affected. */
+    {.name = "muluw #2,D3: 3 x 2 = 6, N and Z clear, V and C cleared, X kept", .diagnostic = OPCODE,
+     .words = {0xc6fc, 0x0002}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1004,
+     .regs_after = {{D3, 0x00000006}}},
+    {.name = "divuw #2,D3: 6/2 = 3 remainder 0", .diagnostic = OPCODE,
+     .words = {0x86fc, 0x0002}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1004,
+     .regs = {{D3, 0x00000006}}, .regs_after = {{D3, 0x00000003}}},
     /* MULS.W, PRM section 4 (4-133): the signed 16-bit source times the signed low
      * word of Dn gives a 32-bit product in all of Dn (the upper word of Dn and of
      * a register source are ignored). N and Z come from the product; V and C are
@@ -1846,6 +1857,30 @@ static int partial_commit(jw_machine *m, jw_machine *before)
     return noticed == 9 ? 1 : 0;
 }
 
+/* The two immediate-EA rows against a wrong expectation: MULU.W leaves D3 at
+ * 3 and DIVU.W leaves D3 at 6. The correct expectation must hold on profiles
+ * 2 and 3 first, and the wrong one must not. */
+static int wrong_immediate_ea(jw_machine *m, jw_machine *before)
+{
+    static const uint16_t opcodes[] = {0xc6fc, 0x86fc};
+    static const uint32_t unchanged[] = {3, 6};
+    size_t i, j;
+    for (i = 0; i < sizeof(opcodes)/sizeof(opcodes[0]); ++i) {
+        const row *found = NULL;
+        row checked;
+        for (j = 0; j < sizeof(rows)/sizeof(rows[0]); ++j)
+            if (rows[j].words[0] == opcodes[i]) { found = &rows[j]; break; }
+        if (!found) return 2;
+        checked = *found;
+        for (uint32_t profile = 2; profile <= 3; ++profile)
+            if (run_row(m, before, &checked, profile)) return 2;
+        checked.regs_after[0].value = unchanged[i];
+        if (!run_row(m, before, &checked, 2) || !run_row(m, before, &checked, 3)) return 0;
+    }
+    fprintf(stderr, "wrong_expectation: immediate-ea\n");
+    return 1;
+}
+
 
 /* ---- Final evidence audit (--audit) ------------------------------------ */
 
@@ -2368,13 +2403,16 @@ int main(int argc, char **argv)
     int wrong_tas = argc == 2 && !strcmp(argv[1], "--wrong-tas");
     int wrong_shift = argc == 2 && !strcmp(argv[1], "--wrong-shift");
     int wrong_divs = argc == 2 && !strcmp(argv[1], "--wrong-divs");
+    int wrong_immediate = argc == 2 && !strcmp(argv[1], "--wrong-immediate-ea");
     int drop_form = argc == 2 && !strcmp(argv[1], "--drop-form");
     int dropped = -1;
     if (argc >= 2 && !strcmp(argv[1], "--audit")) return audit(argc, argv);
-    CHECK(argc == 1 || expect_wrong || wrong_form || wrong_divs || wrong_tas || wrong_shift || drop_form || partial);
+    CHECK(argc == 1 || expect_wrong || wrong_form || wrong_divs || wrong_tas || wrong_shift || drop_form || partial ||
+          wrong_immediate);
     other = malloc(sizeof(*other)); /* after the audit dispatch, which allocates its own */
     CHECK(other && jw_machine_create(&config, &m) == JW_OK);
     if (partial) return partial_commit(m, other);
+    if (wrong_immediate) return wrong_immediate_ea(m, other);
     for (i = 0; i < sizeof(rows)/sizeof(rows[0]) && first_addx < 0; ++i)
         if (!strncmp(rows[i].name, "addx", 4)) first_addx = (int)i;
     CHECK(first_addx >= 0);
