@@ -427,7 +427,19 @@ SHIFTS = [shift_family(operation, left, size, alias=(size == 4 and (operation, l
           for operation, left in (("AS", 1), ("AS", 0), ("LS", 1), ("LS", 0), ("RO", 1), ("RO", 0), ("ROX", 1), ("ROX", 0))
           for size in (1, 2, 4)]
 
-SETS = {"base": BASE, "tracer": TRACER, "stack": STACK, "ea": EA, "unary": UNARY, "shifts": SHIFTS}
+# The two MOVEM store forms. MOVEM.l+ is the alias family: it reads the MOVEM.l
+# source file again for the long store pair only, because the first slice owns the
+# load pair (0x4cd8) and the predecrement store pair (0x48e0). The plus suffix keeps
+# every family name in the table unique.
+MOVEM = [
+    ("MOVEM.w", "0856263b984602dd2ca55fa8eac7f99fd8b48862facb917813692665d68201f9",
+     [(0xFFF8, 0x48A8)]),
+    ("MOVEM.l+", "MOVEM.l", "b89ca3a4acbdd0e303a41d9fccfb67184dc7706d50cbab48c116e19a5f592bdd",
+     [(0xFFF8, 0x48E8)]),
+]
+
+SETS = {"base": BASE, "tracer": TRACER, "stack": STACK, "ea": EA, "unary": UNARY, "shifts": SHIFTS,
+        "movem": MOVEM}
 
 # The exceptions set: exception-taking and privileged forms, replayed with the mode of
 # the case kept. A family name ending in .frame keeps only cases that end in an

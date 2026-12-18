@@ -318,6 +318,14 @@ static const family_rule exceptions_families[] = {
     {"RTE.p4", 100, 4, 1, {{0xffff,0x4e73,100}}}
 };
 
+/* Slice 7: tests/data/m68000-movem.bin (set movem). Rows are copied from
+ * `make_m68000_slice.py --emit-pins movem`. MOVEM.l+ reads the MOVEM.l source
+ * again for the long store pair only. */
+static const family_rule movem_families[] = {
+    {"MOVEM.w", 145, 4, 0, {{0xfff8,0x48a8,145}}},
+    {"MOVEM.l+", 143, 4, 0, {{0xfff8,0x48e8,143}}}
+};
+
 #define PIN_COUNT(table) ((unsigned)(sizeof(table)/sizeof((table)[0])))
 static const slice_rule slice_table[] = {
     {base_families, PIN_COUNT(base_families), 2, 200},
@@ -326,7 +334,8 @@ static const slice_rule slice_table[] = {
     {ea_families, PIN_COUNT(ea_families), 2, 200},
     {unary_families, PIN_COUNT(unary_families), 2, 200},
     {shift_families, PIN_COUNT(shift_families), 2, 200},
-    {exceptions_families, PIN_COUNT(exceptions_families), 4, 100}
+    {exceptions_families, PIN_COUNT(exceptions_families), 4, 100},
+    {movem_families, PIN_COUNT(movem_families), 2, 200}
 };
 #define SLICES PIN_COUNT(slice_table)
 
@@ -336,8 +345,8 @@ static const slice_rule slice_table[] = {
  * where no exception occurs, so its totals equal the first pass's for those slices. A
  * lower count fails. */
 static const uint32_t pass_totals[2][SLICES] = {
-    {6658, 400, 3600, 2600, 2400, 4800, 1600},
-    {6658, 400, 3600, 2600, 2400, 4800, 0}
+    {6658, 400, 3600, 2600, 2400, 4800, 1600, 288},
+    {6658, 400, 3600, 2600, 2400, 4800, 0, 288}
 };
 
 #endif

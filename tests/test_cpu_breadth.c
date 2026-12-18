@@ -1546,16 +1546,17 @@ static const row rows[] = {
     {.name = "movem.l 4(A0),D0: 0x12345678, A0 unchanged", .diagnostic = OPCODE,
      .words = {0x4ce8, 0x0004, 0x0001}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1006,
      .ram = {{0x1804, 4, 0x12345678}}, .regs_after = {{D0, 0x12345678}}},
-    /* MOVEM.W/L regs,d16(An), PRM section 4: the displacement precedes the mask,
-     * the mask runs D0 to A7 at increasing addresses, the base register keeps
-     * its value and the word form stores the low half of each register. */
+    /* MOVEM.W/L regs,d16(An), PRM section 4: the register list mask precedes
+     * the displacement, the mask runs D0 to A7 at increasing addresses, the base
+     * register keeps its value and the word form stores the low half of each
+     * register. */
     {.name = "movem.w D0,4(A0): 0x3344 stored, A0 unchanged", .diagnostic = OPCODE,
-     .words = {0x48a8, 0x0004, 0x0001}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1006,
+     .words = {0x48a8, 0x0001, 0x0004}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1006,
      .ram_after = {{0x1804, 2, 0x3344}}},
     /* A full word mask stores D0 through A7 at increasing addresses: the
      * control-mode order and the 16-write bound. */
     {.name = "movem.w full mask: D0 at 0x1800 through A7 at 0x181e", .diagnostic = OPCODE,
-     .words = {0x48a8, 0x0000, 0xffff}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1006,
+     .words = {0x48a8, 0xffff, 0x0000}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1006,
      .ram_after = {{0x1800, 2, 0x3344}, {0x1802, 2, 0x7788}, {0x1804, 2, 0xbbcc}, {0x1806, 2, 0x0003},
                    {0x1808, 2, 0xff00}, {0x180a, 2, 0xfffe}, {0x180c, 2, 0x0000}, {0x180e, 2, 0x8000},
                    {0x1810, 2, 0x1800}, {0x1812, 2, 0x1900}, {0x1814, 2, 0x1a00}, {0x1816, 2, 0x1b00},
@@ -1563,7 +1564,7 @@ static const row rows[] = {
     /* A base register in the list stores its initial value and is not updated.
      * The low three bits of the opcode name the base, so 0x48a9 is A1. */
     {.name = "movem.w D0/A1,0(A1): A1 stores 0x1900 at 0x1902 and stays 0x1900", .diagnostic = OPCODE,
-     .words = {0x48a9, 0x0000, 0x0201}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1006,
+     .words = {0x48a9, 0x0201, 0x0000}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1006,
      .regs = {{A1, 0x1900}},
      .ram_after = {{0x1900, 2, 0x3344}, {0x1902, 2, 0x1900}}},
     /* A zero mask stages no write and retires. */
@@ -1571,7 +1572,7 @@ static const row rows[] = {
      .words = {0x48a8, 0x0000, 0x0000}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1006},
     /* The long form stores all 32 bits and advances by 4 per register. */
     {.name = "movem.l D0/A7,2(A0): 0x11223344 at 0x1802 and 0x00008000 at 0x1806", .diagnostic = OPCODE,
-     .words = {0x48e8, 0x0002, 0x8001}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1006,
+     .words = {0x48e8, 0x8001, 0x0002}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1006,
      .ram_after = {{0x1802, 4, 0x11223344}, {0x1806, 4, 0x00008000}}},
 };
 
@@ -1602,9 +1603,9 @@ static const uint16_t unlisted[] = {
 static const failure failures[] = {
     /* The first word write is inside the arena and the second is not, so the
      * whole store must commit nothing. */
-    {.name = "movem.w whose second write is outside RAM", .words = {0x48a8, 0x0000, 0x0003},
+    {.name = "movem.w whose second write is outside RAM", .words = {0x48a8, 0x0003, 0x0000},
      .regs = {{A0, 0x1ffffe}}, .fault = JW_FAULT_ADDRESS, .address = 0x200000},
-    {.name = "movem.l whose second write is outside RAM", .words = {0x48e8, 0x0000, 0x0003},
+    {.name = "movem.l whose second write is outside RAM", .words = {0x48e8, 0x0003, 0x0000},
      .regs = {{A0, 0x1ffffc}}, .fault = JW_FAULT_ADDRESS, .address = 0x200000},
     {.name = "ext.w whose successor is outside RAM", .words = {0x4880}, .pc = 0x1ffffe,
      .fault = JW_FAULT_ADDRESS, .address = 0x200000},
@@ -2037,9 +2038,9 @@ static int wrong_movem_store(jw_machine *m, jw_machine *before)
     size_t j;
     unsigned i;
     for (j = 0; j < sizeof(rows)/sizeof(rows[0]); ++j) {
-        if (rows[j].words[0] == 0x48a8 && rows[j].words[1] == 0x0004 && rows[j].words[2] == 0x0001)
+        if (rows[j].words[0] == 0x48a8 && rows[j].words[1] == 0x0001 && rows[j].words[2] == 0x0004)
             word = &rows[j];
-        if (rows[j].words[0] == 0x48a8 && rows[j].words[2] == 0xffff) full = &rows[j];
+        if (rows[j].words[0] == 0x48a8 && rows[j].words[1] == 0xffff) full = &rows[j];
         if (rows[j].words[0] == 0x48e8) long_row = &rows[j];
     }
     if (!word || !full || !long_row) return 2;
@@ -2050,14 +2051,16 @@ static int wrong_movem_store(jw_machine *m, jw_machine *before)
     checked = *full;
     for (i = 0; i < 16; ++i) checked.ram_after[i].value = full->ram_after[15-i].value;
     if (!run_row(m, before, &checked, 2) || !run_row(m, before, &checked, 3)) return 0;
-    /* Displacement and mask swapped: mask 0x0004 read as displacement 4 and
-     * displacement 0x0002 read as mask D1 stores 0x7788 at 0x1804. */
+    /* Displacement and mask swapped: an implementation that reads the
+     * displacement first takes the mask word 0x0002 as displacement 2 and the
+     * displacement word 0x0004 as the mask D2, which stores 0xbbcc at 0x1802.
+     * The correct expectation stores D1's 0x7788 at 0x1804. */
     checked = *word;
     checked.words[1] = 0x0002; checked.words[2] = 0x0004;
     checked.ram_after[0].address = 0x1802; checked.ram_after[0].value = 0xbbcc;
-    if (run_row(m, before, &checked, 2) || run_row(m, before, &checked, 3)) return 2;
-    checked.ram_after[0].address = 0x1804; checked.ram_after[0].value = 0x7788;
     if (!run_row(m, before, &checked, 2) || !run_row(m, before, &checked, 3)) return 0;
+    checked.ram_after[0].address = 0x1804; checked.ram_after[0].value = 0x7788;
+    if (run_row(m, before, &checked, 2) || run_row(m, before, &checked, 3)) return 2;
     /* Base updated by a postincrement store: A0 ends at 0x1820. */
     checked = *full;
     checked.regs_after[0].reg = A0;
