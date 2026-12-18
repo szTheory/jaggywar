@@ -323,7 +323,8 @@ static int small_devices_same(const jw_machine *a, const jw_machine *b)
         !memcmp(a->devices.shifter, b->devices.shifter, sizeof(a->devices.shifter)) &&
         !memcmp(a->devices.unconsumed, b->devices.unconsumed, sizeof(a->devices.unconsumed)) &&
         a->devices.audio_restart == b->devices.audio_restart &&
-        !memcmp(&a->dsp, &b->dsp, sizeof(a->dsp));
+        !memcmp(&a->dsp, &b->dsp, sizeof(a->dsp)) &&
+        !memcmp(&a->gpu, &b->gpu, sizeof(a->gpu));
 }
 static int regions_same(const jw_machine *a, const jw_machine *b)
 {
