@@ -290,6 +290,14 @@ and [artifact retention inputs](https://docs.github.com/en/actions/tutorials/sto
 Local source-policy and weakening checks validate this constrained file; they are
 not GitHub's YAML parser or an actual hosted run.
 
+A pull request also checks the required test inventory against its base commit.
+`cmake/CheckRequiredInventory.cmake` configures the base tree and the head with
+the same options and fails when a name leaves the required set, so a green run
+cannot be bought by dropping a test. It runs before the gate and costs seconds.
+Each build job then writes the gate's own stage seconds to the run summary with
+`cmake/GateTimings.cmake`, so the critical path is visible on the run page
+without a second job or an API call.
+
 The tested local POSIX route includes file-backed CLI/A/V, installed consumption,
 baseline and archive checks. The Windows native/refusal configuration lists
 positive file/package routes and `jw_development_guest_controls` as unavailable;
