@@ -114,22 +114,78 @@ static void print_raw(const jw_advance_result *result)
     for(i=0;i<a->frames;++i)printf("%s%" PRIu32,i ? "," : "",a->frame_periods[i]);
     printf("]");
 }
+/* WAV is little-endian; the machine's byte order is not. */
+static void put_le16(uint8_t *p,uint32_t value)
+{ p[0]=(uint8_t)value;p[1]=(uint8_t)(value>>8); }
+static void put_le32(uint8_t *p,uint32_t value)
+{ p[0]=(uint8_t)value;p[1]=(uint8_t)(value>>8);p[2]=(uint8_t)(value>>16);p[3]=(uint8_t)(value>>24); }
+/* The canonical 44-byte RIFF/WAVE header, PCM 16-bit stereo, then interleaved
+ * signed little-endian pairs. Returns 0 on any file error. */
+static int write_wav(const char *path,const int16_t *samples,size_t frames,uint32_t rate)
+{
+    uint8_t header[44];FILE *file;size_t i;const uint32_t data_bytes=(uint32_t)(4u*frames);
+    if(frames>JW_MAX_AUDIO_FRAMES) return 0;
+    memcpy(header,"RIFF",4);put_le32(header+4,36u+data_bytes);
+    memcpy(header+8,"WAVE",4);memcpy(header+12,"fmt ",4);
+    put_le32(header+16,16u);put_le16(header+20,1u);put_le16(header+22,2u);
+    put_le32(header+24,rate);put_le32(header+28,rate*4u);
+    put_le16(header+32,4u);put_le16(header+34,16u);
+    memcpy(header+36,"data",4);put_le32(header+40,data_bytes);
+    file=fopen(path,"wb");
+    if(!file) return 0;
+    if(fwrite(header,1,sizeof(header),file)!=sizeof(header)) { (void)fclose(file);return 0; }
+    for(i=0;i<frames;++i) {
+        uint8_t pair[4];
+        put_le16(pair+0,(uint16_t)samples[2*i]);
+        put_le16(pair+2,(uint16_t)samples[2*i+1]);
+        if(fwrite(pair,1,sizeof(pair),file)!=sizeof(pair)) { (void)fclose(file);return 0; }
+    }
+    { int failed=ferror(file)!=0;if(fclose(file)!=0) failed=1;return !failed; }
+}
 static int run_guest(int argc,char **argv)
 {
     uint32_t id,steps,address=0,count=0;uint8_t expected[256],observed[256];
     int capture=!strcmp(argv[1],"capture");
     jw_input input; jw_config config; jw_machine *machine=NULL;jw_profile profile;
     jw_advance_result result; jw_state state; jw_status status;
-    uint8_t *bytes;size_t size=0,copied=0,i;int read_result,match=1,has_expectation=argc==16;
-    if((argc!=12 && argc!=14 && argc!=16) || strcmp(argv[2],"--profile") ||
+    uint8_t *bytes;size_t size=0,copied=0,i;int read_result,match=1,has_expectation;
+    int wav=0,wav_written=0;const char *wav_path=NULL,*expect_hex=NULL;
+    int16_t *wav_samples=NULL;uint32_t *wav_periods=NULL;size_t wav_frames=0;
+    uint32_t wav_sample_rate=0,wav_rate_numerator=0,wav_rate_denominator=0,wav_channels=0,wav_ticks=0;
+    jw_audio_format wav_format=JW_AUDIO_NONE;
+    if((argc!=12 && argc!=14 && argc!=16 && argc!=18) || strcmp(argv[2],"--profile") ||
        strcmp(argv[4],"--content") || strcmp(argv[6],"--steps") || strcmp(argv[8],"--pad0") || strcmp(argv[10],"--pad1") ||
-       !parse_u32(argv[3],&id) || !parse_u32(argv[7],&steps) || !parse_u32(argv[9],&input.pads[0]) || !parse_u32(argv[11],&input.pads[1]) ||
-       (argc>=14 && (strcmp(argv[12],"--observe") || !observation(argv[13],&address,&count))) ||
-       (argc==16 && (!count || strcmp(argv[14],"--expect") || strlen(argv[15])!=2*(size_t)count))) {
+       !parse_u32(argv[3],&id) || !parse_u32(argv[7],&steps) || !parse_u32(argv[9],&input.pads[0]) || !parse_u32(argv[11],&input.pads[1])) {
         puts("{\"status\":\"usage_error\"}");return 2;
     }
+    /* The ordered tail: [--wav PATH] then [--observe A:C [--expect HEX]]. */
+    if(argc==14) {
+        if(!strcmp(argv[12],"--wav")) {
+            if(!capture) { puts("{\"status\":\"usage_error\"}");return 2; }
+            wav=1;wav_path=argv[13];
+        } else if(!strcmp(argv[12],"--observe")) {
+            if(!observation(argv[13],&address,&count)) { puts("{\"status\":\"usage_error\"}");return 2; }
+        } else { puts("{\"status\":\"usage_error\"}");return 2; }
+    } else if(argc==16) {
+        if(!strcmp(argv[12],"--wav")) {
+            if(!capture || strcmp(argv[14],"--observe") || !observation(argv[15],&address,&count)) {
+                puts("{\"status\":\"usage_error\"}");return 2;
+            }
+            wav=1;wav_path=argv[13];
+        } else if(!strcmp(argv[12],"--observe")) {
+            if(!observation(argv[13],&address,&count) || !count || strcmp(argv[14],"--expect") ||
+               strlen(argv[15])!=2*(size_t)count) { puts("{\"status\":\"usage_error\"}");return 2; }
+        } else { puts("{\"status\":\"usage_error\"}");return 2; }
+    } else if(argc==18) {
+        if(strcmp(argv[12],"--wav") || !capture || strcmp(argv[14],"--observe") ||
+           !observation(argv[15],&address,&count) || !count || strcmp(argv[16],"--expect") ||
+           strlen(argv[17])!=2*(size_t)count) { puts("{\"status\":\"usage_error\"}");return 2; }
+        wav=1;wav_path=argv[13];
+    }
+    has_expectation=(argc==16 && !strcmp(argv[14],"--expect")) || (argc==18 && !strcmp(argv[16],"--expect"));
+    if(has_expectation) expect_hex=argc==18 ? argv[17] : argv[15];
     if(has_expectation) for(i=0;i<count;++i) {
-        int high=hex_digit(argv[15][2*i]),low=hex_digit(argv[15][2*i+1]);
+        int high=hex_digit(expect_hex[2*i]),low=hex_digit(expect_hex[2*i+1]);
         if(high<0 || low<0) { puts("{\"status\":\"usage_error\"}");return 2; }
         expected[i]=(uint8_t)(high*16+low);
     }
@@ -148,11 +204,81 @@ static int run_guest(int argc,char **argv)
     }
     status=jw_machine_load(machine,bytes,size);free(bytes);
     if(status!=JW_OK) { jw_machine_destroy(machine);printf("{\"status\":\"%s\",\"admitted\":false,\"executed\":false}\n",jw_status_string(status));return 4; }
-    status=jw_machine_advance(machine,steps,&input,&result);
-    if(jw_machine_inspect(machine,&state)!=JW_OK || jw_machine_read_ram(machine,address,observed,count,&copied)!=JW_OK || copied!=count) {
-        jw_machine_destroy(machine);puts("{\"status\":\"internal_error\"}");return 6;
+    if(wav) {
+        wav_samples=malloc((size_t)JW_MAX_AUDIO_FRAMES*2u*sizeof(*wav_samples));
+        wav_periods=malloc((size_t)JW_MAX_AUDIO_FRAMES*sizeof(*wav_periods));
+        if(!wav_samples || !wav_periods) {
+            free(wav_samples);free(wav_periods);jw_machine_destroy(machine);
+            puts("{\"status\":\"out_of_memory\"}");return 6;
+        }
+        memset(&result,0,sizeof(result));
+        result.status=JW_OK;result.stop_reason=JW_STOP_NO_WORK;
+        /* One advance call yields at the first audio pair on a development
+         * profile, so accumulate across calls until the step target. */
+        for(;;) {
+            uint32_t left;
+            if(jw_machine_inspect(machine,&state)!=JW_OK) {
+                free(wav_samples);free(wav_periods);jw_machine_destroy(machine);
+                puts("{\"status\":\"internal_error\"}");return 6;
+            }
+            if(state.total_steps>=steps) break;
+            left=(uint32_t)(steps-state.total_steps);
+            status=jw_machine_advance(machine,left,&input,&result);
+            if(status!=JW_OK) break;
+            if(result.audio.frames>JW_MAX_AUDIO_FRAMES-wav_frames) {
+                free(wav_samples);free(wav_periods);jw_machine_destroy(machine);
+                puts("{\"status\":\"limit_exceeded\",\"admitted\":true,\"executed\":false,\"wav_written\":false}");
+                return 4;
+            }
+            for(i=0;i<result.audio.frames;++i) {
+                memcpy(wav_samples+2*(wav_frames+i),result.audio.samples+2*i,2*sizeof(*wav_samples));
+                wav_periods[wav_frames+i]=result.audio.frame_periods[i];
+            }
+            wav_frames+=result.audio.frames;
+            if(result.audio.frames) {
+                wav_sample_rate=result.audio.sample_rate;
+                wav_rate_numerator=result.audio.rate_numerator;
+                wav_rate_denominator=result.audio.rate_denominator;
+                wav_channels=result.audio.channels;
+                wav_ticks=result.audio.ticks_per_frame;
+                wav_format=result.audio.format;
+            }
+            if(result.stop_reason==JW_STOP_WAITING) break;
+        }
+    } else {
+        status=jw_machine_advance(machine,steps,&input,&result);
     }
-    if(capture && (jw_profile_query(id,&profile)!=JW_OK || !raw_shape(&result,&profile))) {jw_machine_destroy(machine);puts("{\"status\":\"internal_error\"}");return 6;}
+    if(jw_machine_inspect(machine,&state)!=JW_OK || jw_machine_read_ram(machine,address,observed,count,&copied)!=JW_OK || copied!=count) {
+        free(wav_samples);free(wav_periods);jw_machine_destroy(machine);puts("{\"status\":\"internal_error\"}");return 6;
+    }
+    if(wav) {
+        /* The JSON and the file report the accumulated stream, not the last
+         * call's slice. The exact fraction stays in the JSON. */
+        result.audio.samples=wav_samples;
+        result.audio.frames=wav_frames;
+        result.audio.frame_periods=wav_periods;
+        result.audio.valid=wav_frames ? 1u : 0u;
+        result.audio.sample_rate=wav_sample_rate;
+        result.audio.rate_numerator=wav_rate_numerator;
+        result.audio.rate_denominator=wav_rate_denominator;
+        result.audio.channels=wav_channels;
+        result.audio.ticks_per_frame=wav_ticks;
+        result.audio.format=wav_format;
+    }
+    if(capture && (jw_profile_query(id,&profile)!=JW_OK || !raw_shape(&result,&profile))) {
+        free(wav_samples);free(wav_periods);jw_machine_destroy(machine);puts("{\"status\":\"internal_error\"}");return 6;
+    }
+    if(wav && status==JW_OK) {
+        /* The WAV needs an integer rate. Floor is stated, not hidden: the
+         * header carries the whole-number rate or the truncated fraction. */
+        const uint32_t rate=result.audio.sample_rate ? result.audio.sample_rate :
+            (result.audio.rate_denominator ? result.audio.rate_numerator/result.audio.rate_denominator : 0);
+        if(!write_wav(wav_path,wav_samples,wav_frames,rate)) {
+            free(wav_samples);free(wav_periods);jw_machine_destroy(machine);
+            puts("{\"status\":\"io_error\"}");return 3;
+        }
+        wav_written=1;
+    }
     if(has_expectation) match=memcmp(observed,expected,count)==0;
     printf("{\"status\":\"%s\",\"admitted\":true,\"executed\":%s,\"stop_reason\":\"%s\","
            "\"actual_steps\":%" PRIu32 ",\"retired_instructions\":%" PRIu32 ",\"interrupt_entries\":%" PRIu32
@@ -171,7 +297,9 @@ static int run_guest(int argc,char **argv)
            has_expectation ? "true" : "false",has_expectation && match ? "true" : "false",
            status==JW_OK && result.stop_reason==JW_STOP_WAITING ? "true" : "false",capture && status==JW_OK ? "true" : "false",state.video_fields,state.audio_pairs);
     if(capture)print_raw(&result);
+    if(wav_written)printf(",\"wav_written\":true");
     puts("}");
+    free(wav_samples);free(wav_periods);
     jw_machine_destroy(machine);
     if(fflush(stdout) || ferror(stdout))return 6;
     if(status==JW_GUEST_FAULT) return 7;
@@ -200,7 +328,7 @@ int main(int argc, char **argv)
              "       jaggywar-headless admit --profile {1|2|3|4|5} --content PATH\n"
              "       jaggywar-headless probe --profile 1 --content PATH --steps N\n"
              "       jaggywar-headless run --profile {1|2|3|4|5} --content PATH --steps N --pad0 MASK --pad1 MASK [--observe ADDRESS:COUNT [--expect HEXBYTES]]\n"
-             "       jaggywar-headless capture --profile {1|2|3|4|5} --content PATH --steps N --pad0 MASK --pad1 MASK");
+             "       jaggywar-headless capture --profile {1|2|3|4|5} --content PATH --steps N --pad0 MASK --pad1 MASK [--wav PATH] [--observe ADDRESS:COUNT [--expect HEXBYTES]]");
         return 0;
     }
     if (((argc == 6 && !strcmp(argv[1], "admit")) ||
