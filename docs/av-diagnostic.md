@@ -283,6 +283,41 @@ incomplete capture, native partial-output fault, crash, one-second timeout and
 actual harness failure. Failure outputs/process receipts/checker logs remain in
 each ignored build's av-evidence directory; nothing missing/skipped is a pass.
 
+### Full-state DSP audio file
+
+The full-state program from the DSP gate test is also the audio-file fixture.
+Its handler keeps the tone tables, so its 40 pairs are the same hand-derived
+expectation as the interrupt test. `jw-test-tom --emit-fixtures DIR` writes
+`tone.jgd` and `tone-start.txt`; the start is the program's 68000 write count
+plus the five register writes (252 today). Pair *m* completes
+`ceil(1280*m/9)` steps after the SMODE write, so pair 40 is 5,689 steps after
+it and the target is start + 5,689 (5,941 here).
+
+```sh
+build/verify-debug/jw-test-tom --emit-fixtures build/verify-debug/audio-file
+start=$(cat build/verify-debug/audio-file/tone-start.txt)
+build/verify-debug/jaggywar-headless capture --profile 5 --content build/verify-debug/audio-file/tone.jgd --steps $((start + 5689)) --pad0 0 --pad1 0 --wav build/verify-debug/audio-file/tone.wav
+build/verify-debug/jw-test-wav build/verify-debug/audio-file/tone.wav
+```
+
+The capture reports `status ok`, `stop_reason output` (or `budget` if the last
+pair lands one step early), `total_steps 5941`, `audio_frames 40`,
+`audio_sample_rate 0`, `audio_rate_numerator 26590906`,
+`audio_rate_denominator 1280` and `wav_written true`. The file is 204 bytes:
+the 44-byte header states PCM 1, two channels, 20774 Hz, byte rate 83,096,
+block align 4, 16 bits and 160 data bytes, followed by 40 interleaved signed
+16-bit little-endian frames. The 20774 Hz field is the floor of
+26590906/1280 (remainder 186); the JSON keeps the exact fraction. The
+[audio-file rule](native-contract.md#audio-file-output) states the truncation
+and the bounds.
+
+`jw-test-wav` prints `wav: ok` after checking every header field and each of
+the 40 frames against the shared tables, never against the file. Its
+`--expect-wrong-shift`, `--expect-wrong-swap` and `--expect-wrong-offset` modes
+run the correct comparison first, then require the mutated expectation to be
+rejected with `wrong_expectation: wav-<mode>`. `jw_audio_file` runs the same
+fixture, capture, checker and three controls inside the canonical gate.
+
 ## Combined-fixture provenance and rights
 
 | Class | Origin and exact evidence | Local use / redistribution |

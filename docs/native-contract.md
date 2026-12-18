@@ -1569,3 +1569,50 @@ is a successful bounded capture with completed=false; raw absence stays explicit
 No expectation means no independent semantic verdict. Faults/refusals still fail,
 even if earlier output exists. `run` retains budget exit8 and terminal semantics.
 See the [combined guest trace and capture recipe](av-diagnostic.md#original-combined-guest-and-bounded-capture).
+
+### Audio file output
+
+`capture` accepts an optional `--wav PATH` after `--pad1` and before any
+`--observe`. The ordered tails are `--wav PATH`, `--wav PATH --observe
+ADDRESS:COUNT` and `--wav PATH --observe ADDRESS:COUNT --expect HEXBYTES`.
+`run` rejects the option, as does a tail that puts `--observe` first (exit 2).
+
+One `advance` call on a development profile yields at the first complete stereo
+pair, so this mode loops `advance` calls until the step target, terminal WAITING
+or a fault, and accumulates every returned pair. It then writes a canonical
+44-byte RIFF/WAVE file with interleaved signed little-endian data:
+
+| Offset | Size | Field | Value |
+|-------:|-----:|-------|-------|
+| 0 | 4 | `ChunkID` | `RIFF` |
+| 4 | 4 | `ChunkSize` | file size minus 8 |
+| 8 | 4 | `Format` | `WAVE` |
+| 12 | 4 | `Subchunk1ID` | `fmt ` |
+| 16 | 4 | `Subchunk1Size` | 16 |
+| 20 | 2 | `AudioFormat` | 1 (PCM) |
+| 22 | 2 | `NumChannels` | 2 |
+| 24 | 4 | `SampleRate` | the integer rate rule below |
+| 28 | 4 | `ByteRate` | `SampleRate` times 4 |
+| 32 | 2 | `BlockAlign` | 4 |
+| 34 | 2 | `BitsPerSample` | 16 |
+| 36 | 4 | `Subchunk2ID` | `data` |
+| 40 | 4 | `Subchunk2Size` | 4 times the frame count |
+| 44 | 4 per frame | `Data` | interleaved L,R signed 16-bit |
+
+The file is 44 + 4 times the frame count bytes. The machine's rate is
+fractional, but the header field is an integer, so the tool truncates by a
+stated rule: `sample_rate` when it is nonzero, otherwise the floor of
+`rate_numerator / rate_denominator`. On profile 5 at SCLK 19 the exact rate is
+26590906/1280 = 20774.9265625 Hz, and the header carries 20774 with remainder
+186. The header integer is therefore a truncation, not an exact rate;
+the JSON keeps the exact fraction in `audio_rate_numerator` and
+`audio_rate_denominator`. The JSON also reports the accumulated stream rather
+than the last call's slice, and `wav_written:true` appears only after a
+successful write.
+
+The write is bounded by `JW_MAX_AUDIO_FRAMES` (15626), so the largest file is
+62,548 bytes. A stream that would exceed the cap stops with `limit_exceeded`,
+`wav_written:false`, exit 4 and no file. A file that cannot be written reports
+`io_error`, exit 3. A faulted or refused advance writes no file. The path is an
+argv element, excluded from JSON output; the caller chooses where this normal
+artifact lands.
