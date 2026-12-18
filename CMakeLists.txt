@@ -998,7 +998,7 @@ endif()
   foreach(control IN ITEMS "--expect-wrong-result|result" "--expect-wrong-fault|fault" "--wrong-word|word"
       "--expect-wrong-transmit-overwrite|transmit-overwrite"
       "--expect-wrong-pcm-shift|pcm-shift" "--expect-wrong-pcm-swap|pcm-swap"
-      "--expect-wrong-pcm-offset|pcm-offset")
+      "--expect-wrong-pcm-offset|pcm-offset" "--expect-wrong-full-state|full-state")
     string(REPLACE "|" ";" control_parts "${control}")
     list(GET control_parts 0 control_mode)
     list(GET control_parts 1 control_marker)

@@ -112,6 +112,9 @@ static size_t dsp_full_build(unsigned padding, const uint32_t *left, const uint3
     dsp_tone_op(&main, 0, 9, 10);                 /* ADD -> 0 */
     dsp_full_store(&main, 10);
     dsp_tone_op(&main, 35, 1, 9);
+    dsp_tone_op(&main, 35, 0, 10);
+    dsp_tone_op(&main, 4, 9, 10);                 /* 0 - 1 borrows: C set */
+    dsp_tone_op(&main, 35, 1, 9);
     dsp_tone_op(&main, 35, 1, 10);
     dsp_tone_op(&main, 1, 9, 10);                 /* ADDC -> 3 */
     dsp_full_store(&main, 10);

@@ -1643,6 +1643,100 @@ static int tone_pcm(void)
     return 0;
 }
 
+/* 3100 on, computed by hand from the instruction table: the ALU, logic,
+ * multiply/divide, shift, compare, modulo, move, load/store, accumulator and
+ * float results, then the untaken and taken path markers. Slot 32 is the MOVE
+ * PC value, which depends on the program layout and is filled from the code
+ * record. */
+static const uint32_t full_state_results[DSP_FULL_RESULTS] = {
+    0x00000000u, 0x00000003u, 0x00000007u, 0x00000002u,
+    0xfffffffdu, 0x00000003u, 0x00000003u, 0xfffffffbu,
+    0xf000f000u, 0x80000001u, 0x40000000u, 0xffffffffu,
+    0x80000000u, 0x0000000fu, 0xfffffffbu, 0x0000000eu,
+    0x00000002u, 0x00000005u, 0x40000000u, 0x00000002u,
+    0x00000001u, 0xc0000000u, 0xc0000000u, 0xc0000000u,
+    0x80000000u, 0x00000005u, 0x0000000fu, 0x00030008u,
+    0x00030008u, 0x00007fffu, 0x12345678u, 0x0000cafeu,
+    0x00000000u, /* MOVE PC: replaced by the recorded value */
+    0x00000089u, 0x0000cdefu, 0x89abcdefu, 0x01234567u,
+    0xcafebabeu, 0xdeadbeefu, 0x0badf00du, 0x7fffffffu,
+    0x1e6a2c48u, 0x00800000u, 0x00000000u, 0x00000038u,
+    0x00001111u, 0x00002222u
+};
+
+/* The memory the stores leave behind: the two big-endian long stores at 3000
+ * and 3004, the indexed stores, and the two untouched longs. */
+static const struct {
+    uint32_t address, value;
+} full_state_memory[] = {
+    {0x3000, 0x44ab3344u}, {0x3004, 0x11223344u}, {0x3008, 0xdeadbeefu},
+    {0x3010, 0x11223344u}, {0x5008, 0x11223344u}, {0x500c, 0x0badf00du},
+    {0x5014, 0x11223344u}
+};
+
+static int full_bank1_filled(const jw_dsp *d)
+{
+    for (unsigned i = 0; i < 32; ++i)
+        if (d->bank1[i]) return 1;
+    return 0;
+}
+
+/* Play the full-state program and compare every hand-derived result: the DRAM
+ * witnesses, the memory effects, the DSP-only state, the handler count, the
+ * entry witness, the exact PCM and the emitted opcode mask. `offset` is added
+ * to the first expected witness, so a planted wrong expectation is rejected by
+ * the same comparison. Returns 1 on a match. */
+static int full_state_matches(jw_machine *machine, uint32_t start, int offset)
+{
+    static guest g;
+    static stream out;
+    static dsp_full_code code;
+    uint64_t opcodes = 0;
+    const uint64_t defined = (UINT64_C(1) << 62) - 1u; /* opcodes 0-61 */
+    const uint64_t wanted_opcodes = defined | UINT64_C(1) << 63;
+    uint8_t witness[4];
+    size_t copied = 0;
+    uint32_t flags;
+    memset(&out, 0, sizeof(out));
+    if (build_full(&g, 0, &code, &opcodes) != start) return 0;
+    if (!load(machine, &g) || !stream_to(machine, 1000, (uint64_t)start + TONE_END, &out))
+        return 0;
+    if (machine->state.fault || machine->state.total_steps != (uint64_t)start + TONE_END)
+        return 0;
+    if (out.frames != TONE_PAIRS) return 0;
+    if (!tone_matches(&out, start, dsp_tone_left, dsp_tone_right, 0, 0, 0)) return 0;
+    if (machine->dsp.ram[(DSP_TONE_FAIL - RAM) / 4u] != 0) return 0;
+    if (!ram_long_is(machine, DSP_FULL_ENTRY_COUNT, 39)) return 0;
+    if (jw_machine_read_ram(machine, DSP_FULL_ENTRY_WITNESS, witness, 4, &copied) != JW_OK ||
+        copied != 4)
+        return 0;
+    flags = (uint32_t)witness[0] << 24 | (uint32_t)witness[1] << 16 |
+        (uint32_t)witness[2] << 8 | witness[3];
+    if ((flags & 0x4000u) == 0 || (flags & 0x0008u) == 0) return 0;
+    for (unsigned i = 0; i < DSP_FULL_RESULTS; ++i) {
+        uint32_t expected = i == code.move_pc_slot ? code.move_pc_value : full_state_results[i];
+        if (!i) expected += (uint32_t)offset;
+        if (!ram_long_is(machine, DSP_FULL_WITNESS + 4u * i, expected)) {
+            fprintf(stderr, "%s:%d: full-state witness %u\n", __FILE__, __LINE__, i);
+            return 0;
+        }
+    }
+    for (unsigned i = 0; i < COUNT(full_state_memory); ++i)
+        if (!ram_long_is(machine, full_state_memory[i].address, full_state_memory[i].value)) {
+            fprintf(stderr, "%s:%d: full-state memory %u\n", __FILE__, __LINE__, i);
+            return 0;
+        }
+    if (!full_bank1_filled(&machine->dsp) || machine->dsp.regpage != 1 ||
+        machine->dsp.acc_hi != 0 || machine->dsp.acc != 0x003d22fcu ||
+        machine->dsp.mtxc != 3 || machine->dsp.mtxa != 0x400 ||
+        machine->dsp.mod != 0xfffffff0u || machine->dsp.divctrl != 0 ||
+        machine->dsp.remain != 2 || machine->dsp.last_ls != 0 ||
+        machine->dsp.bank1[9] != 0 || machine->dsp.bank1[8] < 3)
+        return 0;
+    if (opcodes != wanted_opcodes) return 0;
+    return 1;
+}
+
 /* The full-state program runs through the public API under the sound
  * interrupt. The handler's entry witness, count and the bank-1 pass counter
  * prove the interrupt fired between bank-1 passes; the alignment record proves
@@ -1682,6 +1776,7 @@ static int full_state_under_interrupt(void)
     CHECK((1u + code.handler_length) % 9u == 0u);
     CHECK(code.loop_length % 9u == 0u);
     CHECK(code.machi_offset == code.group_offset + 3u);
+    CHECK(full_state_matches(machine, start, 0));
     jw_machine_destroy(machine);
     return 0;
 }
@@ -1893,6 +1988,24 @@ static int expect_wrong_pcm(unsigned shift, int swap, int offset, const char *wh
     return matched ? 0 : wrong_expectation(what);
 }
 
+/* The unchanged full-state comparison passes and the first witness plus one
+ * must not. */
+static int expect_wrong_full_state(void)
+{
+    static guest g;
+    static dsp_full_code code;
+    uint64_t opcodes = 0;
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    uint32_t start;
+    CHECK(machine);
+    start = build_full(&g, 0, &code, &opcodes);
+    CHECK(start != 0);
+    CHECK(full_state_matches(machine, start, 0));
+    const int matched = full_state_matches(machine, start, 1);
+    jw_machine_destroy(machine);
+    return matched ? 0 : wrong_expectation("full-state");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-pcm-shift"))
@@ -1905,6 +2018,8 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-fault")) return expect_wrong_fault();
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-transmit-overwrite"))
         return expect_wrong_transmit_overwrite();
+    if (argc == 2 && !strcmp(argv[1], "--expect-wrong-full-state"))
+        return expect_wrong_full_state();
     if (argc == 2 && !strcmp(argv[1], "--wrong-word")) return wrong_word();
     if (argc != 1) return 2;
     if (arithmetic_vectors() || transfer_vectors() || loop_vector() || condition_vectors() ||
