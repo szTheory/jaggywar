@@ -1046,7 +1046,7 @@ endif()
   # Each control runs the serial clock anchors against a wrong expectation and
   # must exit 1 with its marker.
   set(JW_AUDIO_CLOCK_CONTROL_SCRIPT "cmake_minimum_required(VERSION 3.20)\n")
-  foreach(control IN ITEMS clock period)
+  foreach(control IN ITEMS clock period joystick-long)
     string(APPEND JW_AUDIO_CLOCK_CONTROL_SCRIPT "execute_process(COMMAND \"$<TARGET_FILE:jw-test-tom-cry>\" --expect-wrong-${control}
   RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 30)
 if(NOT result STREQUAL \"1\" OR NOT error MATCHES \"wrong_expectation: ${control}\")

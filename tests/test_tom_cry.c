@@ -66,9 +66,79 @@ static void serial_handoff(uint8_t *image, uint32_t divider, uint32_t mode)
     store_be(rom + 40, 4, 0x4e722700); /* STOP #$2700 */
 }
 
+/* A handoff image whose program reads the aligned long at JOYSTICK and stops. */
+static void joystick_handoff(uint8_t *image)
+{
+    const uint32_t sp = 0x1000, pc = JW_HANDOFF_ROM_BASE;
+    uint8_t *ram = image + JW_HANDOFF_HEADER_BYTES, *rom = ram + JW_ARENA_BYTES;
+    memset(image, 0, JW_HANDOFF_CONTENT_BYTES);
+    memcpy(image, "JWH1", 4);
+    store_be(image + 64, 4, sp);
+    store_be(image + 72, 4, pc);
+    store_be(image + 76, 4, 0x2700);
+    store_be(ram, 4, sp);
+    store_be(ram + 4, 4, pc);
+    store_be(rom, 2, 0x2039); /* MOVE.L (0xF14000),D0 */
+    store_be(rom + 2, 4, 0x00f14000);
+    store_be(rom + 6, 4, 0x4e722700); /* STOP #$2700 */
+}
+
+/* The default joystick control leaves both words at 0xffff, so a long read of
+ * JOYSTICK returns 0xffffffff; the aligned long is the only accepted one. */
+static int joystick_long_read(void)
+{
+    const jw_config config = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM};
+    const jw_input input = {{0, 0}};
+    jw_advance_result result;
+    jw_machine *machine = NULL;
+    uint8_t *image = malloc(JW_HANDOFF_CONTENT_BYTES);
+    uint32_t word = 0;
+    CHECK(image && jw_machine_create(&config, &machine) == JW_OK);
+    joystick_handoff(image);
+    CHECK(jw_machine_load_cartridge_handoff(machine, image, JW_HANDOFF_CONTENT_BYTES) == JW_OK);
+    CHECK(jw_machine_advance(machine, 1000, &input, &result) == JW_OK && !machine->state.fault);
+    CHECK(machine->state.d[0] == 0xffffffff);
+    CHECK(!jw_devices_read(machine, &machine->state, 0xf14002, 4, &word));
+    jw_machine_destroy(machine);
+    free(image);
+    return 0;
+}
+
+/* The planted wrong expectation: the old emulator faulted on the 0xF14000 long
+ * read. The correct value and the refused 0xF14002 long are checked first. */
+static int joystick_long_control(void)
+{
+    const jw_config config = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM};
+    const jw_input input = {{0, 0}};
+    jw_advance_result result;
+    jw_machine *machine = NULL;
+    uint8_t *image = malloc(JW_HANDOFF_CONTENT_BYTES);
+    uint32_t word = 0;
+    CHECK(image && jw_machine_create(&config, &machine) == JW_OK);
+    joystick_handoff(image);
+    CHECK(jw_machine_load_cartridge_handoff(machine, image, JW_HANDOFF_CONTENT_BYTES) == JW_OK);
+    if (jw_machine_advance(machine, 1000, &input, &result) != JW_OK || machine->state.fault ||
+        machine->state.d[0] != 0xffffffff ||
+        jw_devices_read(machine, &machine->state, 0xf14002, 4, &word)) {
+        jw_machine_destroy(machine);
+        free(image);
+        return 2;
+    }
+    CHECK(jw_machine_load_cartridge_handoff(machine, image, JW_HANDOFF_CONTENT_BYTES) == JW_OK);
+    if (jw_machine_advance(machine, 1000, &input, &result) == JW_GUEST_FAULT &&
+        machine->state.fault_address == 0xf14000) {
+        jw_machine_destroy(machine);
+        free(image);
+        return 0;
+    }
+    fprintf(stderr, "wrong_expectation: joystick-long\n");
+    jw_machine_destroy(machine);
+    free(image);
+    return 1;
+}
+
 /* TRM rev. 8 and SRM "SMODE": INTERNAL and WSEN run the 16-bit transmitter;
- * RISING, FALLING and EVERYWORD only enable interrupt requests. */
-static int serial_interrupt_enables(void)
+ * RISING, FALLING and EVERYWORD only enable interrupt requests. */static int serial_interrupt_enables(void)
 {
     const jw_config config = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM};
     const jw_input input = {{0, 0}};
@@ -371,10 +441,12 @@ int main(int argc, char **argv)
             wrong[0].periods[0] = 64;
             return serial_clock_anchors(26590906, wrong);
         }
+        if (argc == 2 && !strcmp(argv[1], "--expect-wrong-joystick-long"))
+            return joystick_long_control();
         return 2;
     }
     if (serial_interrupt_enables() || serial_clock_anchors(26590906, serial_cases) ||
-        serial_clock_field_pairs() || serial_clock_timebase_field_pairs())
+        serial_clock_field_pairs() || serial_clock_timebase_field_pairs() || joystick_long_read())
         return 1;
     jw_machine *machine = calloc(1, sizeof(*machine));
     CHECK(machine != NULL);
