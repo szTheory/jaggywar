@@ -2087,6 +2087,21 @@ static int planted(row changed, const char *what)
     return 1;
 }
 
+/* The off-boundary expectation holds, and a byte-extract or low-byte store
+ * expectation must not: the planted wrong low-bit policy is rejected. */
+static int low_bits_control(void)
+{
+    if (!loads(LOADB_1_2, 0xf1b311u, 0xf1b310u, 0x11223344u, 0x11223344u) ||
+        !stores(STOREB_2_AT_1, 0xf1b311u, 0xf1b310u, 0x89abcdefu, 0x11223344u))
+        return 2;
+    if (!loads(LOADB_1_2, 0xf1b311u, 0xf1b310u, 0x11223344u, 0x22u) &&
+        !stores(STOREB_2_AT_1, 0xf1b311u, 0xf1b310u, 0x89abcdefu, 0x44u)) {
+        fprintf(stderr, "wrong_expectation: low-bits\n");
+        return 1;
+    }
+    return 0;
+}
+
 static const struct {
     const char *name;
     int (*run)(void);
@@ -2105,6 +2120,8 @@ int main(int argc, char **argv)
         changed.word = 0x0842; /* ADDQ #2 where the row expects ADDQ #1 */
         return planted(changed, "word");
     }
+    if (argc == 2 && !strcmp(argv[1], "--wrong-low-bits"))
+        return low_bits_control();
     if (argc == 3 && !strcmp(argv[1], "--group")) {
         for (unsigned i = 0; i < COUNT(groups); ++i)
             if (!strcmp(argv[2], groups[i].name)) return groups[i].run();
