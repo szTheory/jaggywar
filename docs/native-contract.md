@@ -249,8 +249,8 @@ address fault in profile 4 as in the others, and the trace bit is refused.
   set is covered by the hand rows and the corpus slice instead.
 - The exceptions corpus slice described under [CPU evidence record](#cpu-evidence-record):
   1,600 compared cases, replayed with both stack pointers and the frame bytes
-  compared; the six earlier slices replay a second time on profile 4 and give profile
-  2's results for all 20,458 cases. The corpus is one emulator's behavior and the slice
+  compared; the seven earlier slices replay a second time on profile 4 and give profile
+  2's results for all 20,746 cases. The corpus is one emulator's behavior and the slice
   holds almost no executed RTE case, so the RTE evidence is mostly the privilege
   violation.
 - The [exceptions guest](development-guest.md#exceptions-guest), an original assembly
@@ -1138,8 +1138,8 @@ files that belong to that pair are left out as addressing mode not listed. Every
 pair is one form and its compared count is pinned. Cases left out are raised
 address errors of the memory forms only: ASL.w 279, ASR.w 283, LSL.w 262, LSR.w
 288, ROL.w 291, ROR.w 297, ROXL.w 272 and ROXR.w 276; privilege, written status
-and divide by zero remove none. With the exceptions slice described
-below the slices together are 2,623,198 bytes (about 2.5 MiB). The cases are MAME-generated and MIT-licensed
+and divide by zero remove none. With the exceptions and MOVEM slices described
+below the slices together are 2,672,932 bytes (about 2.55 MiB). The cases are MAME-generated and MIT-licensed
 (`tests/SingleStepTests-MIT.txt`) like the other slices.
 
 The sixth addition is `tests/data/m68000-exceptions-1.bin` (SHA-256
@@ -1174,6 +1174,19 @@ upstream has none) and no plain illegal-word frame beyond the line families.
 Its TRAPV cases in particular are sampling only, because the upstream says its
 TRAPV cases are not verified; the manual-derived vectors stay the primary
 evidence for TRAPV.
+
+The seventh addition is `tests/data/m68000-movem.bin` (SHA-256
+`919f8ed4c321a286d9302f9d85c034a00ffa2b671e3927c3485fc3395b11d909`) from the
+same upstream commit, written with `--set movem`. It holds two families, 288
+compared cases in all: `MOVEM.w` with 145 cases of the `regs,d16(An)` word store
+and `MOVEM.l+` with 143 cases of the long store. `MOVEM.l+` reads the `MOVEM.l`
+source file again and leaves out the pairs the first slice already lists (the
+postincrement load and the predecrement store), so no case is counted twice. The
+cases left out are raised address errors only (155 `MOVEM.w` and 167 `MOVEM.l+`)
+plus 2,200 and 2,190 cases of pairs that belong to other forms (addressing mode
+not listed); privilege, written status and divide by zero remove none. The cases
+are MAME-generated and MIT-licensed (`tests/SingleStepTests-MIT.txt`) like the
+other slices.
 
 The shifts and rotates follow the manual's operation diagrams. A register count
 is the value of the count register modulo 64, an immediate count field of 0 means
@@ -1235,7 +1248,7 @@ The exceptions slice replays on profile 4 and keeps the initial status register,
 so S and the stack pointer in use come from the case. The slices that replay on
 profile 2 are replayed a second time on profile 4 with the same forced supervisor
 mode and the same pinned counts: their cases hold no exception, so profile 4 must
-give the result profile 2 gives, and it does for all 20,458 compared cases (the
+give the result profile 2 gives, and it does for all 20,746 compared cases (the
 second pass compares both stack pointers as well). Instruction bytes and RAM are used as recorded. It runs through a flat 24-bit memory that exists only in a test build
 and is not in the shipped library. To regenerate the slice, download the listed
 files into a new directory outside the repository and run
@@ -1248,6 +1261,7 @@ python3 -I tools/make_m68000_slice.py --set ea CORPUS_DIRECTORY tests/data/m6800
 python3 -I tools/make_m68000_slice.py --set unary CORPUS_DIRECTORY tests/data/m68000-breadth-4.bin
 python3 -I tools/make_m68000_slice.py --set shifts CORPUS_DIRECTORY tests/data/m68000-breadth-5.bin
 python3 -I tools/make_m68000_slice.py --set exceptions CORPUS_DIRECTORY tests/data/m68000-exceptions-1.bin
+python3 -I tools/make_m68000_slice.py --set movem CORPUS_DIRECTORY tests/data/m68000-movem.bin
 ```
 
 The script lists the files a set needs with `--list-sources SET`.
@@ -1315,9 +1329,11 @@ selection, by reason.
 | `m68000-breadth-4.bin` | 284,946 | `e05a932bc605e07dddc2bd48fa6ab0168a43def2dc1505d585fdd434b96fc82c` | 12 | 2,400 | 40, 0, 5,096, 0, 0 |
 | `m68000-breadth-5.bin` | 548,852 | `2c46ac6a3d2e877962747845c3e2f8f095724620bdc4ac94978a7b3f5bf3cf56` | 24 | 4,800 | 3,734, 0, 2,248, 0, 0 |
 | `m68000-exceptions-1.bin` | 211,753 | `166a838cb731782a59e378f8469f2dc2a565439b45b80eaf8b2fa3733d4f2349` | 16 | 1,600 | 3,733, 0, 3,013, 18,023, 0 |
+| `m68000-movem.bin` | 49,734 | `919f8ed4c321a286d9302f9d85c034a00ffa2b671e3927c3485fc3395b11d909` | 2 | 288 | 4,390, 0, 322, 0, 0 |
 
-The seven slices are 2,623,198 bytes in all. The exceptions slice replays on
-profile 4 only. The rights note is the same for every slice: the SingleStepTests
+The eight slices are 2,672,932 bytes in all. The exceptions slice replays on
+profile 4 only; the MOVEM slice replays on profile 2 and again on profile 4. The
+rights note is the same for every slice: the SingleStepTests
 MIT notice shipped as `tests/SingleStepTests-MIT.txt` covers the vendored data.
 
 - The corpus is generated by MAME. It is one emulator's behavior, not a second
