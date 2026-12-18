@@ -72,7 +72,7 @@ static int initial_boundaries(jw_machine *m)
     for(i=0;i<JW_MAX_AUDIO_FRAMES;++i)CHECK(!m->devices.periods[i]);
     CHECK(!m->devices.tx[0] && !m->devices.tx[1] && !m->devices.shifter[0] && !m->devices.shifter[1] && !m->devices.unconsumed[0] && !m->devices.unconsumed[1] && !m->devices.audio_restart);
     CHECK(setup(m,0x4000,0xc000,0)==JW_OK && jw_machine_advance(m,4,&input,&r)==JW_OK);
-    CHECK(guest_write(m,0xf1a148,0x2000,4,&r)==JW_GUEST_FAULT && !r.actual_steps && m->devices.tx[0]==0x4000 && !m->state.audio_phase);
+    CHECK(guest_write(m,0xf1a148,0x2000,4,&r)==JW_OK && r.actual_steps==1 && m->devices.tx[0]==0x2000 && m->devices.unconsumed[0]==1 && m->state.audio_phase==1);
     CHECK(setup(m,0x4000,0xc000,0)==JW_OK && jw_machine_advance(m,36,&input,&r)==JW_OK && m->state.audio_phase==32 && !m->devices.unconsumed[1] && m->devices.shifter[1]==0xc000);
     CHECK(guest_write(m,0xf1a14c,0xe000,4,&r)==JW_OK && m->state.audio_phase==33);
     m->state.stopped=1;

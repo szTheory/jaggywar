@@ -1334,11 +1334,10 @@ static int stop_in_handler(void)
     return 0;
 }
 
-/* DSP stores to the transmit words: the low 16 bits are held, and an unconsumed
- * word cannot be overwritten while the serial clock runs. */
+/* DSP stores to the transmit words: the low 16 bits are held, and a later
+ * store replaces a word that has not been transferred yet. */
 static int transmit_stores(void)
 {
-    static jw_machine expected;
     for (unsigned channel = 0; channel < 2; ++channel) {
         const uint32_t address = channel ? 0xf1a14c : 0xf1a148;
         jw_machine *machine = vector_machine();
@@ -1360,9 +1359,8 @@ static int transmit_stores(void)
         machine->dsp.r[1] = address;
         machine->dsp.r[2] = 5;
         poke(machine, RAM, STORE_(2, 1));
-        expected = *machine;
-        CHECK(faults_as(machine, &expected, JW_PROCESSOR_DSP, JW_FAULT_ADDRESS,
-                        RAM, address, STORE_(2, 1), 1));
+        CHECK(reaches_spin(machine, 1, RAM + 2));
+        CHECK(machine->devices.tx[channel] == 5 && machine->devices.unconsumed[channel] == 1);
         jw_machine_destroy(machine);
     }
     return 0;
@@ -1771,6 +1769,28 @@ static int expect_wrong_fault(void)
     return row_faults_as(&unknown, JW_PROCESSOR_68000) ? 0 : wrong_expectation("fault");
 }
 
+/* The old policy: a transmit store over a word not yet transferred faults. The
+ * accept-and-replace behavior must not satisfy it. */
+static int expect_wrong_transmit_overwrite(void)
+{
+    for (unsigned channel = 0; channel < 2; ++channel) {
+        const uint32_t address = channel ? 0xf1a14c : 0xf1a148;
+        jw_machine *machine = vector_machine();
+        CHECK(machine);
+        machine->state.audio_mode = 5;
+        machine->devices.unconsumed[channel] = 1;
+        machine->dsp.r[1] = address;
+        machine->dsp.r[2] = 5;
+        poke(machine, RAM, STORE_(2, 1));
+        const int faulted = step(machine, 1) != JW_OK;
+        const uint32_t tx = machine->devices.tx[channel];
+        jw_machine_destroy(machine);
+        if (faulted) return 0;   /* The old expectation still holds. */
+        if (tx != 5) return 2;   /* The new behavior does not hold either. */
+    }
+    return wrong_expectation("transmit-overwrite");
+}
+
 /* The polling guest with ADDQ #2,R3 in the delay slot, not ADDQ #1,R3. */
 static int wrong_word(void)
 {
@@ -1809,6 +1829,8 @@ int main(int argc, char **argv)
         return expect_wrong_pcm(0, 0, 1, "pcm-offset");
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-result")) return expect_wrong_result();
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-fault")) return expect_wrong_fault();
+    if (argc == 2 && !strcmp(argv[1], "--expect-wrong-transmit-overwrite"))
+        return expect_wrong_transmit_overwrite();
     if (argc == 2 && !strcmp(argv[1], "--wrong-word")) return wrong_word();
     if (argc != 1) return 2;
     if (arithmetic_vectors() || transfer_vectors() || loop_vector() || condition_vectors() ||

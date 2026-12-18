@@ -144,11 +144,15 @@ int jw_devices_writable(const jw_machine *machine,uint32_t address,uint32_t widt
         }
     }
     if(width==4 && (address==JW_LTXD_ADDRESS || address==JW_RTXD_ADDRESS)) {
-        uint32_t channel=address==JW_LTXD_ADDRESS ? 0u : 1u;
         /* Profile 5 plays the low 16 bits, so a sign-extended sample is
-         * accepted. */
-        return (tom_profile || value<=65535) &&
-            (!machine->state.audio_mode || !machine->devices.unconsumed[channel]);
+         * accepted. A long write replaces a word that has not been
+         * transferred yet; the next transfer sends the latest value. TRM
+         * rev. 8 p.92 restricts software: the registers "may only be updated
+         * when the previous contents have been transferred to the shift
+         * register". The manual gives no hardware result for a violating
+         * write, so accept-and-replace is emulator policy. The pinned
+         * reference stores the new value; that is corroboration only. */
+        return tom_profile || value<=65535;
     }
     if(width==4 && address==0xf1a150)return value<=255;
     if(width==4 && address==0xf1a154)

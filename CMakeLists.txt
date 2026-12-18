@@ -992,6 +992,7 @@ endif()
   # instruction word and must exit 1 with its marker.
   set(JW_DSP_CONTROL_SCRIPT "cmake_minimum_required(VERSION 3.20)\n")
   foreach(control IN ITEMS "--expect-wrong-result|result" "--expect-wrong-fault|fault" "--wrong-word|word"
+      "--expect-wrong-transmit-overwrite|transmit-overwrite"
       "--expect-wrong-pcm-shift|pcm-shift" "--expect-wrong-pcm-swap|pcm-swap"
       "--expect-wrong-pcm-offset|pcm-offset")
     string(REPLACE "|" ";" control_parts "${control}")

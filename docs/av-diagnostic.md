@@ -144,7 +144,9 @@ route qualifies analog receiver behavior or JOYSTICK mute.
 
 The holding words, shifters, unconsumed flags and phase are instance-owned.
 Before enable, writes are setup. While active, overwriting an unconsumed channel
-faults rather than guessing an unspecified queue. The RTXD word transfers at
+replaces the held value; the next transfer sends the latest value. That is
+emulator policy, since the manual states only the software restriction and not
+the hardware result. The RTXD word transfers at
 the first rising half-edge,32*(N+1) serial clock units; the LTXD word at the
 falling edge,64*(N+1), which emits [left,right] in the profile's channel order.
 A unit is a virtual tick on profiles 1

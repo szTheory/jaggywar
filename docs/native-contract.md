@@ -308,7 +308,7 @@ instruction set, described under [Profile 5 DSP](#profile-5-dsp).
 | D_FLAGS `0xF1A100`, D_END `0xF1A10C`, D_PC `0xF1A110`, D_CTRL `0xF1A114` | 32-bit, with or without a handoff | DSP registers; see [Profile 5 DSP](#profile-5-dsp). |
 | DSP local RAM `0xF1B000`–`0xF1CFFF` | 32-bit read and write on a long boundary, with or without a handoff, while the DSP is stopped or running | Stored and read back; cleared by reset and load. The [DSP](#profile-5-dsp) fetches its program and data here. `MOVE.L`, `MOVEA.L` and the forms that read their operand through the device bus, such as `TST.L (An)`, `ADD.L (An),Dn` and `CMP.L d16(An),Dn`, reach it. Read-modify-write forms such as `ADDQ.L` or `OR.L` to memory, `CLR.L`, `MOVEM.L` and stack accesses require RAM and fault there (TRM rev. 8 "Memory Map" page 98, "External CPU Access"). Other widths and unaligned addresses fault. |
 | SMODE `0xF1A154` | 32-bit write only, with or without a handoff | Besides `0` and `5`, accepts `5` with any of the RISING, FALLING and EVERYWORD interrupt enables (`0x0D`, `0x15`, `0x1D`, `0x25`, `0x2D`, `0x35`, `0x3D`). Transmission, cadence and restart are those of `5` (TRM rev. 8 and Software Reference "SMODE"). The enables latch the DSP [sound interrupt](#sound-interrupt); the 68000 gets no serial interrupt and the JERRY interrupt control register `0xF10020` faults. |
-| Transmit `0xF1A148`, `0xF1A14C` | 32-bit write only, from the 68000 or the DSP | The low 16 bits are kept. `0xF1A14C` plays on the left and `0xF1A148` on the right ([channel order](#channel-order-and-transmit-width)). A write over a word that has not been taken yet, while the serial clock runs, faults. |
+| Transmit `0xF1A148`, `0xF1A14C` | 32-bit write only, from the 68000 or the DSP | The low 16 bits are kept. `0xF1A14C` plays on the left and `0xF1A148` on the right ([channel order](#channel-order-and-transmit-width)). A long write over a word that has not yet been transferred replaces the held value; the next transfer sends the latest value. TRM rev. 8 page 92 restricts software: the registers "may only be updated when the previous contents have been transferred to the shift register". The manual gives no hardware result for a violating write, so accept-and-replace is emulator policy; the pinned reference stores the new value, corroboration only. |
 | BORD1 `0xF0002A` | 16-bit write while disabled; also while the diagnostic handoff CRY beam runs | Low byte is the border red byte; high byte is green. With a handoff installed, a 32-bit write at `0xF0002A` sets BORD1 and BORD2 together. A change while the beam runs takes effect from the next rendered line. |
 | BORD2 `0xF0002C` | Same enable rule as BORD1 | Low byte is blue; the high byte must be zero. |
 | BG `0xF00058` | 16-bit write only | Accepted while enabled or disabled. Reads remain unsupported. BGEN samples BG after a successful STOP field and uses it for the following field. |
@@ -738,7 +738,7 @@ should not rely on any of them.
   hardware should put an `IMACN` before `RESMAC`.
 - Any other instruction inside a multiply-accumulate group faults.
 - `IMULTN` in a delay slot faults, so a group cannot continue at a jump target.
-- Writing over a transmit word that has not been taken faults.
+- Writing over a transmit word that has not been taken replaces the held value; the next transfer sends the latest value. This is emulator policy, since the manual states only the software restriction.
 - D_FLAGS bits other than those listed above are refused.
 
 The [behavior table](#open-cases-and-how-they-are-settled) covers the
@@ -761,7 +761,6 @@ interrupt entry, `fault_pc` is the instruction that would have run next.
 | Store to the cartridge | `JW_FAULT_ADDRESS` | the data address | yes |
 | Refused D_MTXC, D_MTXA or D_DIVCTRL value, or a nonzero D_CTRL store | `JW_FAULT_ADDRESS` | the register | yes |
 | D_FLAGS store with a bit that is not accepted | `JW_FAULT_ADDRESS` | `0xF1A100` | yes |
-| Transmit store over a word not yet taken | `JW_FAULT_ADDRESS` | the transmit register | yes |
 | Interrupt entry with R31 - 4 unaligned or outside local RAM | `JW_FAULT_ADDRESS` | R31 - 4 | no |
 | `DIV` by zero | `JW_FAULT_DIVIDE_BY_ZERO` | the instruction | yes |
 | 16.16 quotient over 32 bits | `JW_FAULT_UNSUPPORTED_OPCODE` | the instruction | yes |
