@@ -294,6 +294,7 @@ plus the five register writes (252 today). Pair *m* completes
 it and the target is start + 5,689 (5,941 here).
 
 ```sh
+mkdir -p build/verify-debug/audio-file
 build/verify-debug/jw-test-tom --emit-fixtures build/verify-debug/audio-file
 start=$(cat build/verify-debug/audio-file/tone-start.txt)
 build/verify-debug/jaggywar-headless capture --profile 5 --content build/verify-debug/audio-file/tone.jgd --steps $((start + 5689)) --pad0 0 --pad1 0 --wav build/verify-debug/audio-file/tone.wav
