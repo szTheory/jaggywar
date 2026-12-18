@@ -32,7 +32,7 @@
 #define DSP_FULL_MOVE_PC_SLOT 32u      /* slot holding the MOVE PC result */
 
 /* The alignment record. `group_offset` and `machi_offset` count executed
- * instruction slots from DSP_TONE_MAIN, so the group and its D_MACHI read stay
+ * instruction slots from DSP_FULL_MAIN, so the group and its D_MACHI read stay
  * inside one work step. These are layout invariants derived from the builder's
  * nine-slot policy, not measurements of a run. */
 typedef struct dsp_full_code {
