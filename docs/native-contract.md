@@ -496,7 +496,7 @@ The DSP alone reaches the following registers, with long loads and stores; a
 
 | Target | DSP loads and stores |
 |---|---|
-| Local RAM `0xF1B000`–`0xF1CFFF` | `LOADB`, `LOADW`, `LOAD` and the matching stores; internal memory moves 32 bits at every width (pages 37, 98, 103 and 107). Neither manual defines the low two address bits; emulator policy ignores them and accesses the aligned long, as the Virtual Jaguar reference does (`github.com/libretro/virtualjaguar-libretro` at `cf21e7168`). |
+| Local RAM `0xF1B000`–`0xF1CFFF` | `LOADB`, `LOADW`, `LOAD` and the matching stores; internal memory moves 32 bits at every width (pages 37, 98, 103 and 107). Neither manual defines the low two address bits; emulator policy ignores them and accesses the aligned long, as the Virtual Jaguar reference does ([virtualjaguar-libretro at cf21e71681b244439e17762811c52b12cd534c64](https://github.com/libretro/virtualjaguar-libretro/tree/cf21e71681b244439e17762811c52b12cd534c64)). |
 | Main DRAM `0x000000`–`0x1FFFFF` | Read and write bytes, words on an even address and longs on a long boundary; byte and word loads are zero-extended. No mirrors. |
 | Cartridge `0x800000`–`0x9FFFFF`, with a handoff | The same loads; a store faults. |
 | D_FLAGS | Long load and store. |
