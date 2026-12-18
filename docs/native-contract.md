@@ -707,9 +707,10 @@ D_FLAGS, a D_FLAGS store with bit 3 clear by a restarted program, reset or load.
 A handler on the falling edge writes both transmit words after pair k, and they
 are heard in pair k+1. At a rising edge one word of the pair has just been taken
 and the other has not, so writing both there splits them across two pairs. A
-second write to a word before it is taken faults, which a handler that serves a
-stale latch can do. Enable one edge, and set the enable and the latch clear in
-one store.
+second write to a word before it is taken replaces the held value, which a
+handler that serves a stale latch can do; the next transfer sends the latest
+value. This is emulator policy, since TRM rev. 8 page 92 states only the software
+restriction. Enable one edge, and set the enable and the latch clear in one store.
 
 ### Channel order and transmit width
 

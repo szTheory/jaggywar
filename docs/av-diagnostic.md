@@ -211,8 +211,9 @@ divider write restarts the period.
 | 19 | 1,280, 48000/20 | 142 or 143, 26590906/1280, about 20,774.1 |
 
 Profiles 1 to 4 keep the "Before" column. On profile 5 transmit words are
-consumed about nine times sooner, so some writes that used to fault as
-overwrites are now accepted.
+consumed about nine times sooner. Overwrites are accepted regardless of the
+clock on every profile: a write over a word that has not been taken replaces the
+held value.
 
 With a cartridge handoff and the CRY timing HP=844, VP=523, a field is 442,780
 system clocks (about 60.054 Hz) and holds 345 or 346 pairs at N=19. The profile 5
