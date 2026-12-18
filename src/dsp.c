@@ -335,17 +335,31 @@ static uint32_t data_address(const uint32_t *r, uint32_t opcode, uint32_t reg1)
     }
 }
 
-/* IMASK can only be cleared here, and only a set clear bit drops the latch. The
- * manual warns that a flags write takes effect late in the pipeline; applying
- * it at once is emulator policy. The descriptor supplies the bit positions; the
- * writer still applies only the DSP's set of effects this phase. */
-static void write_flags(const jw_risc_variant *v, jw_risc *p, uint32_t value)
+/* The variant-aware flags writer. One acceptance policy for both variants: a
+ * value with any bit outside the variant's accepted mask changes no field, so
+ * the GPU's DMAEN (bit 15) is refused by its 0x7fff mask while the DSP keeps
+ * its own refusal in the store path. Inside the mask the bits named by the
+ * variant's layout apply: Z/C/N, IMASK and REGPAGE on both; DSP bit 5 is the
+ * sound enable and bit 10 its latch clear, while GPU bits 4-8 are INT_ENA0-4
+ * and bits 9-13 INT_CLR0-4. IMASK can only be cleared here, and only a set
+ * clear bit drops a latch. The manual warns that a flags write takes effect
+ * late in the pipeline; applying it at once is emulator policy. */
+void jw_risc_write_flags(jw_risc *p, uint32_t value)
 {
+    const jw_risc_variant *v = risc_variant_for(p->variant);
+    if (value & ~v->flags_accepted_mask) return;
     p->flags = value & v->flags_result_mask;
     if (!(value & (UINT32_C(1) << v->flags_imask_bit))) p->imask = 0;
-    p->enable = value & (UINT32_C(1) << v->flags_enable_bit) ? 1u : 0u;
     p->regpage = value & (UINT32_C(1) << v->flags_regpage_bit) ? 1u : 0u;
-    if (value & (UINT32_C(1) << v->flags_latch_clear_bit)) p->latch = 0;
+    if (p->variant == JW_RISC_GPU) {
+        for (unsigned i = 0; i < 5u; ++i) {
+            p->int_ena[i] = value & (UINT32_C(1) << (v->flags_int_ena_first + i)) ? 1u : 0u;
+            if (value & (UINT32_C(1) << (v->flags_int_clr_first + i))) p->int_latch[i] = 0;
+        }
+    } else {
+        p->enable = value & (UINT32_C(1) << v->flags_enable_bit) ? 1u : 0u;
+        if (value & (UINT32_C(1) << v->flags_latch_clear_bit)) p->latch = 0;
+    }
 }
 
 /* Interrupt entry (pp.38-39): push the last executed address, set IMASK and
@@ -762,7 +776,7 @@ int jw_risc_step(jw_machine *machine, jw_risc *p)
             /* Refusing the other interrupt sources and DMAEN is emulator
              * policy. */
             if (r[reg2] & ~JW_DSP_FLAGS_MASK) goto bad_address;
-            write_flags(v, p, r[reg2]);
+            jw_risc_write_flags(p, r[reg2]);
         } else if (address == JW_DSP_MTXC_ADDRESS) {
             /* Refusing the values these registers do not define is emulator
              * policy. */

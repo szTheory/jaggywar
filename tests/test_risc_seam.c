@@ -292,6 +292,52 @@ static int idempotent_step(void)
     return 0;
 }
 
+/* The flag writer applies only the bits named by the instance's variant. The
+ * same value means different things on the DSP and the GPU, and neither call
+ * moves the other variant's fields. */
+static int flag_writer_is_variant_aware(void)
+{
+    static jw_machine snapshot;
+    jw_machine *machine = vector_machine();
+    CHECK(machine);
+
+    /* DSP: bit 5 is the sound enable and bit 10 clears the latch. */
+    machine->dsp.enable = 0;
+    machine->dsp.latch = 1;
+    machine->dsp.imask = 1;
+    machine->dsp.flags = 7;
+    machine->gpu.int_ena[1] = 0;
+    machine->gpu.int_latch[1] = 1;
+    jw_risc_write_flags(&machine->dsp, 0x420);
+    CHECK(machine->dsp.enable == 1 && machine->dsp.latch == 0);
+    CHECK(machine->dsp.flags == 0 && machine->dsp.imask == 0);
+    CHECK(machine->gpu.int_ena[1] == 0 && machine->gpu.int_latch[1] == 1);
+
+    /* GPU: the same bits are INT_ENA1 and INT_CLR1. */
+    machine->gpu.imask = 1;
+    machine->gpu.flags = 7;
+    jw_risc_write_flags(&machine->gpu, 0x420);
+    CHECK(machine->gpu.int_ena[1] == 1 && machine->gpu.int_latch[1] == 0);
+    CHECK(machine->gpu.flags == 0 && machine->gpu.imask == 0);
+    CHECK(machine->dsp.enable == 1 && machine->dsp.latch == 0);
+
+    /* Bit 14 sets REGPAGE on both layouts. */
+    machine->dsp.regpage = 0;
+    machine->gpu.regpage = 0;
+    jw_risc_write_flags(&machine->dsp, 0x4000);
+    CHECK(machine->dsp.regpage == 1);
+    jw_risc_write_flags(&machine->gpu, 0x4000);
+    CHECK(machine->gpu.regpage == 1);
+
+    /* DMAEN (bit 15) is outside the GPU accepted mask: no field changes. */
+    snapshot = *machine;
+    jw_risc_write_flags(&machine->gpu, 0x8000);
+    CHECK(same_machine(machine, &snapshot));
+
+    jw_machine_destroy(machine);
+    return 0;
+}
+
 int main(void)
 {
     if (shared_add_agrees() || gpu_ram_boundary() || reset_zeroes_gpu()) return 1;
@@ -310,6 +356,8 @@ int main(void)
     /* The GPU's six rows fault as unimplemented and move nothing else. */
     if (gpu_faults(0x8022) || gpu_faults(0x8402) || gpu_faults(0xa802) ||
         gpu_faults(0xc002) || gpu_faults(0xf802) || gpu_faults(0xfc22)) return 1;
+
+    if (flag_writer_is_variant_aware()) return 1;
 
     return 0;
 }
