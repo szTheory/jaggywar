@@ -249,7 +249,7 @@ function(jw_verify_test_stage stage expected maximum suppress_fixtures)
   endforeach()
   set(JW_STAGE_BUDGET "${maximum}")
   jw_run_stage("${stage}" "${JW_CTEST}" --test-dir "${binary}" -C "${build_type}"
-    --output-on-failure --no-tests=error --timeout "${maximum}" ${fixture_flags} -R "^(${regex})$")
+    --output-on-failure --no-tests=error --timeout "${maximum}" --parallel 4 ${fixture_flags} -R "^(${regex})$")
   foreach(stream stdout stderr)
     file(SIZE "${directory}/${stage}.${stream}.log" size)
     if(size GREATER 1048576)
@@ -306,7 +306,7 @@ if(verify_libretro AND NOT JW_VERIFY_SANITIZERS STREQUAL "ONLY")
     "-DJW_GUEST_TOOLS_DIR=${JW_GUEST_TOOLS_DIR}")
   jw_verify_handoff_tests(handoff-policy "jw_prepared_ci|jw_support_docs|jw_gitattributes"
     jw_prepared_ci jw_support_docs jw_gitattributes)
-  jw_run_stage(handoff-build "${CMAKE_COMMAND}" --build "${handoff_binary}" --config Release
+  jw_run_stage(handoff-build "${CMAKE_COMMAND}" --build "${handoff_binary}" --config Release --parallel
     --target jaggywar_libretro jw-test-libretro jw-test-libretro-handoff jaggywar-wrap-guest jw-test-game)
   # -R matches only the two libretro tests; CTest adds jw_catch_guest_rebuild.
   jw_verify_handoff_tests(handoff-ctest "jw_libretro_gameplay|jw_libretro_cartridge_handoff"
@@ -349,7 +349,9 @@ foreach(config IN LISTS configurations)
     "-DJW_GUEST_TOOLS_DIR=${JW_GUEST_TOOLS_DIR}" "-DJW_BUILD_NATIVE_HOST=${JW_VERIFY_NATIVE_HOST}"
     -DJW_HOST_WINDOW_TRACER=OFF "-DJW_HOST_QUALIFY_INSTALLED=${installed_host}" "-DJW_HOST_EVIDENCE_CONFIG=${config}"
     "-DJW_BUILD_LIBRETRO=${verify_libretro}" ${one_config})
-  jw_run_stage("${lower}-build" "${CMAKE_COMMAND}" --build "${binary}" --config "${build_type}")
+  # --parallel keeps the default single-core generator from serialising the
+  # three trees this gate builds; the build stays bounded by JW_STAGE_CAP.
+  jw_run_stage("${lower}-build" "${CMAKE_COMMAND}" --build "${binary}" --config "${build_type}" --parallel)
   if(NOT EXISTS "${binary}/VerificationScope.cmake")
     message(FATAL_ERROR "Per-build verification scope missing: ${binary}/VerificationScope.cmake")
   endif()
