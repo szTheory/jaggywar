@@ -748,10 +748,11 @@ instruction cases.
 ### DSP faults
 
 A DSP fault is reported in the same record as a 68000 fault.
-`jw_state.fault_processor` is `JW_PROCESSOR_DSP`; every other fault reports
-`JW_PROCESSOR_68000`. `fault_pc` is the address of the DSP instruction, and
-`fault_opcode` is its word when `fault_opcode_valid` is set. For a refused
-interrupt entry, `fault_pc` is the instruction that would have run next.
+`jw_state.fault_processor` is `JW_PROCESSOR_DSP` for a DSP fault,
+`JW_PROCESSOR_GPU` for a GPU fault and `JW_PROCESSOR_68000` otherwise.
+`fault_pc` is the address of the instruction, and `fault_opcode` is its word
+when `fault_opcode_valid` is set. For a refused interrupt entry, `fault_pc` is
+the instruction that would have run next.
 
 | Cause | `fault` | `fault_address` | Opcode valid |
 |---|---|---|---|
@@ -778,6 +779,71 @@ fault persists until reset or load.
 
 `tests/test_dsp.c` and `tests/test_dsp_ops.c` cover this section. They are
 checked against the manuals and this model's own rules, not against hardware.
+
+### Shared RISC core (v0.15)
+
+The DSP interpreter is one `jw_risc` type with a `uint32_t variant` field:
+`JW_RISC_DSP` (0) and `JW_RISC_GPU` (1). One interpreter in `src/dsp.c` serves
+both instances, and `jw_machine` holds a second `jw_risc gpu` by value beside
+the DSP. The GPU instance owns 1024 longs of local RAM from `0xF03000`; its
+register block mirrors the DSP's at `0xF02100`.
+
+The shared rules — delay slots, the atomic jump, `MOVEI`, `MMULT` and `IMULTN`
+sequences, and the 40-bit accumulator — stay in one implementation. Per-variant
+behavior lives in two 64-row opcode tables and a static variant descriptor.
+Bank selection, the delay-slot refusal set (opcode numbers 18, 38, 51, 52, 53
+and 54), the immediate rules and the condition mask are read from those tables,
+not assumed from the DSP.
+
+Six opcode numbers name a different instruction on each variant:
+
+| Opcode | DSP | GPU |
+|---|---|---|
+| 32 | `SUBQMOD` | `SAT8` |
+| 33 | `SAT16S` | `SAT16` |
+| 42 | `SAT32S` | `LOADP` |
+| 48 | `MIRROR` | `STOREP` |
+| 62 | none | `SAT24` |
+| 63 | `ADDQMOD` | `PACK`/`UNPACK` |
+
+Until Phase 43 implements them, the six GPU rows fault
+`JW_FAULT_UNSUPPORTED_OPCODE` with `JW_PROCESSOR_GPU` and change nothing else.
+Phase 42 owns the 68000-side GPU register route and the GPU start/stop policy;
+this seam adds no GPU tick and no GPU register decode.
+
+The flag writer is variant-aware. The GPU `G_FLAGS` layout stores Z, C and N in
+bits 0–2, IMASK in bit 3, INT_ENA0–4 in bits 4–8, INT_CLR0–4 in bits 9–13,
+REGPAGE in bit 14 and DMAEN in bit 15. The seam writer's accepted mask is
+`0x7fff`, so a DMAEN write (bit 15) is refused without changing a field; Phase
+42 owns the GPU register route and whether that refusal is surfaced as a fault.
+The DSP keeps its own accepted mask and its sound enable and latch-clear bits.
+
+#### Placement decision
+
+The shared core stays in `src/dsp.c`. Duplicating the interpreter would let two
+behavior tables drift, and the hard rules above are already shared. A
+`src/gpu.c` split remains a mechanical refactor if the variant logic outgrows
+the file.
+
+The split is revisited at the end of Phase 43, after the GPU-only handlers and
+the GPU bus land, against these criteria:
+
+1. GPU-only handlers plus the GPU bus and register decode exceed about 250 lines
+   in `src/dsp.c`.
+2. More than about three `variant`-conditional paths exist outside the single
+   row lookup and dispatch function.
+3. `src/dsp.c` exceeds about 900 lines or the shared switch exceeds about 85
+   `case` labels.
+4. Shared rows fall below about 50% of the 64 opcodes.
+5. The GPU needs a different fetch or decode shape that the descriptor cannot
+   express.
+6. The behavior table can no longer map one table to one file.
+
+Measured before the seam: `src/dsp.c` 625 lines, 71 `case` labels, 6 differing
+opcode numbers and 58 shared rows of 64. After the seam it is 839 lines with the
+same 71 `case` labels. The seam added an estimated 120–180 lines of descriptor,
+table and dispatch and about 8.6 KB to `jw_machine` (a second 8.5 KB RISC
+instance) against about 2.6 MB. None of the six criteria is met.
 
 ## Operation postconditions
 
