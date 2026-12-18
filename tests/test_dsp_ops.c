@@ -817,8 +817,8 @@ static int local_off_boundary(void)
     CHECK(loads_at(LOADB_1_2, 0xf1b001u, 0xf1b000u, 0x01234567u, 0x01234567u, RAM + 0x100u));
     CHECK(loads_at(LOADW_1_2, 0xf1b002u, 0xf1b000u, 0x01234567u, 0x01234567u, RAM + 0x100u));
     CHECK(stores_at(STORE_2_AT_1, 0xf1b001u, 0xf1b000u, 0x89abcdefu, 0x11223344u, RAM + 0x100u));
-    /* The last long is reached from its upper bytes; one past either end still
-     * faults. */
+    /* The last long is reached from its upper bytes; one byte below the base and
+     * the first byte past the end still fault. */
     CHECK(loads(LOADB_1_2, 0xf1cfffu, 0xf1cffcu, 0x01234567u, 0x01234567u));
     CHECK(loads(LOAD_1_2, 0xf1cfffu, 0xf1cffcu, 0x01234567u, 0x01234567u));
     CHECK(access_faults(LOADB_1_2, 0xf1d000u, 0));
