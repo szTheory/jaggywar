@@ -249,7 +249,7 @@ function(jw_verify_test_stage stage expected maximum suppress_fixtures)
   endforeach()
   set(JW_STAGE_BUDGET "${maximum}")
   jw_run_stage("${stage}" "${JW_CTEST}" --test-dir "${binary}" -C "${build_type}"
-    --output-on-failure --no-tests=error --timeout "${maximum}" ${fixture_flags} -R "^(${regex})$")
+    --output-on-failure --no-tests=error --timeout "${maximum}" --parallel 4 ${fixture_flags} -R "^(${regex})$")
   foreach(stream stdout stderr)
     file(SIZE "${directory}/${stage}.${stream}.log" size)
     if(size GREATER 1048576)
