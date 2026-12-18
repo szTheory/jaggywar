@@ -338,8 +338,87 @@ static int flag_writer_is_variant_aware(void)
     return 0;
 }
 
-int main(void)
+/* Each control runs a real check against one wrong expectation. When the
+ * correct code rejects the planted expectation, the control reports its marker
+ * and exits 1; the generated CMake control asserts exactly that. */
+static int wrong_expectation(const char *marker)
 {
+    fprintf(stderr, "wrong_expectation: %s\n", marker);
+    return 1;
+}
+
+/* The collision names are not equal: a merged name would make opcode 32 one
+ * instruction instead of SUBQMOD on the DSP and SAT8 on the GPU. */
+static int expect_same_name(void)
+{
+    const char *d = jw_risc_op_name(JW_RISC_DSP, 32);
+    const char *g = jw_risc_op_name(JW_RISC_GPU, 32);
+    CHECK(d && g);
+    return strcmp(d, g) == 0 ? 0 : wrong_expectation("same-name");
+}
+
+/* The GPU does not execute the DSP's SUBQMOD: the planted expectation is that
+ * opcode 32 returns 1 with r[2] = 5 - 1 = 4, and the GPU faults instead. */
+static int expect_gpu_executes(void)
+{
+    jw_machine *machine = vector_machine();
+    int executed;
+    CHECK(machine);
+
+    machine->gpu.r[2] = 5;
+    poke_risc(&machine->gpu, JW_GPU_RAM_BASE, 0x8022);
+    machine->gpu.pc = JW_GPU_RAM_BASE;
+    machine->gpu.data_org = 0x00040004;
+    executed = jw_risc_step(machine, &machine->gpu) == 1 && machine->gpu.r[2] == 4;
+
+    jw_machine_destroy(machine);
+    return executed ? 0 : wrong_expectation("gpu-executes");
+}
+
+/* The DSP does not execute opcode 62: the planted expectation is that it
+ * returns 1, and the shared default faults as unsupported instead. */
+static int expect_dsp_executes_62(void)
+{
+    jw_machine *machine = vector_machine();
+    int executed;
+    CHECK(machine);
+
+    poke_risc(&machine->dsp, JW_DSP_RAM_BASE, 0xf802);
+    machine->dsp.pc = JW_DSP_RAM_BASE;
+    machine->dsp.data_org = 0x00050005;
+    executed = jw_risc_step(machine, &machine->dsp) == 1;
+
+    jw_machine_destroy(machine);
+    return executed ? 0 : wrong_expectation("dsp-executes-62");
+}
+
+/* The GPU row does not inherit the DSP handler: opcode 32 is a shared handler
+ * on the DSP and unimplemented on the GPU. */
+static int expect_gpu_inherits(void)
+{
+    const int inherited = jw_risc_op_handler(JW_RISC_GPU, 32) ==
+        jw_risc_op_handler(JW_RISC_DSP, 32);
+    return inherited ? 0 : wrong_expectation("gpu-inherits");
+}
+
+/* The shared ADD row is not unimplemented: the planted expectation would hide a
+ * shared row behind the GPU-only fault handler. */
+static int wrong_shared_row(void)
+{
+    const int unimplemented =
+        jw_risc_op_handler(JW_RISC_DSP, 0) == JW_RISC_HANDLER_UNIMPLEMENTED;
+    return unimplemented ? 0 : wrong_expectation("shared-row");
+}
+
+int main(int argc, char **argv)
+{
+    if (argc == 2 && !strcmp(argv[1], "--expect-same-name")) return expect_same_name();
+    if (argc == 2 && !strcmp(argv[1], "--expect-gpu-executes")) return expect_gpu_executes();
+    if (argc == 2 && !strcmp(argv[1], "--expect-dsp-executes-62")) return expect_dsp_executes_62();
+    if (argc == 2 && !strcmp(argv[1], "--expect-gpu-inherits")) return expect_gpu_inherits();
+    if (argc == 2 && !strcmp(argv[1], "--wrong-shared-row")) return wrong_shared_row();
+    if (argc != 1) return 2;
+
     if (shared_add_agrees() || gpu_ram_boundary() || reset_zeroes_gpu()) return 1;
     if (collision_rows() || table_invariants() || shared_rows_agree() || idempotent_step()) return 1;
 

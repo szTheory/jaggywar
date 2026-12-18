@@ -1061,6 +1061,26 @@ endif()
   add_test(NAME jw_risc_seam COMMAND jw-test-risc-seam)
   set_tests_properties(jw_risc_seam PROPERTIES TIMEOUT 30)
   list(APPEND JW_REQUIRED_TESTS jw_risc_seam)
+  # Each control runs a seam check against a wrong expectation and must exit 1
+  # with its marker.
+  set(JW_RISC_SEAM_CONTROL_SCRIPT "cmake_minimum_required(VERSION 3.20)\n")
+  foreach(control IN ITEMS "--expect-same-name|same-name" "--expect-gpu-executes|gpu-executes"
+      "--expect-dsp-executes-62|dsp-executes-62" "--expect-gpu-inherits|gpu-inherits"
+      "--wrong-shared-row|shared-row")
+    string(REPLACE "|" ";" control_parts "${control}")
+    list(GET control_parts 0 control_mode)
+    list(GET control_parts 1 control_marker)
+    string(APPEND JW_RISC_SEAM_CONTROL_SCRIPT "execute_process(COMMAND \"$<TARGET_FILE:jw-test-risc-seam>\" ${control_mode}
+  RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 30)
+if(NOT result STREQUAL \"1\" OR NOT error MATCHES \"wrong_expectation: ${control_marker}\")
+  message(FATAL_ERROR \"Control ${control_mode} was not rejected: \${result}: \${output}\${error}\")
+endif()
+")
+  endforeach()
+  file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/RiscSeamControls.cmake" CONTENT "${JW_RISC_SEAM_CONTROL_SCRIPT}")
+  add_test(NAME jw_risc_seam_controls COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_BINARY_DIR}/RiscSeamControls.cmake")
+  set_tests_properties(jw_risc_seam_controls PROPERTIES TIMEOUT 30)
+  list(APPEND JW_REQUIRED_TESTS jw_risc_seam_controls)
   add_executable(jw-test-tom-cry tests/test_tom_cry.c)
   target_include_directories(jw-test-tom-cry PRIVATE src)
   target_link_libraries(jw-test-tom-cry PRIVATE jaggywar)
