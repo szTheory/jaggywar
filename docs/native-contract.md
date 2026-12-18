@@ -1606,13 +1606,16 @@ stated rule: `sample_rate` when it is nonzero, otherwise the floor of
 26590906/1280 = 20774.9265625 Hz, and the header carries 20774 with remainder
 186. The header integer is therefore a truncation, not an exact rate;
 the JSON keeps the exact fraction in `audio_rate_numerator` and
-`audio_rate_denominator`. The JSON also reports the accumulated stream rather
-than the last call's slice, and `wav_written:true` appears only after a
-successful write.
+`audio_rate_denominator`. The JSON reports the accumulated audio arrays and the
+accumulated `actual_steps`, `retired_instructions`, `interrupt_entries`,
+`idle_ticks` and `virtual_ticks` rather than the last call's slice;
+`stop_reason` and the video descriptor describe the last advance call.
+`wav_written:true` appears only after a successful write.
 
 The write is bounded by `JW_MAX_AUDIO_FRAMES` (15626), so the largest file is
 62,548 bytes. A stream that would exceed the cap stops with `limit_exceeded`,
-`wav_written:false`, exit 4 and no file. A file that cannot be written reports
-`io_error`, exit 3. A faulted or refused advance writes no file. The path is an
+`wav_written:false`, exit 4 and no file. A capture that collects no frames
+writes no file and reports `audio_valid:false`. A file that cannot be written
+reports `io_error`, exit 3. A faulted or refused advance writes no file. The path is an
 argv element, excluded from JSON output; the caller chooses where this normal
 artifact lands.

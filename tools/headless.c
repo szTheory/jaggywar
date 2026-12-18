@@ -152,6 +152,7 @@ static int run_guest(int argc,char **argv)
     int wav=0,wav_written=0;const char *wav_path=NULL,*expect_hex=NULL;
     int16_t *wav_samples=NULL;uint32_t *wav_periods=NULL;size_t wav_frames=0;
     uint32_t wav_sample_rate=0,wav_rate_numerator=0,wav_rate_denominator=0,wav_channels=0,wav_ticks=0;
+    uint32_t wav_actual=0,wav_retired=0,wav_interrupts=0,wav_idle=0,wav_virtual=0;
     jw_audio_format wav_format=JW_AUDIO_NONE;
     if((argc!=12 && argc!=14 && argc!=16 && argc!=18) || strcmp(argv[2],"--profile") ||
        strcmp(argv[4],"--content") || strcmp(argv[6],"--steps") || strcmp(argv[8],"--pad0") || strcmp(argv[10],"--pad1") ||
@@ -224,7 +225,12 @@ static int run_guest(int argc,char **argv)
             if(state.total_steps>=steps) break;
             left=(uint32_t)(steps-state.total_steps);
             status=jw_machine_advance(machine,left,&input,&result);
-            if(status!=JW_OK) break;
+            /* Sum every call, including a faulting call's earlier work. */
+            wav_actual+=result.actual_steps;
+            wav_retired+=result.retired_instructions;
+            wav_interrupts+=result.interrupt_entries;
+            wav_idle+=result.idle_ticks;
+            wav_virtual+=result.virtual_ticks;
             if(result.audio.frames>JW_MAX_AUDIO_FRAMES-wav_frames) {
                 free(wav_samples);free(wav_periods);jw_machine_destroy(machine);
                 /* The cap can only trip after a call returned pairs, so at
@@ -245,6 +251,9 @@ static int run_guest(int argc,char **argv)
                 wav_ticks=result.audio.ticks_per_frame;
                 wav_format=result.audio.format;
             }
+            /* A faulting call may still carry complete pairs from earlier in
+             * the call; they were copied above. */
+            if(status!=JW_OK) break;
             if(result.stop_reason==JW_STOP_WAITING) break;
         }
     } else {
@@ -267,6 +276,11 @@ static int run_guest(int argc,char **argv)
         result.audio.channels=wav_channels;
         result.audio.ticks_per_frame=wav_ticks;
         result.audio.format=wav_format;
+        result.actual_steps=wav_actual;
+        result.retired_instructions=wav_retired;
+        result.interrupt_entries=wav_interrupts;
+        result.idle_ticks=wav_idle;
+        result.virtual_ticks=wav_virtual;
     }
     if(capture && (jw_profile_query(id,&profile)!=JW_OK || !raw_shape(&result,&profile))) {
         free(wav_samples);free(wav_periods);jw_machine_destroy(machine);puts("{\"status\":\"internal_error\"}");return 6;
