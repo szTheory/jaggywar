@@ -7,7 +7,7 @@
  * A coverage loop then requires a row for every vector form of the form table.
  *
  * usage: jw-test-cpu-breadth [--expect-wrong | --wrong-form | --wrong-divs | --wrong-tas | --wrong-shift |
- *                             --wrong-immediate-ea | --wrong-jsr-pc | --drop-form |
+ *                             --wrong-immediate-ea | --wrong-jsr-pc | --wrong-cmpw | --drop-form |
  *                             --partial-commit]
  *        jw-test-cpu-breadth --audit [--source-dir DIR] [--build-dir DIR]
  *                            [--drop-flag | --duplicate-row | --hide-vector | --drop-digest |
@@ -1518,6 +1518,18 @@ static const row rows[] = {
     {.name = "ror.w abs.L: word 0x7fff, CCR in 0x00", .diagnostic = OPCODE,
      .words = {0xe6f9, 0x0000, 0x1830}, .sr = 0x2700, .sr_after = 0x2709, .pc_after = 0x1006,
      .ram = {{0x1830, 2, 0x7fff}}, .ram_after = {{0x1830, 2, 0xbfff}}},
+    /* CMP.W Dn,Dn, PRM section 4: the low words are compared as unsigned
+     * 16-bit operands. 0x3344-0x7788 borrows to 0xbbbc: N set, Z clear, V clear
+     * (the signed result is in range), C set, and X keeps its value. */
+    {.name = "cmp.w D2,D0: 0x3344-0x7788 borrows, N and C set, V and X clear", .diagnostic = OPCODE,
+     .words = {0xb042}, .sr = 0x2700, .sr_after = 0x2709, .pc_after = 0x1002,
+     .regs = {{D2, 0x55667788}}},
+    {.name = "cmp.w A0,D0: 0x1234-0x1800 borrows, N and C set, V and X clear", .diagnostic = OPCODE,
+     .words = {0xb048}, .sr = 0x2700, .sr_after = 0x2709, .pc_after = 0x1002,
+     .regs = {{D0, 0x00001234}}},
+    {.name = "cmp.w 4(A0),D0: 0x3344-0x7788 borrows, N and C set, V and X clear", .diagnostic = OPCODE,
+     .words = {0xb068, 0x0004}, .sr = 0x2700, .sr_after = 0x2709, .pc_after = 0x1004,
+     .ram = {{0x1804, 2, 0x7788}}},
 };
 
 /* Near misses that must fault in every profile: EXT accepts only the register
@@ -1907,6 +1919,26 @@ static int wrong_jsr_pc(jw_machine *m, jw_machine *before)
     checked.pc_after = 0x1008;
     if (!run_row(m, before, &checked, 2) || !run_row(m, before, &checked, 3)) return 0;
     fprintf(stderr, "wrong_expectation: jsr-pc\n");
+    return 1;
+}
+
+/* The CMP.W Dn,Dn row against a wrong expectation: the flags stay at the
+ * entry value. The correct expectation must hold on profiles 2 and 3 first,
+ * and the wrong one must not. */
+static int wrong_cmpw(jw_machine *m, jw_machine *before)
+{
+    const row *found = NULL;
+    row checked;
+    size_t j;
+    for (j = 0; j < sizeof(rows)/sizeof(rows[0]); ++j)
+        if (rows[j].words[0] == 0xb042) { found = &rows[j]; break; }
+    if (!found) return 2;
+    checked = *found;
+    for (uint32_t profile = 2; profile <= 3; ++profile)
+        if (run_row(m, before, &checked, profile)) return 2;
+    checked.sr_after = 0x2700;
+    if (!run_row(m, before, &checked, 2) || !run_row(m, before, &checked, 3)) return 0;
+    fprintf(stderr, "wrong_expectation: cmpw\n");
     return 1;
 }
 
@@ -2434,16 +2466,18 @@ int main(int argc, char **argv)
     int wrong_divs = argc == 2 && !strcmp(argv[1], "--wrong-divs");
     int wrong_immediate = argc == 2 && !strcmp(argv[1], "--wrong-immediate-ea");
     int wrong_jsr = argc == 2 && !strcmp(argv[1], "--wrong-jsr-pc");
+    int wrong_cmpw_flag = argc == 2 && !strcmp(argv[1], "--wrong-cmpw");
     int drop_form = argc == 2 && !strcmp(argv[1], "--drop-form");
     int dropped = -1;
     if (argc >= 2 && !strcmp(argv[1], "--audit")) return audit(argc, argv);
     CHECK(argc == 1 || expect_wrong || wrong_form || wrong_divs || wrong_tas || wrong_shift || drop_form || partial ||
-          wrong_immediate || wrong_jsr);
+          wrong_immediate || wrong_jsr || wrong_cmpw_flag);
     other = malloc(sizeof(*other)); /* after the audit dispatch, which allocates its own */
     CHECK(other && jw_machine_create(&config, &m) == JW_OK);
     if (partial) return partial_commit(m, other);
     if (wrong_immediate) return wrong_immediate_ea(m, other);
     if (wrong_jsr) return wrong_jsr_pc(m, other);
+    if (wrong_cmpw_flag) return wrong_cmpw(m, other);
     for (i = 0; i < sizeof(rows)/sizeof(rows[0]) && first_addx < 0; ++i)
         if (!strncmp(rows[i].name, "addx", 4)) first_addx = (int)i;
     CHECK(first_addx >= 0);

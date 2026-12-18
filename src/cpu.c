@@ -289,6 +289,7 @@ static const struct { uint16_t opcode; uint8_t modes; } register_forms[] = {
     {0x9080,1<<EA_DN|1<<EA_AN},                                    /* SUB.L */
     {0x91c0,1<<EA_DN|1<<EA_AN},                                    /* SUBA.L */
     {0xb000,1<<EA_POST},                                           /* CMP.B */
+    {0xb040,1<<EA_DN|1<<EA_AN|1<<EA_DISP},                         /* CMP.W */
     {0xb080,1<<EA_AN|1<<EA_DISP},                                  /* CMP.L */
     {0xb1c0,1<<EA_AN},                                             /* CMPA.L */
     {0xc0c0,1<<EA_DN|1<<EA_DISP|1<<7},                             /* MULU.W */
@@ -377,7 +378,7 @@ static int register_step(const jw_machine *m, jw_state *s, uint32_t op,
     case 0x9000: case 0x9040: case 0x9080:
         s->d[n]=(s->d[n]&~mask)|subtract_extend(s,s->d[n],v,mask);break;
     case 0x91c0: *address_register(s,n)-=v;break;
-    case 0xb000: case 0xb080:
+    case 0xb000: case 0xb040: case 0xb080:
         jw_arithmetic_flags(s,s->d[n],v,s->d[n]-v,mask,1);break;
     case 0xc0c0:
         s->d[n]=(s->d[n]&UINT32_C(0xffff))*v;

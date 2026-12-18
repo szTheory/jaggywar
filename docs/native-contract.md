@@ -899,7 +899,7 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `tstw`: Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.w; abs.l
 - `cmpb`: (An)+,Dn; #imm,Dn
 - `subw`: (An)+,Dn
-- `cmpw`: #imm,Dn
+- `cmpw`: #imm,Dn; Dn,Dn; An,Dn; d16(An),Dn
 - `movemw`: regs,-(An)
 - `clrb`: d16(An); Dn; (An); (An)+; -(An); d8(An,Xn); abs.w; abs.l
 - `addqb`: #q,Dn; #q,(An); #q,(An)+; #q,-(An); #q,d16(An); #q,d8(An,Xn); #q,abs.w; #q,abs.l
