@@ -757,7 +757,7 @@ interrupt entry, `fault_pc` is the instruction that would have run next.
 | BIG_INSTR missing from either half of D_END | `JW_FAULT_STATUS` | `0xF1A10C` | no |
 | Program counter odd or outside local RAM | `JW_FAULT_ADDRESS` | the program counter | no |
 | `MOVEI` data words outside local RAM | `JW_FAULT_ADDRESS` | the instruction | yes |
-| A load or store reaching an address not listed above for it, or a main-DRAM or register access that is misaligned or of the wrong width | `JW_FAULT_ADDRESS` | the data address | yes |
+| A load or store reaching an address not listed above for it, or a main-DRAM, cartridge or register access that is misaligned (or, for a register, of the wrong width) | `JW_FAULT_ADDRESS` | the data address | yes |
 | Store to the cartridge | `JW_FAULT_ADDRESS` | the data address | yes |
 | Refused D_MTXC, D_MTXA or D_DIVCTRL value, or a nonzero D_CTRL store | `JW_FAULT_ADDRESS` | the register | yes |
 | D_FLAGS store with a bit that is not accepted | `JW_FAULT_ADDRESS` | `0xF1A100` | yes |
