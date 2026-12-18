@@ -70,7 +70,12 @@ static int make_tone_guest(uint8_t **out,size_t *size,uint32_t *start)
     size_t n=0,i,count;
     count=dsp_full_build(0,dsp_tone_left,dsp_tone_right,writes,&code,NULL);
     if(!count)return 0;
-    for(i=0;i<count;++i)put_move_l(words,&n,writes[i].value,writes[i].address);
+    for(i=0;i<count;++i) {
+        if(n+5>MAX_WORDS)return 0;
+        put_move_l(words,&n,writes[i].value,writes[i].address);
+    }
+    /* Five register writes and the two-word STOP still have to fit. */
+    if(n+5*5+2>MAX_WORDS)return 0;
     put_move_l(words,&n,DSP_TONE_DIVIDER,0xf1a150);
     put_move_l(words,&n,0x00050005,0xf1a10c);
     /* The full-state program lives in its own local-RAM region (Plan 38-01),
