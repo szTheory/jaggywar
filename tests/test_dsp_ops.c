@@ -826,7 +826,7 @@ static int local_off_boundary(void)
     return 0;
 }
 
-/* The measured faulting load: 0x9e71 = LOADB R17,(R19) with R19 = 0xf1b311
+/* The measured faulting load: 0x9e71 = LOADB (R19),R17 with R19 = 0xf1b311
  * and the aligned long 0x00000000. It must load zero, not fault. */
 static int faulting_load(void)
 {
