@@ -85,7 +85,7 @@ static size_t dsp_full_build(unsigned padding, const uint32_t *left, const uint3
     }
     /* 25 instructions so far; 8 NOPs and the return pair make H = 35, so one
      * entry plus the handler is 36 slots, four whole work steps. */
-    while (handler.instructions < 33) dsp_tone_op(&handler, 57, 0, 0);
+    while (!handler.overflow && handler.instructions < 33) dsp_tone_op(&handler, 57, 0, 0);
     dsp_tone_op(&handler, 52, 28, 0);             /* JUMP (R28) */
     dsp_tone_op(&handler, 47, 30, 29);            /* delay slot: acknowledge */
 
@@ -309,7 +309,7 @@ static size_t dsp_full_build(unsigned padding, const uint32_t *left, const uint3
      * stays congruent to the straight-line offset modulo nine. */
     dsp_tone_op(&main, 35, 0, 10);
     dsp_tone_op(&main, 2, 1, 10);                 /* R10 = 1, Z clear */
-    while ((main.instructions % 9u) == 3u || (main.instructions % 9u) == 8u)
+    while (!main.overflow && ((main.instructions % 9u) == 3u || (main.instructions % 9u) == 8u))
         dsp_tone_op(&main, 57, 0, 0);
     dsp_tone_op(&main, 53, 2, 2);                 /* JR Z,+2: not taken */
     dsp_tone_op(&main, 57, 0, 0);                 /* delay slot */
@@ -333,10 +333,14 @@ static size_t dsp_full_build(unsigned padding, const uint32_t *left, const uint3
     for (unsigned n = 0; n < padding; ++n) dsp_tone_op(&main, 57, 0, 0);
     loop_operand = main.count;
     dsp_tone_movei(&main, 0, 7);                  /* loop target, patched */
+    /* A MOVEI that ran out of room left no slot to patch; stop before either
+     * padding loop can spin on a no-op dsp_tone_op. */
+    if (main.overflow || loop_operand + 2u >= DSP_CODE_MAX_WORDS) return 0;
 
     /* Pad so the executed group offset is a multiple of nine: the taken JR
      * skipped nine instructions, so the straight-line index must be too. */
-    while (((main.instructions - 9u) % 9u) != 0u) dsp_tone_op(&main, 57, 0, 0);
+    while (!main.overflow && ((main.instructions - 9u) % 9u) != 0u)
+        dsp_tone_op(&main, 57, 0, 0);
     group_straight = main.instructions;
     group_word = main.count;
     {
