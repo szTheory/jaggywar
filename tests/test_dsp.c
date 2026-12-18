@@ -1,5 +1,6 @@
 #include "machine_internal.h"
 #include "cartridge_handoff.h"
+#include "dsp_full.h"
 #include "dsp_tone.h"
 #include "machine_compare.h"
 #include <stdio.h>
@@ -19,7 +20,7 @@
 #define CODE_BASE UINT32_C(0x1000)
 
 typedef struct guest {
-    uint8_t bytes[32 + 2048];
+    uint8_t bytes[32 + 4096];
     size_t count;
 } guest;
 
@@ -1503,6 +1504,34 @@ static uint32_t build_tone(guest *g, unsigned padding, const uint32_t *left, con
     return (uint32_t)count + 5u;
 }
 
+/* The full-state program as a direct-load guest: the program and tables, the
+ * longs its memory exercises read, and the matrix longs in local RAM. Returns
+ * the number of 68000 instructions up to and including the SMODE write. */
+static uint32_t build_full(guest *g, unsigned padding, dsp_full_code *code, uint64_t *opcodes)
+{
+    static dsp_tone_write writes[DSP_TONE_MAX_WRITES];
+    const size_t count = dsp_full_build(padding, dsp_tone_left, dsp_tone_right, writes, code,
+                                        opcodes);
+    if (!count) return 0;
+    memset(g, 0, sizeof(*g));
+    for (size_t i = 0; i < count; ++i) emit_move_long(g, writes[i].value, writes[i].address);
+    emit_move_long(g, 0x89abcdefu, 0x3000);
+    emit_move_long(g, 0x01234567u, 0x3004);
+    emit_move_long(g, 0xdeadbeefu, 0x3008);
+    emit_move_long(g, 0xcafebabeu, 0x5008);
+    emit_move_long(g, 0x0badf00du, 0x500c);
+    emit_move_long(g, 5, 0xf1b400);
+    emit_move_long(g, 6, 0xf1b404);
+    emit_move_long(g, 7, 0xf1b408);
+    emit_move_long(g, DSP_TONE_DIVIDER, 0xf1a150);
+    emit_move_long(g, 0x00050005, 0xf1a10c);
+    emit_move_long(g, DSP_FULL_MAIN, 0xf1a110);
+    emit_move_long(g, 1, 0xf1a114);
+    emit_move_long(g, 0x15, 0xf1a154);
+    emit(g, 0x4e72); emit(g, 0x2700);       /* STOP #$2700 */
+    return (uint32_t)count + 13u;           /* five register writes, eight longs */
+}
+
 /* What the advance calls returned, added up. */
 typedef struct stream {
     size_t frames;
@@ -1510,6 +1539,7 @@ typedef struct stream {
     uint32_t periods[TONE_PAIRS];
     uint64_t at[TONE_PAIRS]; /* total_steps when the pair was returned */
     uint64_t steps, retired, idle, entries, ticks;
+    jw_stop_reason last_stop;
 } stream;
 
 /* One call of at most `budget` steps, not past `target`. */
@@ -1525,6 +1555,7 @@ static int stream_call(jw_machine *machine, uint32_t budget, uint64_t target, st
     out->idle += result.idle_ticks;
     out->entries += result.interrupt_entries;
     out->ticks += result.virtual_ticks;
+    out->last_stop = result.stop_reason;
     if (result.audio.frames > TONE_PAIRS - out->frames ||
         (result.audio.frames && (result.audio.rate_numerator != 26590906 ||
                                  result.audio.rate_denominator != 1280)))
@@ -1608,6 +1639,49 @@ static int tone_pcm(void)
     CHECK(play_tone(machine, silence, silence, &start, &out));
     CHECK(tone_matches(&out, start, silence, silence, 0, 0, 0));
     for (unsigned i = 0; i < 2 * TONE_PAIRS; ++i) CHECK(out.samples[i] == 0);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* The full-state program runs through the public API under the sound
+ * interrupt. The handler's entry witness, count and the bank-1 pass counter
+ * prove the interrupt fired between bank-1 passes; the alignment record proves
+ * the accumulator group and its D_MACHI read cannot straddle a work step. */
+static int full_state_under_interrupt(void)
+{
+    static guest g;
+    static stream out;
+    static dsp_full_code code;
+    uint64_t opcodes = 0;
+    uint8_t witness[4];
+    size_t copied = 0;
+    uint32_t flags, start;
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    CHECK(machine);
+    start = build_full(&g, 0, &code, &opcodes);
+    CHECK(start != 0);
+    memset(&out, 0, sizeof(out));
+    CHECK(load(machine, &g));
+    CHECK(stream_to(machine, 1000, (uint64_t)start + TONE_END, &out));
+    CHECK(!machine->state.fault);
+    CHECK(machine->state.total_steps == (uint64_t)start + TONE_END);
+    CHECK(out.last_stop == JW_STOP_OUTPUT || out.last_stop == JW_STOP_BUDGET);
+    CHECK(out.frames == TONE_PAIRS);
+    CHECK(tone_matches(&out, start, dsp_tone_left, dsp_tone_right, 0, 0, 0));
+    CHECK(machine->dsp.ram[(DSP_TONE_FAIL - RAM) / 4u] == 0);
+    CHECK(ram_long_is(machine, DSP_FULL_ENTRY_COUNT, 39));
+    CHECK(jw_machine_read_ram(machine, DSP_FULL_ENTRY_WITNESS, witness, 4, &copied) == JW_OK &&
+          copied == 4);
+    flags = (uint32_t)witness[0] << 24 | (uint32_t)witness[1] << 16 |
+        (uint32_t)witness[2] << 8 | witness[3];
+    CHECK(flags & 0x4000u);  /* REGPAGE: the main body ran in bank 1 */
+    CHECK(flags & 0x0008u);  /* IMASK: the handler was entered */
+    CHECK(flags & 0x0020u);  /* the sound interrupt enable */
+    CHECK(machine->dsp.bank1[8] >= 3u);  /* bank-1 passes between entries */
+    CHECK(code.group_offset % 9u == 0u);
+    CHECK((1u + code.handler_length) % 9u == 0u);
+    CHECK(code.loop_length % 9u == 0u);
+    CHECK(code.machi_offset == code.group_offset + 3u);
     jw_machine_destroy(machine);
     return 0;
 }
@@ -1842,6 +1916,7 @@ int main(int argc, char **argv)
         transmit_stores()) return 1;
     if (multiply_vectors() || sequence_faults() || entry_after_group()) return 1;
     if (sound_interrupt_guest() || tone_pcm()) return 1;
+    if (full_state_under_interrupt()) return 1;
     if (tone_budgets() || tone_reset_and_load() || tone_instances()) return 1;
     if (polling_guest() || stopped_guests() || handoff_guest() || handoff_without_order() ||
         budgets_agree() ||
