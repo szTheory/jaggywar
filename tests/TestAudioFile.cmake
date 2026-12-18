@@ -1,0 +1,78 @@
+cmake_minimum_required(VERSION 3.20)
+# Emit the full-state guest, capture its audio to a WAV, check the header and
+# PCM sample for sample, then prove the shift, swap and offset controls fail.
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/VerificationRun.cmake")
+
+# Receipts are guarded to <project>/build/, so the caller's JW_TEST_DIR must sit
+# under the build tree (the guard rejects anything else).
+file(MAKE_DIRECTORY "${JW_TEST_DIR}")
+execute_process(COMMAND "${JW_TEST_TOM}" --emit-fixtures "${JW_TEST_DIR}"
+  RESULT_VARIABLE emit_result OUTPUT_VARIABLE emit_output ERROR_VARIABLE emit_errors TIMEOUT 5)
+if(NOT emit_result STREQUAL "0")
+  message(FATAL_ERROR "Profile-5 fixture emission failed: ${emit_result}; ${emit_output}${emit_errors}")
+endif()
+
+file(READ "${JW_TEST_DIR}/tone-start.txt" start_text)
+string(STRIP "${start_text}" start)
+if(NOT start MATCHES "^[0-9]+$")
+  message(FATAL_ERROR "tone-start.txt is not a decimal start: '${start_text}'")
+endif()
+# Pair 40 completes ceil(1280*40/9) steps after the SMODE write.
+math(EXPR steps "${start}+5689")
+
+execute_process(COMMAND "${JW_CLI}" capture --profile 5 --content "${JW_TEST_DIR}/tone.jgd"
+    --steps ${steps} --pad0 0 --pad1 0 --wav "${JW_TEST_DIR}/tone.wav"
+  RESULT_VARIABLE capture_result OUTPUT_VARIABLE report ERROR_VARIABLE errors TIMEOUT 10)
+jw_write_receipt("${JW_TEST_DIR}/tone-capture.json" "${report}")
+jw_write_receipt("${JW_TEST_DIR}/tone-capture.stderr.txt" "${errors}")
+if(NOT capture_result STREQUAL "0")
+  message(FATAL_ERROR "tone headless capture failed: ${capture_result}; ${errors}")
+endif()
+
+function(field report key wanted label)
+  string(JSON value ERROR_VARIABLE error GET "${report}" "${key}")
+  if(error OR NOT "${value}" STREQUAL "${wanted}")
+    message(FATAL_ERROR "${label}: ${key}=${value}, wanted ${wanted}; ${error}")
+  endif()
+endfunction()
+
+field("${report}" status ok "tone capture")
+# The final advance call yields the 40th pair at the target; budget is equally
+# acceptable if a pair landed one step earlier.
+string(JSON stop_reason ERROR_VARIABLE stop_error GET "${report}" stop_reason)
+if(stop_error OR (NOT stop_reason STREQUAL "output" AND NOT stop_reason STREQUAL "budget"))
+  message(FATAL_ERROR "tone capture: stop_reason=${stop_reason}, wanted output or budget")
+endif()
+foreach(row "bounded_capture|ON" "audio_valid|ON" "audio_frames|40" "audio_channels|2"
+    "audio_format|1" "audio_sample_rate|0" "audio_rate_numerator|26590906"
+    "audio_rate_denominator|1280" "total_steps|${steps}" "wav_written|ON")
+  string(REPLACE "|" ";" parts "${row}")
+  list(GET parts 0 key)
+  list(GET parts 1 wanted)
+  field("${report}" "${key}" "${wanted}" "tone capture")
+endforeach()
+
+file(SIZE "${JW_TEST_DIR}/tone.wav" wav_size)
+if(NOT wav_size EQUAL 204)
+  message(FATAL_ERROR "tone.wav is ${wav_size} bytes, wanted 204")
+endif()
+
+execute_process(COMMAND "${JW_TEST_WAV}" "${JW_TEST_DIR}/tone.wav"
+  RESULT_VARIABLE check_result OUTPUT_VARIABLE check_output ERROR_VARIABLE check_errors TIMEOUT 5)
+jw_write_receipt("${JW_TEST_DIR}/tone-check.stdout.txt" "${check_output}")
+jw_write_receipt("${JW_TEST_DIR}/tone-check.stderr.txt" "${check_errors}")
+if(NOT check_result STREQUAL "0" OR NOT check_output MATCHES "wav: ok")
+  message(FATAL_ERROR "tone.wav check failed: ${check_result}; ${check_output}${check_errors}")
+endif()
+
+# Each control runs the real comparison first (it must pass) and then requires
+# the deliberately wrong expectation to be rejected with its marker.
+foreach(control IN ITEMS shift swap offset)
+  execute_process(COMMAND "${JW_TEST_WAV}" "${JW_TEST_DIR}/tone.wav" "--expect-wrong-${control}"
+    RESULT_VARIABLE control_result OUTPUT_VARIABLE control_output ERROR_VARIABLE control_errors TIMEOUT 5)
+  jw_write_receipt("${JW_TEST_DIR}/tone-control-${control}.stdout.txt" "${control_output}")
+  jw_write_receipt("${JW_TEST_DIR}/tone-control-${control}.stderr.txt" "${control_errors}")
+  if(NOT control_result STREQUAL "1" OR NOT control_errors MATCHES "wrong_expectation: wav-${control}")
+    message(FATAL_ERROR "Control --expect-wrong-${control} was not rejected: ${control_result}: ${control_output}${control_errors}")
+  endif()
+endforeach()

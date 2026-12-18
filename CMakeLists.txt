@@ -985,6 +985,11 @@ endif()
   jw_c_target(jw-test-tom)
   add_test(NAME jw_tom_boundaries COMMAND jw-test-tom --boundaries)
   set_tests_properties(jw_tom_boundaries PROPERTIES TIMEOUT 10)
+  # The WAV checker carries the hand-derived 40-frame expectation and the three
+  # mutation controls; the test registration follows with the file-route gate.
+  add_executable(jw-test-wav tests/test_wav.c)
+  target_include_directories(jw-test-wav PRIVATE tests)
+  jw_c_target(jw-test-wav)
   add_executable(jw-test-dsp tests/test_dsp.c)
   target_include_directories(jw-test-dsp PRIVATE src)
   target_link_libraries(jw-test-dsp PRIVATE jaggywar)
