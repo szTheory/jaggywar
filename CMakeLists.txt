@@ -19,7 +19,7 @@ set(JW_GAMEPLAY_INSTALLED_AVAILABLE OFF)
 set(JW_GAMEPLAY_ARTIFACT_AVAILABLE OFF)
 set(JW_FILE_ROUTE_TESTS jw_cli_admit jw_cli_probe jw_headless_progress jw_headless_failures jw_progress_evidence_controls jw_av_capture jw_av_evidence_controls jw_installed_consumer jw_installed_package_controls jw_installed_evidence_controls jw_installed_baseline jw_local_artifact jw_installed_development_guest jw_development_guest_controls jw_compiled_guest_headless)
 set(JW_REQUIRED_TESTS jw_profile_lifecycle jw_cli_profile jw_loader jw_fixture jw_api_failures jw_cli_matrix jw_verification_controls jw_cpu_progress jw_cpu_vectors jw_fixture_rebuild jw_tom_progress jw_tom_boundaries jw_loaded_replay jw_input_matrix jw_video_fields jw_video_boundaries jw_video_expectation_controls jw_audio_transport jw_av_fixture_rebuild jw_cli_unavailable_host jw_prepared_ci jw_development_guest_rebuild jw_development_guest jw_development_guest_boundaries)
-list(APPEND JW_FILE_ROUTE_TESTS jw_gameplay_controls jw_gameplay_paths jw_diagnostic_binding jw_bitmap320_capture jw_tom_capture jw_exceptions_guest_headless jw_public_tree)
+list(APPEND JW_FILE_ROUTE_TESTS jw_gameplay_controls jw_gameplay_paths jw_diagnostic_binding jw_bitmap320_capture jw_tom_capture jw_audio_file jw_exceptions_guest_headless jw_public_tree)
 if(WIN32)
   set(JW_HOST_FILE_ROUTE_AVAILABLE OFF)
   set(JW_VERIFICATION_SCOPE native-with-host-admission-unavailable)
@@ -657,6 +657,10 @@ breadth_rejected(--wrong-form wrong_expectation)
 breadth_rejected(--wrong-divs wrong_expectation)
 breadth_rejected(--wrong-tas wrong_expectation)
 breadth_rejected(--wrong-shift wrong_expectation)
+breadth_rejected(--wrong-immediate-ea wrong_expectation)
+breadth_rejected(--wrong-jsr-pc wrong_expectation)
+breadth_rejected(--wrong-cmpw wrong_expectation)
+breadth_rejected(--wrong-movem-d16 wrong_expectation)
 breadth_rejected(--partial-commit not_atomic)
 breadth_rejected(--drop-form form_uncovered)
 ")
@@ -981,6 +985,11 @@ endif()
   jw_c_target(jw-test-tom)
   add_test(NAME jw_tom_boundaries COMMAND jw-test-tom --boundaries)
   set_tests_properties(jw_tom_boundaries PROPERTIES TIMEOUT 10)
+  # The WAV checker carries the hand-derived 40-frame expectation and the three
+  # mutation controls; the test registration follows with the file-route gate.
+  add_executable(jw-test-wav tests/test_wav.c)
+  target_include_directories(jw-test-wav PRIVATE tests)
+  jw_c_target(jw-test-wav)
   add_executable(jw-test-dsp tests/test_dsp.c)
   target_include_directories(jw-test-dsp PRIVATE src)
   target_link_libraries(jw-test-dsp PRIVATE jaggywar)
@@ -992,8 +1001,9 @@ endif()
   # instruction word and must exit 1 with its marker.
   set(JW_DSP_CONTROL_SCRIPT "cmake_minimum_required(VERSION 3.20)\n")
   foreach(control IN ITEMS "--expect-wrong-result|result" "--expect-wrong-fault|fault" "--wrong-word|word"
+      "--expect-wrong-transmit-overwrite|transmit-overwrite"
       "--expect-wrong-pcm-shift|pcm-shift" "--expect-wrong-pcm-swap|pcm-swap"
-      "--expect-wrong-pcm-offset|pcm-offset")
+      "--expect-wrong-pcm-offset|pcm-offset" "--expect-wrong-full-state|full-state")
     string(REPLACE "|" ";" control_parts "${control}")
     list(GET control_parts 0 control_mode)
     list(GET control_parts 1 control_marker)
@@ -1017,7 +1027,7 @@ endif()
   set_tests_properties(jw_dsp_ops PROPERTIES TIMEOUT 30)
   list(APPEND JW_REQUIRED_TESTS jw_dsp_ops)
   set(JW_DSP_OPS_CONTROL_SCRIPT "cmake_minimum_required(VERSION 3.20)\n")
-  foreach(control IN ITEMS "--expect-wrong-result|result" "--wrong-word|word")
+  foreach(control IN ITEMS "--expect-wrong-result|result" "--wrong-word|word" "--wrong-low-bits|low-bits")
     string(REPLACE "|" ";" control_parts "${control}")
     list(GET control_parts 0 control_mode)
     list(GET control_parts 1 control_marker)
@@ -1042,7 +1052,7 @@ endif()
   # Each control runs the serial clock anchors against a wrong expectation and
   # must exit 1 with its marker.
   set(JW_AUDIO_CLOCK_CONTROL_SCRIPT "cmake_minimum_required(VERSION 3.20)\n")
-  foreach(control IN ITEMS clock period)
+  foreach(control IN ITEMS clock period joystick-long)
     string(APPEND JW_AUDIO_CLOCK_CONTROL_SCRIPT "execute_process(COMMAND \"$<TARGET_FILE:jw-test-tom-cry>\" --expect-wrong-${control}
   RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 30)
 if(NOT result STREQUAL \"1\" OR NOT error MATCHES \"wrong_expectation: ${control}\")
@@ -1088,6 +1098,12 @@ endif()
       "-DJW_TEST_DIR=${CMAKE_BINARY_DIR}/tom-capture/${JW_VERIFICATION_RUN_ID}"
       -P "${CMAKE_SOURCE_DIR}/tests/TestTomCapture.cmake")
     set_tests_properties(jw_tom_capture PROPERTIES TIMEOUT 30)
+    add_test(NAME jw_audio_file COMMAND "${CMAKE_COMMAND}"
+      "-DJW_CLI=$<TARGET_FILE:jaggywar-headless>" "-DJW_TEST_TOM=$<TARGET_FILE:jw-test-tom>"
+      "-DJW_TEST_WAV=$<TARGET_FILE:jw-test-wav>"
+      "-DJW_TEST_DIR=${CMAKE_BINARY_DIR}/audio-file/${JW_VERIFICATION_RUN_ID}"
+      -P "${CMAKE_SOURCE_DIR}/tests/TestAudioFile.cmake")
+    set_tests_properties(jw_audio_file PROPERTIES TIMEOUT 30)
   endif()
   add_test(NAME jw_tom_progress COMMAND jw-test-tom "${CMAKE_BINARY_DIR}/timer.jgd")
   set_tests_properties(jw_tom_progress PROPERTIES TIMEOUT 10 FIXTURES_REQUIRED jw_diagnostic)

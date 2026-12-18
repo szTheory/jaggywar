@@ -1,5 +1,6 @@
 #include "jaggywar/jaggywar.h"
 #include "machine_internal.h"
+#include "dsp_full.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -59,17 +60,51 @@ static int make_bitmap_guest(uint8_t **out,size_t *size)
     i=(unsigned)make_envelope(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM,PAYLOAD_SIZE,payload,out,size);
     free(payload);return (int)i;
 }
+static int make_tone_guest(uint8_t **out,size_t *size,uint32_t *start)
+{
+    enum { PAYLOAD_SIZE=0x2000, MAX_WORDS=0x1000 };
+    static dsp_tone_write writes[DSP_TONE_MAX_WRITES];
+    dsp_full_code code;
+    uint8_t payload[PAYLOAD_SIZE]={0};
+    uint16_t words[MAX_WORDS];
+    size_t n=0,i,count;
+    count=dsp_full_build(0,dsp_tone_left,dsp_tone_right,writes,&code,NULL);
+    if(!count)return 0;
+    for(i=0;i<count;++i) {
+        if(n+5>MAX_WORDS)return 0;
+        put_move_l(words,&n,writes[i].value,writes[i].address);
+    }
+    /* Five register writes and the two-word STOP still have to fit. */
+    if(n+5*5+2>MAX_WORDS)return 0;
+    put_move_l(words,&n,DSP_TONE_DIVIDER,0xf1a150);
+    put_move_l(words,&n,0x00050005,0xf1a10c);
+    /* The full-state program lives in its own local-RAM region (Plan 38-01),
+     * not at the tone program's entry. */
+    put_move_l(words,&n,DSP_FULL_MAIN,0xf1a110);
+    put_move_l(words,&n,1,0xf1a114);
+    put_move_l(words,&n,0x15,0xf1a154);
+    words[n++]=0x4e72;words[n++]=0x2700; /* STOP #$2700 */
+    if(n*2>PAYLOAD_SIZE)return 0;
+    for(i=0;i<n;++i)put16(payload+2*i,words[i]);
+    /* The start is the write count plus the five register writes. */
+    *start=(uint32_t)count+5u;
+    return make_envelope(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM,(uint32_t)(2*n),payload,out,size);
+}
 static int emit_tom_fixtures(const char *directory)
 {
-    uint8_t *stop=NULL,*bitmap=NULL;size_t stop_size=0,bitmap_size=0;char path[1024];FILE *f;
-    if(!make_stop_guest(&stop,&stop_size,1,1)||!make_bitmap_guest(&bitmap,&bitmap_size))goto fail;
+    uint8_t *stop=NULL,*bitmap=NULL,*tone=NULL;size_t stop_size=0,bitmap_size=0,tone_size=0;char path[1024];FILE *f;uint32_t start=0;
+    if(!make_stop_guest(&stop,&stop_size,1,1)||!make_bitmap_guest(&bitmap,&bitmap_size)||!make_tone_guest(&tone,&tone_size,&start))goto fail;
     if(snprintf(path,sizeof(path),"%s/tom-stop.jgd",directory)>=(int)sizeof(path))goto fail;
     f=fopen(path,"wb");if(!f)goto fail;if(fwrite(stop,1,stop_size,f)!=stop_size||fclose(f)!=0)goto fail;
     if(snprintf(path,sizeof(path),"%s/tom-bitmap.jgd",directory)>=(int)sizeof(path))goto fail;
     f=fopen(path,"wb");if(!f)goto fail;if(fwrite(bitmap,1,bitmap_size,f)!=bitmap_size||fclose(f)!=0)goto fail;
-    free(stop);free(bitmap);return 1;
+    if(snprintf(path,sizeof(path),"%s/tone.jgd",directory)>=(int)sizeof(path))goto fail;
+    f=fopen(path,"wb");if(!f)goto fail;if(fwrite(tone,1,tone_size,f)!=tone_size||fclose(f)!=0)goto fail;
+    if(snprintf(path,sizeof(path),"%s/tone-start.txt",directory)>=(int)sizeof(path))goto fail;
+    f=fopen(path,"w");if(!f)goto fail;if(fprintf(f,"%u\n",start)<0||fclose(f)!=0)goto fail;
+    free(stop);free(bitmap);free(tone);return 1;
 fail:
-    free(stop);free(bitmap);return 0;
+    free(stop);free(bitmap);free(tone);return 0;
 }
 static jw_status load_profile(jw_machine *m,uint32_t profile,const uint16_t *words,size_t n)
 {

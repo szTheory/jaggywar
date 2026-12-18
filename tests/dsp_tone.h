@@ -7,67 +7,10 @@
 #ifndef JW_TESTS_DSP_TONE_H
 #define JW_TESTS_DSP_TONE_H
 
-#include <stddef.h>
-#include <stdint.h>
+#include "dsp_code.h"
+#include "dsp_tone_tables.h"
 
-#define DSP_TONE_DIVIDER 19u
-#define DSP_TONE_HANDLER 0xf1b010u /* where the sound interrupt enters */
-#define DSP_TONE_MAIN 0xf1b080u
-#define DSP_TONE_LEFT 0xf1b200u    /* 64-byte aligned with address bit 6 clear */
-#define DSP_TONE_RIGHT 0xf1b280u
-#define DSP_TONE_FAIL 0xf1b300u    /* stays 0 unless the main program fails */
-#define DSP_TONE_STACK 0xf1b800u
 #define DSP_TONE_MAX_PADDING 64u
-#define DSP_TONE_MAX_WRITES 128u
-
-/* 16 signed 16-bit samples, sign-extended: a triangle and a ramp. */
-static const uint32_t dsp_tone_left[16] = {
-    0x00000000u, 0x00002000u, 0x00004000u, 0x00006000u,
-    0x00007fffu, 0x00006000u, 0x00004000u, 0x00002000u,
-    0x00000000u, 0xffffe000u, 0xffffc000u, 0xffffa000u,
-    0xffff8000u, 0xffffa000u, 0xffffc000u, 0xffffe000u
-};
-static const uint32_t dsp_tone_right[16] = {
-    0xffff8000u, 0xffff9000u, 0xffffa000u, 0xffffb000u,
-    0xffffc000u, 0xffffd000u, 0xffffe000u, 0xfffff000u,
-    0x00000000u, 0x00001000u, 0x00002000u, 0x00003000u,
-    0x00004000u, 0x00005000u, 0x00006000u, 0x00007fffu
-};
-
-/* One 32-bit write into DSP RAM. */
-typedef struct dsp_tone_write { uint32_t address, value; } dsp_tone_write;
-
-typedef struct dsp_tone_code {
-    uint16_t words[128];
-    size_t count;
-} dsp_tone_code;
-
-/* An instruction word is opcode<<10 | reg1<<5 | reg2. */
-static void dsp_tone_op(dsp_tone_code *code, unsigned opcode, unsigned reg1, unsigned reg2)
-{
-    code->words[code->count++] = (uint16_t)(opcode << 10 | (reg1 & 31u) << 5 | (reg2 & 31u));
-}
-
-/* MOVEI: the low word of the value comes first. */
-static void dsp_tone_movei(dsp_tone_code *code, uint32_t value, unsigned rd)
-{
-    dsp_tone_op(code, 38, 0, rd);
-    code->words[code->count++] = (uint16_t)value;
-    code->words[code->count++] = (uint16_t)(value >> 16);
-}
-
-/* The word at the lower address is the high half; an odd end is a NOP. */
-static size_t dsp_tone_append(dsp_tone_write *writes, size_t count, uint32_t address,
-                              const dsp_tone_code *code)
-{
-    for (size_t i = 0; i < code->count; i += 2) {
-        const uint32_t low = i + 1 < code->count ? code->words[i + 1] : 57u << 10;
-        writes[count].address = address + 2u * (uint32_t)i;
-        writes[count].value = (uint32_t)code->words[i] << 16 | low;
-        ++count;
-    }
-    return count;
-}
 
 /* One register bank, so the handler keeps R20 to R31 to itself:
  *   R20, R21 table pointers      R22, R23 left and right output registers
@@ -78,7 +21,7 @@ static size_t dsp_tone_append(dsp_tone_write *writes, size_t count, uint32_t add
 static size_t dsp_tone_build(unsigned padding, const uint32_t *left, const uint32_t *right,
                              dsp_tone_write *writes)
 {
-    dsp_tone_code handler = {{0}, 0}, program = {{0}, 0};
+    dsp_tone_code handler = {0}, program = {0};
     size_t count = 0, loop_operand;
 
     /* Save the flags first, with IMASK to be cleared and the latch dropped. */
@@ -140,6 +83,10 @@ static size_t dsp_tone_build(unsigned padding, const uint32_t *left, const uint3
     dsp_tone_op(&program, 53, 31, 0);       /* JR to itself */
     dsp_tone_op(&program, 57, 0, 0);
 
+    if (handler.overflow || program.overflow ||
+        count + dsp_tone_writes_needed(&handler) + dsp_tone_writes_needed(&program) + 32u >
+            DSP_TONE_MAX_WRITES)
+        return 0;
     count = dsp_tone_append(writes, count, DSP_TONE_HANDLER, &handler);
     count = dsp_tone_append(writes, count, DSP_TONE_MAIN, &program);
     for (unsigned i = 0; i < 16; ++i, ++count) {

@@ -1319,17 +1319,17 @@ static const uint16_t unlisted[] = {
     0x5208, 0x537a, 0x523c,         /* no byte ADDQ to An; no SUBQ or ADDQ to PC-relative or immediate */
     0x41c0, 0x43c8, 0x45d8, 0x47e0, 0x49fc, 0x4ffd, /* LEA from non-control modes */
     0x4208, 0x4248, 0x4288, 0x423a, 0x427c, 0x42c0, /* CLR from modes outside data alterable */
-    0x4890, 0x48d0, 0x4ce8,         /* Unlisted MOVEM modes */
-    0x4ea8, 0x4eb8, 0x4eba,         /* JSR d16(An), abs.W and d16(PC) */
+    0x4890, 0x48d0,                  /* Unlisted MOVEM modes */
+    0x4ea8, 0x4eb8,                 /* JSR d16(An) and abs.W */
     0x6a00, 0x6b00,                 /* BPL.W, BMI.W */
     0x46c0, 0x40c0,                 /* other status-register moves */
     0xd1a0, 0x91a0,                 /* ADD.L and SUB.L Dn,-(An) */
     0xd150, 0xd1a8, 0xc180,         /* neighbours of ADDX, EXG and RTR */
     0xd010, 0xd048, 0xd0b9, 0xd190, 0xd0c0, 0xd1d0, 0x9010, 0x9040, 0x9090, 0x90a8,
-    0xb080, 0xb090, 0xb040, 0xb0c0, 0xb188,
+    0xb080, 0xb090, 0xb0c0, 0xb188,
     0x0600, 0x0650, 0x4440, 0x4490,
     0x81c8,                         /* DIVS A0 is not a data mode */
-    0xc0d0, 0x80e8, 0x80fc,         /* MULU (An), DIVU d16(An) and #imm */
+    0xc0d0, 0x80e8,                 /* MULU (An) and DIVU d16(An) */
     0x8140, 0x8148, 0xc008,         /* PACK, UNPK, AND.B A0,D0 */
     0x0088, 0x0a48, 0x4608, 0x0a7c, 0x007c, /* ORI.L, EORI.W and NOT.B on A0; EORI, ORI to SR */
     0xb148,                         /* CMPM.W, the address-register neighbour of EOR */

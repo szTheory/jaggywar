@@ -308,7 +308,7 @@ instruction set, described under [Profile 5 DSP](#profile-5-dsp).
 | D_FLAGS `0xF1A100`, D_END `0xF1A10C`, D_PC `0xF1A110`, D_CTRL `0xF1A114` | 32-bit, with or without a handoff | DSP registers; see [Profile 5 DSP](#profile-5-dsp). |
 | DSP local RAM `0xF1B000`–`0xF1CFFF` | 32-bit read and write on a long boundary, with or without a handoff, while the DSP is stopped or running | Stored and read back; cleared by reset and load. The [DSP](#profile-5-dsp) fetches its program and data here. `MOVE.L`, `MOVEA.L` and the forms that read their operand through the device bus, such as `TST.L (An)`, `ADD.L (An),Dn` and `CMP.L d16(An),Dn`, reach it. Read-modify-write forms such as `ADDQ.L` or `OR.L` to memory, `CLR.L`, `MOVEM.L` and stack accesses require RAM and fault there (TRM rev. 8 "Memory Map" page 98, "External CPU Access"). Other widths and unaligned addresses fault. |
 | SMODE `0xF1A154` | 32-bit write only, with or without a handoff | Besides `0` and `5`, accepts `5` with any of the RISING, FALLING and EVERYWORD interrupt enables (`0x0D`, `0x15`, `0x1D`, `0x25`, `0x2D`, `0x35`, `0x3D`). Transmission, cadence and restart are those of `5` (TRM rev. 8 and Software Reference "SMODE"). The enables latch the DSP [sound interrupt](#sound-interrupt); the 68000 gets no serial interrupt and the JERRY interrupt control register `0xF10020` faults. |
-| Transmit `0xF1A148`, `0xF1A14C` | 32-bit write only, from the 68000 or the DSP | The low 16 bits are kept. `0xF1A14C` plays on the left and `0xF1A148` on the right ([channel order](#channel-order-and-transmit-width)). A write over a word that has not been taken yet, while the serial clock runs, faults. |
+| Transmit `0xF1A148`, `0xF1A14C` | 32-bit write only, from the 68000 or the DSP | The low 16 bits are kept. `0xF1A14C` plays on the left and `0xF1A148` on the right ([channel order](#channel-order-and-transmit-width)). A long write over a word that has not yet been transferred replaces the held value; the next transfer sends the latest value. TRM rev. 8 page 92 restricts software: the registers "may only be updated when the previous contents have been transferred to the shift register". The manual gives no hardware result for a violating write, so accept-and-replace is emulator policy; the pinned reference stores the new value, corroboration only. |
 | BORD1 `0xF0002A` | 16-bit write while disabled; also while the diagnostic handoff CRY beam runs | Low byte is the border red byte; high byte is green. With a handoff installed, a 32-bit write at `0xF0002A` sets BORD1 and BORD2 together. A change while the beam runs takes effect from the next rendered line. |
 | BORD2 `0xF0002C` | Same enable rule as BORD1 | Low byte is blue; the high byte must be zero. |
 | BG `0xF00058` | 16-bit write only | Accepted while enabled or disabled. Reads remain unsupported. BGEN samples BG after a successful STOP field and uses it for the following field. |
@@ -496,7 +496,7 @@ The DSP alone reaches the following registers, with long loads and stores; a
 
 | Target | DSP loads and stores |
 |---|---|
-| Local RAM `0xF1B000`–`0xF1CFFF` | `LOADB`, `LOADW`, `LOAD` and the matching stores; each moves 32 bits (pages 103 and 107). Emulator policy: on a long boundary only. |
+| Local RAM `0xF1B000`–`0xF1CFFF` | `LOADB`, `LOADW`, `LOAD` and the matching stores; internal memory moves 32 bits at every width (pages 37, 98, 103 and 107). Neither manual defines the low two address bits; emulator policy ignores them and accesses the aligned long, as the Virtual Jaguar reference does ([virtualjaguar-libretro at cf21e71681b244439e17762811c52b12cd534c64](https://github.com/libretro/virtualjaguar-libretro/tree/cf21e71681b244439e17762811c52b12cd534c64)). |
 | Main DRAM `0x000000`–`0x1FFFFF` | Read and write bytes, words on an even address and longs on a long boundary; byte and word loads are zero-extended. No mirrors. |
 | Cartridge `0x800000`–`0x9FFFFF`, with a handoff | The same loads; a store faults. |
 | D_FLAGS | Long load and store. |
@@ -561,15 +561,15 @@ this model does.
 | 36 | `MOVETA Rs,Rd` | Rs to Rd of the other bank | unchanged | TRM 104 |
 | 37 | `MOVEFA Rs,Rd` | Rs of the other bank to Rd | unchanged | TRM 104 |
 | 38 | `MOVEI #n,Rd` | the next two words, low word first whatever D_END says | unchanged | TRM 104, 110 |
-| 39 | `LOADB (Ra),Rd` | byte at Ra | unchanged | TRM 103 |
-| 40 | `LOADW (Ra),Rd` | word at Ra | unchanged | TRM 103 |
-| 41 | `LOAD (Ra),Rd` | long at Ra | unchanged | TRM 103 |
+| 39 | `LOADB (Ra),Rd` | byte at Ra; local RAM reads the aligned long | unchanged | TRM 37, 98, 103; low bits emulator policy |
+| 40 | `LOADW (Ra),Rd` | word at Ra; local RAM reads the aligned long | unchanged | TRM 37, 98, 103; low bits emulator policy |
+| 41 | `LOAD (Ra),Rd` | long at Ra; local RAM reads the aligned long | unchanged | TRM 103; low bits emulator policy |
 | 42 | `SAT32S Rd` | the accumulator's top 8 bits above Rd, clamped to signed 32 bits | Z, N, C cleared | TRM 99, 106; C emulator policy |
 | 43 | `LOAD (R14+n),Rd` | long at R14 + 4n | unchanged | TRM 103 |
 | 44 | `LOAD (R15+n),Rd` | long at R15 + 4n | unchanged | TRM 103 |
-| 45 | `STOREB Rd,(Ra)` | low byte of Rd to Ra | unchanged | TRM 107 |
-| 46 | `STOREW Rd,(Ra)` | low word of Rd to Ra | unchanged | TRM 107 |
-| 47 | `STORE Rd,(Ra)` | Rd to the long at Ra | unchanged | TRM 107 |
+| 45 | `STOREB Rd,(Ra)` | low byte of Rd to Ra; local RAM writes Rd to the aligned long | unchanged | TRM 37, 98, 107; low bits and store data emulator policy |
+| 46 | `STOREW Rd,(Ra)` | low word of Rd to Ra; local RAM writes Rd to the aligned long | unchanged | TRM 37, 98, 107; low bits and store data emulator policy |
+| 47 | `STORE Rd,(Ra)` | Rd to the long at Ra; local RAM writes Rd to the aligned long | unchanged | TRM 107; low bits emulator policy |
 | 48 | `MIRROR Rd` | reverses the bits | Z, N, C cleared | TRM 104; C emulator policy |
 | 49 | `STORE Rd,(R14+n)` | Rd to R14 + 4n; n is the first field | unchanged | TRM 107 |
 | 50 | `STORE Rd,(R15+n)` | Rd to R15 + 4n | unchanged | TRM 107 |
@@ -648,7 +648,7 @@ Reference Manual leaves a flag undefined.
 | `MMULT` after a D_CTRL stop or an interrupt entry | Policy: both clear the load/store condition, so a handler may start with `MMULT`, and an `MMULT` also runs when an interrupt was taken after a load or store just before it. |
 | Value of `MTOI` | Policy: the 23 mantissa bits with the implicit bit, negated when the sign is set. |
 | Value of `NORMI` | Policy: the position of the highest set bit minus 23. `NORMI` of 0 faults. |
-| Byte or word access to local RAM | Policy: it needs a long boundary and moves 32 bits; off a long boundary it faults. |
+| Byte, word or long access to local RAM | The 32-bit internal width is TRM 37, 98, 103, 107. Policy: the low two address bits are ignored, so every width reads or writes the aligned long. The full-register store is policy; the Virtual Jaguar reference zero-extends the low byte or word instead. |
 | Byte or word access to a register, any access to the wave table ROM | Fault. |
 | D_FLAGS REGPAGE read while IMASK is set | Policy: the stored bit, although bank 0 is in use. |
 | `MOVE PC` in a delay slot, nonzero unused field | Fault. |
@@ -707,9 +707,10 @@ D_FLAGS, a D_FLAGS store with bit 3 clear by a restarted program, reset or load.
 A handler on the falling edge writes both transmit words after pair k, and they
 are heard in pair k+1. At a rising edge one word of the pair has just been taken
 and the other has not, so writing both there splits them across two pairs. A
-second write to a word before it is taken faults, which a handler that serves a
-stale latch can do. Enable one edge, and set the enable and the latch clear in
-one store.
+second write to a word before it is taken replaces the held value, which a
+handler that serves a stale latch can do; the next transfer sends the latest
+value. This is emulator policy, since TRM rev. 8 page 92 states only the software
+restriction. Enable one edge, and set the enable and the latch clear in one store.
 
 ### Channel order and transmit width
 
@@ -738,7 +739,7 @@ should not rely on any of them.
   hardware should put an `IMACN` before `RESMAC`.
 - Any other instruction inside a multiply-accumulate group faults.
 - `IMULTN` in a delay slot faults, so a group cannot continue at a jump target.
-- Writing over a transmit word that has not been taken faults.
+- Writing over a transmit word that has not been taken replaces the held value; the next transfer sends the latest value. This is emulator policy, since the manual states only the software restriction.
 - D_FLAGS bits other than those listed above are refused.
 
 The [behavior table](#open-cases-and-how-they-are-settled) covers the
@@ -757,11 +758,10 @@ interrupt entry, `fault_pc` is the instruction that would have run next.
 | BIG_INSTR missing from either half of D_END | `JW_FAULT_STATUS` | `0xF1A10C` | no |
 | Program counter odd or outside local RAM | `JW_FAULT_ADDRESS` | the program counter | no |
 | `MOVEI` data words outside local RAM | `JW_FAULT_ADDRESS` | the instruction | yes |
-| A load or store unaligned or reaching an address not listed above for it | `JW_FAULT_ADDRESS` | the data address | yes |
+| A load or store reaching an address not listed above for it, or a main-DRAM, cartridge or register access that is misaligned (or, for a register, of the wrong width) | `JW_FAULT_ADDRESS` | the data address | yes |
 | Store to the cartridge | `JW_FAULT_ADDRESS` | the data address | yes |
 | Refused D_MTXC, D_MTXA or D_DIVCTRL value, or a nonzero D_CTRL store | `JW_FAULT_ADDRESS` | the register | yes |
 | D_FLAGS store with a bit that is not accepted | `JW_FAULT_ADDRESS` | `0xF1A100` | yes |
-| Transmit store over a word not yet taken | `JW_FAULT_ADDRESS` | the transmit register | yes |
 | Interrupt entry with R31 - 4 unaligned or outside local RAM | `JW_FAULT_ADDRESS` | R31 - 4 | no |
 | `DIV` by zero | `JW_FAULT_DIVIDE_BY_ZERO` | the instruction | yes |
 | 16.16 quotient over 32 bits | `JW_FAULT_UNSUPPORTED_OPCODE` | the instruction | yes |
@@ -872,8 +872,8 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `cmpiw`: #imm,Dn; #imm,d16(An)
 - `cmpl`: An,Dn; d16(An),Dn; #imm,Dn
 - `dbf`: Dn,label
-- `divuw`: Dn,Dn
-- `jsr`: (An); abs.l
+- `divuw`: Dn,Dn; #imm,Dn
+- `jsr`: (An); abs.l; d16(PC)
 - `lea`: abs.l,An; d16(An),An; d8(An,Xn),An; d16(PC),An; (An),An; abs.w,An; d8(PC,Xn),An
 - `lsll`: #imm,Dn; Dn,Dn
 - `lsrl`: #imm,Dn; Dn,Dn
@@ -881,10 +881,10 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `moveaw`: #imm,An; Dn,An; An,An; (An),An; (An)+,An; -(An),An; d16(An),An; d8(An,Xn),An; abs.w,An; abs.l,An; d16(PC),An; d8(PC,Xn),An
 - `moveb`: d16(An),(An)+; Dn,d16(An); d8(PC,Xn),Dn; -(An),Dn; d16(An),Dn; Dn,abs.w; Dn,abs.l; #imm,(An); #imm,(An)+; #imm,-(An); #imm,d16(An); #imm,abs.w; #imm,abs.l; abs.w,Dn; abs.l,Dn; d16(PC),Dn; d8(An,Xn),Dn; (An)+,(An)+; Dn,Dn; (An),Dn; (An)+,Dn; #imm,Dn; Dn,(An); Dn,(An)+
 - `movel`: #imm,Dn; #imm,abs.l; (An)+,Dn; (An),Dn; An,(An)+; An,-(An); An,Dn; An,d16(An); Dn,(An); Dn,-(An); Dn,Dn; Dn,abs.l; Dn,d16(An); d16(An),Dn; d16(An),d16(An); (An)+,abs.w; #imm,d16(An); d16(An),-(An); Dn,abs.w; An,abs.w; An,abs.l; #imm,(An); #imm,-(An); #imm,abs.w; (An)+,(An)+; -(An),Dn; d8(An,Xn),Dn; abs.w,Dn; d8(PC,Xn),Dn; #imm,(An)+; An,(An); d16(PC),Dn; Dn,(An)+; abs.l,Dn
-- `moveml`: (An)+,list; list,-(An)
+- `moveml`: (An)+,list; list,-(An); d16(An),regs
 - `moveq`: #imm,Dn
 - `movew`: #imm,SR; Dn,(An)+; Dn,Dn; Dn,abs.l; d16(An),Dn; Dn,d16(An); (An)+,(An)+; -(An),(An)+; #imm,d16(An); Dn,abs.w; An,abs.w; An,abs.l; #imm,(An); #imm,(An)+; #imm,-(An); #imm,abs.w; An,Dn; -(An),Dn; d8(An,Xn),Dn; abs.w,Dn; d16(PC),Dn; d8(PC,Xn),Dn; (An),Dn; (An)+,Dn; #imm,Dn; Dn,(An); #imm,abs.l; abs.l,Dn; Dn,CCR; (An),CCR; (An)+,CCR; -(An),CCR; d16(An),CCR; d8(An,Xn),CCR; abs.W,CCR; abs.L,CCR; d16(PC),CCR; d8(PC,Xn),CCR; #imm,CCR
-- `muluw`: Dn,Dn; d16(An),Dn
+- `muluw`: Dn,Dn; d16(An),Dn; #imm,Dn
 - `negb`: Dn
 - `negl`: Dn
 - `nop`
@@ -900,8 +900,8 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `tstw`: Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.w; abs.l
 - `cmpb`: (An)+,Dn; #imm,Dn
 - `subw`: (An)+,Dn
-- `cmpw`: #imm,Dn
-- `movemw`: regs,-(An)
+- `cmpw`: #imm,Dn; Dn,Dn; An,Dn; d16(An),Dn
+- `movemw`: regs,-(An); d16(An),regs
 - `clrb`: d16(An); Dn; (An); (An)+; -(An); d8(An,Xn); abs.w; abs.l
 - `addqb`: #q,Dn; #q,(An); #q,(An)+; #q,-(An); #q,d16(An); #q,d8(An,Xn); #q,abs.w; #q,abs.l
 - `addqw`: #q,(An); #q,(An)+; #q,-(An); #q,d8(An,Xn); #q,abs.w; #q,abs.l; #q,d16(An); #q,An; #imm,Dn
@@ -1260,8 +1260,9 @@ instruction and addressing-mode pair and the refusal cases.
 
 Instruction and word/long accesses are explicit big-endian RAM accesses, even aligned and completely
 inside 0..0x1fffff. Addresses above the 24-bit space are rejected, not masked.
-Selected TOM timer/interrupt, controller, OP video and serial-audio word-registers
-are additionally mapped. Profiles 2, 3 and 4 also accept a 16-bit write of any value
+Selected TOM timer/interrupt, controller, OP video and serial-audio registers
+are additionally mapped; the controller pair also accepts one aligned long read.
+Profiles 2, 3 and 4 also accept a 16-bit write of any value
 to 0xF00058 (BG) and a 32-bit write of zero to 0xF02114 (G_CTRL) and 0xF1A114
 (D_CTRL). The values are discarded. Other widths and values, reads and the
 diagnostic profile fault, and no background color or GPU behavior is modeled; on
@@ -1521,14 +1522,17 @@ Native refusal is exit 4; usage 2, host I/O/unavailable host 3, internal/harness
 ## Guest controller input
 
 Input availability now means the supported guest can word-write JOYSTICK and
-word-read JOYSTICK/JOYBUTS, rather than only inspect a software mask. The current
+word-read JOYSTICK/JOYBUTS, rather than only inspect a software mask. An aligned
+long read of `0xF14000` is accepted on every profile and returns
+`(JOYSTICK << 16) | JOYBUTS`; a long read of `0xF14002` stays refused. The current
 call's masks are visible to a bus read in that successful step; candidate pads
 commit only with actual work. Faulting instructions, zero-work and refused calls
 do not latch them. Reset/replacement clears private row/output and input latches.
 All21 standard controls on both ports use the independently checked active-low
 matrix in the [A/V diagnostic contract](av-diagnostic.md#standard-digital-matrix).
 Bit 0 of `$F14000` is a fixed pull-up on profiles 1 to 4 and the
-[EEPROM](#cartridge-eeprom) data output on profile 5.
+[EEPROM](#cartridge-eeprom) data output on profile 5; it is bit 16 of the aligned
+long read.
 Host mapping, physical timing and accessories remain unqualified.
 
 
@@ -1565,3 +1569,55 @@ is a successful bounded capture with completed=false; raw absence stays explicit
 No expectation means no independent semantic verdict. Faults/refusals still fail,
 even if earlier output exists. `run` retains budget exit8 and terminal semantics.
 See the [combined guest trace and capture recipe](av-diagnostic.md#original-combined-guest-and-bounded-capture).
+
+### Audio file output
+
+`capture` accepts an optional `--wav PATH` after `--pad1` and before any
+`--observe`. The ordered tails are `--wav PATH`, `--wav PATH --observe
+ADDRESS:COUNT` and `--wav PATH --observe ADDRESS:COUNT --expect HEXBYTES`.
+`run` rejects the option, as does a tail that puts `--observe` first (exit 2).
+The token after `--wav` is always the path; it must not begin with `--`, and
+such a tail is a usage error (exit 2).
+
+One `advance` call on a development profile yields at the first complete stereo
+pair, so this mode loops `advance` calls until the step target, terminal WAITING
+or a fault, and accumulates every returned pair. It then writes a canonical
+44-byte RIFF/WAVE file with interleaved signed little-endian data:
+
+| Offset | Size | Field | Value |
+|-------:|-----:|-------|-------|
+| 0 | 4 | `ChunkID` | `RIFF` |
+| 4 | 4 | `ChunkSize` | file size minus 8 |
+| 8 | 4 | `Format` | `WAVE` |
+| 12 | 4 | `Subchunk1ID` | `fmt ` |
+| 16 | 4 | `Subchunk1Size` | 16 |
+| 20 | 2 | `AudioFormat` | 1 (PCM) |
+| 22 | 2 | `NumChannels` | 2 |
+| 24 | 4 | `SampleRate` | the integer rate rule below |
+| 28 | 4 | `ByteRate` | `SampleRate` times 4 |
+| 32 | 2 | `BlockAlign` | 4 |
+| 34 | 2 | `BitsPerSample` | 16 |
+| 36 | 4 | `Subchunk2ID` | `data` |
+| 40 | 4 | `Subchunk2Size` | 4 times the frame count |
+| 44 | 4 per frame | `Data` | interleaved L,R signed 16-bit |
+
+The file is 44 + 4 times the frame count bytes. The machine's rate is
+fractional, but the header field is an integer, so the tool truncates by a
+stated rule: `sample_rate` when it is nonzero, otherwise the floor of
+`rate_numerator / rate_denominator`. On profile 5 at SCLK 19 the exact rate is
+26590906/1280 = 20774.9265625 Hz, and the header carries 20774 with remainder
+186. The header integer is therefore a truncation, not an exact rate;
+the JSON keeps the exact fraction in `audio_rate_numerator` and
+`audio_rate_denominator`. The JSON reports the accumulated audio arrays and the
+accumulated `actual_steps`, `retired_instructions`, `interrupt_entries`,
+`idle_ticks` and `virtual_ticks` rather than the last call's slice;
+`stop_reason` and the video descriptor describe the last advance call.
+`wav_written:true` appears only after a successful write.
+
+The write is bounded by `JW_MAX_AUDIO_FRAMES` (15626), so the largest file is
+62,548 bytes. A stream that would exceed the cap stops with `limit_exceeded`,
+`wav_written:false`, exit 4 and no file. A capture that collects no frames
+writes no file and reports `audio_valid:false`. A file that cannot be written
+reports `io_error`, exit 3. A faulted or refused advance writes no file. The path is an
+argv element, excluded from JSON output; the caller chooses where this normal
+artifact lands.

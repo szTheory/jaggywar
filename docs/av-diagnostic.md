@@ -10,6 +10,8 @@ Apache-2.0 and no firmware, SDK, game or imported asset is needed.
 
 Guest word writes to JOYSTICK ($F14000) select low-eight row outputs; bit15 enables
 them. Word reads of JOYSTICK and JOYBUTS ($F14002) return active-low selected data.
+An aligned long read of $F14000 returns both words, (JOYSTICK << 16) | JOYBUTS; a
+long read of JOYBUTS stays refused. The long read is accepted on every profile.
 These register, strobe, pull-up and output-enable facts are described by the
 [Atari TRM revision8, pp.95–96](https://hillsoftware.com/files/atari/jaguar/jag_v8.pdf).
 The exact standard-pad matrix below is corroborated by the
@@ -33,8 +35,9 @@ reflect enabled row outputs. Bit0 is a fixed pull-up on profiles 1 to 4 and
 the [cartridge EEPROM](native-contract.md#cartridge-eeprom) data output on
 profile 5. No accessory behavior is inferred from it.
 
-JOYSTICK accepts only word writes with bit15, bit8 and low-eight selectors.
-Other bits/widths, JOYBUTS writes and unsupported reads fault before mutation.
+JOYSTICK accepts only word writes with bit15, bit8 and low-eight selectors, and
+word or aligned-long reads; the long read of JOYBUTS stays refused. Other
+bits/widths, JOYBUTS writes and unsupported reads fault before mutation.
 Bit8 is retained as an unqualified external mute latch; it will not mute raw
 serial samples before the external receiver. This does not qualify analog mute.
 
@@ -144,7 +147,9 @@ route qualifies analog receiver behavior or JOYSTICK mute.
 
 The holding words, shifters, unconsumed flags and phase are instance-owned.
 Before enable, writes are setup. While active, overwriting an unconsumed channel
-faults rather than guessing an unspecified queue. The RTXD word transfers at
+replaces the held value; the next transfer sends the latest value. That is
+emulator policy, since the manual states only the software restriction and not
+the hardware result. The RTXD word transfers at
 the first rising half-edge,32*(N+1) serial clock units; the LTXD word at the
 falling edge,64*(N+1), which emits [left,right] in the profile's channel order.
 A unit is a virtual tick on profiles 1
@@ -209,8 +214,9 @@ divider write restarts the period.
 | 19 | 1,280, 48000/20 | 142 or 143, 26590906/1280, about 20,774.1 |
 
 Profiles 1 to 4 keep the "Before" column. On profile 5 transmit words are
-consumed about nine times sooner, so some writes that used to fault as
-overwrites are now accepted.
+consumed about nine times sooner. Overwrites are accepted regardless of the
+clock on every profile: a write over a word that has not been taken replaces the
+held value.
 
 With a cartridge handoff and the CRY timing HP=844, VP=523, a field is 442,780
 system clocks (about 60.054 Hz) and holds 345 or 346 pairs at N=19. The profile 5
@@ -276,6 +282,42 @@ mistakes, missing/malformed receipts, false completion/status, invalid input/wor
 incomplete capture, native partial-output fault, crash, one-second timeout and
 actual harness failure. Failure outputs/process receipts/checker logs remain in
 each ignored build's av-evidence directory; nothing missing/skipped is a pass.
+
+### Full-state DSP audio file
+
+The full-state program from the DSP gate test is also the audio-file fixture.
+Its handler keeps the tone tables, so its 40 pairs are the same hand-derived
+expectation as the interrupt test. `jw-test-tom --emit-fixtures DIR` writes
+`tone.jgd` and `tone-start.txt`; the start is the program's 68000 write count
+plus the five register writes (252 today). Pair *m* completes
+`ceil(1280*m/9)` steps after the SMODE write, so pair 40 is 5,689 steps after
+it and the target is start + 5,689 (5,941 here).
+
+```sh
+mkdir -p build/verify-debug/audio-file
+build/verify-debug/jw-test-tom --emit-fixtures build/verify-debug/audio-file
+start=$(cat build/verify-debug/audio-file/tone-start.txt)
+build/verify-debug/jaggywar-headless capture --profile 5 --content build/verify-debug/audio-file/tone.jgd --steps $((start + 5689)) --pad0 0 --pad1 0 --wav build/verify-debug/audio-file/tone.wav
+build/verify-debug/jw-test-wav build/verify-debug/audio-file/tone.wav
+```
+
+The capture reports `status ok`, `stop_reason output` (or `budget` if the last
+pair lands one step early), `total_steps 5941`, `audio_frames 40`,
+`audio_sample_rate 0`, `audio_rate_numerator 26590906`,
+`audio_rate_denominator 1280` and `wav_written true`. The file is 204 bytes:
+the 44-byte header states PCM 1, two channels, 20774 Hz, byte rate 83,096,
+block align 4, 16 bits and 160 data bytes, followed by 40 interleaved signed
+16-bit little-endian frames. The 20774 Hz field is the floor of
+26590906/1280 (remainder 186); the JSON keeps the exact fraction. The
+[audio-file rule](native-contract.md#audio-file-output) states the truncation
+and the bounds.
+
+`jw-test-wav` prints `wav: ok` after checking every header field and each of
+the 40 frames against the shared tables, never against the file. Its
+`--expect-wrong-shift`, `--expect-wrong-swap` and `--expect-wrong-offset` modes
+run the correct comparison first, then require the mutated expectation to be
+rejected with `wrong_expectation: wav-<mode>`. `jw_audio_file` runs the same
+fixture, capture, checker and three controls inside the canonical gate.
 
 ## Combined-fixture provenance and rights
 

@@ -1,5 +1,6 @@
 #include "machine_internal.h"
 #include "cartridge_handoff.h"
+#include "dsp_full.h"
 #include "dsp_tone.h"
 #include "machine_compare.h"
 #include <stdio.h>
@@ -19,7 +20,7 @@
 #define CODE_BASE UINT32_C(0x1000)
 
 typedef struct guest {
-    uint8_t bytes[32 + 2048];
+    uint8_t bytes[32 + 4096];
     size_t count;
 } guest;
 
@@ -536,11 +537,11 @@ static const fault_row fault_rows[] = {
     BAD_WORD(OP(62, 0, 0)),         /* 0xF800 */
     BAD_WORD(OP(57, 0, 1)),         /* 0xE401: NOP with a field set */
     BAD_WORD(OP(38, 1, 0)),         /* 0x9820: MOVEI with reg1 set */
-    BAD_DATA(LOAD_(1, 2), DATA + 2u),
+    BAD_DATA(LOAD_(1, 2), 0xf1d000u),  /* one past local RAM */
     BAD_DATA(LOAD_(1, 2), 0x200000u),
     BAD_DATA(LOAD_(1, 2), 0xf1a148u),
     BAD_DATA(LOAD_(1, 2), 0xf1a114u),
-    BAD_DATA(STORE_(2, 1), DATA + 2u),
+    BAD_DATA(STORE_(2, 1), 0xf1d000u), /* one past local RAM */
     BAD_DATA(STORE_(2, 1), 0x200000u),
     BAD_DATA(STORE_(2, 1), 0xf1a150u),
     BAD_DATA(STORE_(2, 1), 0xf1a114u)  /* R2 is 1: only a zero stops the DSP */
@@ -1334,11 +1335,10 @@ static int stop_in_handler(void)
     return 0;
 }
 
-/* DSP stores to the transmit words: the low 16 bits are held, and an unconsumed
- * word cannot be overwritten while the serial clock runs. */
+/* DSP stores to the transmit words: the low 16 bits are held, and a later
+ * store replaces a word that has not been transferred yet. */
 static int transmit_stores(void)
 {
-    static jw_machine expected;
     for (unsigned channel = 0; channel < 2; ++channel) {
         const uint32_t address = channel ? 0xf1a14c : 0xf1a148;
         jw_machine *machine = vector_machine();
@@ -1360,9 +1360,8 @@ static int transmit_stores(void)
         machine->dsp.r[1] = address;
         machine->dsp.r[2] = 5;
         poke(machine, RAM, STORE_(2, 1));
-        expected = *machine;
-        CHECK(faults_as(machine, &expected, JW_PROCESSOR_DSP, JW_FAULT_ADDRESS,
-                        RAM, address, STORE_(2, 1), 1));
+        CHECK(reaches_spin(machine, 1, RAM + 2));
+        CHECK(machine->devices.tx[channel] == 5 && machine->devices.unconsumed[channel] == 1);
         jw_machine_destroy(machine);
     }
     return 0;
@@ -1505,6 +1504,34 @@ static uint32_t build_tone(guest *g, unsigned padding, const uint32_t *left, con
     return (uint32_t)count + 5u;
 }
 
+/* The full-state program as a direct-load guest: the program and tables, the
+ * longs its memory exercises read, and the matrix longs in local RAM. Returns
+ * the number of 68000 instructions up to and including the SMODE write. */
+static uint32_t build_full(guest *g, unsigned padding, dsp_full_code *code, uint64_t *opcodes)
+{
+    static dsp_tone_write writes[DSP_TONE_MAX_WRITES];
+    const size_t count = dsp_full_build(padding, dsp_tone_left, dsp_tone_right, writes, code,
+                                        opcodes);
+    if (!count) return 0;
+    memset(g, 0, sizeof(*g));
+    for (size_t i = 0; i < count; ++i) emit_move_long(g, writes[i].value, writes[i].address);
+    emit_move_long(g, 0x89abcdefu, 0x3000);
+    emit_move_long(g, 0x01234567u, 0x3004);
+    emit_move_long(g, 0xdeadbeefu, 0x3008);
+    emit_move_long(g, 0xcafebabeu, 0x5008);
+    emit_move_long(g, 0x0badf00du, 0x500c);
+    emit_move_long(g, 5, 0xf1b400);
+    emit_move_long(g, 6, 0xf1b404);
+    emit_move_long(g, 7, 0xf1b408);
+    emit_move_long(g, DSP_TONE_DIVIDER, 0xf1a150);
+    emit_move_long(g, 0x00050005, 0xf1a10c);
+    emit_move_long(g, DSP_FULL_MAIN, 0xf1a110);
+    emit_move_long(g, 1, 0xf1a114);
+    emit_move_long(g, 0x15, 0xf1a154);
+    emit(g, 0x4e72); emit(g, 0x2700);       /* STOP #$2700 */
+    return (uint32_t)count + 13u;           /* five register writes, eight longs */
+}
+
 /* What the advance calls returned, added up. */
 typedef struct stream {
     size_t frames;
@@ -1512,6 +1539,7 @@ typedef struct stream {
     uint32_t periods[TONE_PAIRS];
     uint64_t at[TONE_PAIRS]; /* total_steps when the pair was returned */
     uint64_t steps, retired, idle, entries, ticks;
+    jw_stop_reason last_stop;
 } stream;
 
 /* One call of at most `budget` steps, not past `target`. */
@@ -1527,6 +1555,7 @@ static int stream_call(jw_machine *machine, uint32_t budget, uint64_t target, st
     out->idle += result.idle_ticks;
     out->entries += result.interrupt_entries;
     out->ticks += result.virtual_ticks;
+    out->last_stop = result.stop_reason;
     if (result.audio.frames > TONE_PAIRS - out->frames ||
         (result.audio.frames && (result.audio.rate_numerator != 26590906 ||
                                  result.audio.rate_denominator != 1280)))
@@ -1610,6 +1639,146 @@ static int tone_pcm(void)
     CHECK(play_tone(machine, silence, silence, &start, &out));
     CHECK(tone_matches(&out, start, silence, silence, 0, 0, 0));
     for (unsigned i = 0; i < 2 * TONE_PAIRS; ++i) CHECK(out.samples[i] == 0);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* 3100 on, computed by hand from the instruction table: the ALU, logic,
+ * multiply/divide, shift, compare, modulo, move, load/store, accumulator and
+ * float results, then the untaken and taken path markers. Slot 32 is the MOVE
+ * PC value, which depends on the program layout and is filled from the code
+ * record. */
+static const uint32_t full_state_results[DSP_FULL_RESULTS] = {
+    0x00000000u, 0x00000003u, 0x00000007u, 0x00000002u,
+    0xfffffffdu, 0x00000003u, 0x00000003u, 0xfffffffbu,
+    0xf000f000u, 0x80000001u, 0x40000000u, 0xffffffffu,
+    0x80000000u, 0x0000000fu, 0xfffffffbu, 0x0000000eu,
+    0x00000002u, 0x00000005u, 0x40000000u, 0x00000002u,
+    0x00000001u, 0xc0000000u, 0xc0000000u, 0xc0000000u,
+    0x80000000u, 0x00000005u, 0x0000000fu, 0x00030008u,
+    0x00030008u, 0x00007fffu, 0x12345678u, 0x0000cafeu,
+    0x00000000u, /* MOVE PC: replaced by the recorded value */
+    0x00000089u, 0x0000cdefu, 0x89abcdefu, 0x01234567u,
+    0xcafebabeu, 0xdeadbeefu, 0x0badf00du, 0x7fffffffu,
+    0x1e6a2c48u, 0x00800000u, 0x00000000u, 0x00000038u,
+    0x00001111u, 0x00002222u
+};
+
+/* The memory the stores leave behind: the two big-endian long stores at 3000
+ * and 3004, the indexed stores, and the two untouched longs. */
+static const struct {
+    uint32_t address, value;
+} full_state_memory[] = {
+    {0x3000, 0x44ab3344u}, {0x3004, 0x11223344u}, {0x3008, 0xdeadbeefu},
+    {0x3010, 0x11223344u}, {0x5008, 0x11223344u}, {0x500c, 0x0badf00du},
+    {0x5014, 0x11223344u}
+};
+
+static int full_bank1_filled(const jw_dsp *d)
+{
+    for (unsigned i = 0; i < 32; ++i)
+        if (d->bank1[i]) return 1;
+    return 0;
+}
+
+/* Play the full-state program and compare every hand-derived result: the DRAM
+ * witnesses, the memory effects, the DSP-only state, the handler count, the
+ * entry witness, the exact PCM and the executed opcode mask. `offset` is added
+ * to the first expected witness, so a planted wrong expectation is rejected by
+ * the same comparison. Returns 1 on a match. */
+static int full_state_matches(jw_machine *machine, uint32_t start, int offset)
+{
+    static guest g;
+    static stream out;
+    static dsp_full_code code;
+    uint64_t opcodes = 0;
+    const uint64_t defined = (UINT64_C(1) << 62) - 1u; /* opcodes 0-61 */
+    const uint64_t wanted_opcodes = defined | UINT64_C(1) << 63;
+    uint8_t witness[4];
+    size_t copied = 0;
+    uint32_t flags;
+    memset(&out, 0, sizeof(out));
+    if (build_full(&g, 0, &code, &opcodes) != start) return 0;
+    if (!load(machine, &g) || !stream_to(machine, 1000, (uint64_t)start + TONE_END, &out))
+        return 0;
+    if (machine->state.fault || machine->state.total_steps != (uint64_t)start + TONE_END)
+        return 0;
+    if (out.frames != TONE_PAIRS) return 0;
+    if (!tone_matches(&out, start, dsp_tone_left, dsp_tone_right, 0, 0, 0)) return 0;
+    if (machine->dsp.ram[(DSP_TONE_FAIL - RAM) / 4u] != 0) return 0;
+    if (!ram_long_is(machine, DSP_FULL_ENTRY_COUNT, 39)) return 0;
+    if (jw_machine_read_ram(machine, DSP_FULL_ENTRY_WITNESS, witness, 4, &copied) != JW_OK ||
+        copied != 4)
+        return 0;
+    flags = (uint32_t)witness[0] << 24 | (uint32_t)witness[1] << 16 |
+        (uint32_t)witness[2] << 8 | witness[3];
+    if ((flags & 0x4000u) == 0 || (flags & 0x0008u) == 0) return 0;
+    for (unsigned i = 0; i < DSP_FULL_RESULTS; ++i) {
+        uint32_t expected = i == code.move_pc_slot ? code.move_pc_value : full_state_results[i];
+        if (!i) expected += (uint32_t)offset;
+        if (!ram_long_is(machine, DSP_FULL_WITNESS + 4u * i, expected)) {
+            fprintf(stderr, "%s:%d: full-state witness %u\n", __FILE__, __LINE__, i);
+            return 0;
+        }
+    }
+    for (unsigned i = 0; i < COUNT(full_state_memory); ++i)
+        if (!ram_long_is(machine, full_state_memory[i].address, full_state_memory[i].value)) {
+            fprintf(stderr, "%s:%d: full-state memory %u\n", __FILE__, __LINE__, i);
+            return 0;
+        }
+    if (!full_bank1_filled(&machine->dsp) || machine->dsp.regpage != 1 ||
+        machine->dsp.acc_hi != 0 || machine->dsp.acc != 0x003d22fcu ||
+        machine->dsp.mtxc != 3 || machine->dsp.mtxa != 0x400 ||
+        machine->dsp.mod != 0xfffffff0u || machine->dsp.divctrl != 0 ||
+        machine->dsp.remain != 2 || machine->dsp.last_ls != 0 ||
+        machine->dsp.bank1[9] != 0 || machine->dsp.bank1[8] < 3)
+        return 0;
+    if (opcodes != wanted_opcodes) return 0;
+    return 1;
+}
+
+/* The full-state program runs through the public API under the sound
+ * interrupt. The handler's entry witness, count and the bank-1 pass counter
+ * prove the interrupt fired between bank-1 passes. The alignment record is a
+ * builder layout invariant under the nine-slot policy: it shows the accumulator
+ * group and its D_MACHI read cannot straddle a work step, not that a run
+ * measured the split. */
+static int full_state_under_interrupt(void)
+{
+    static guest g;
+    static stream out;
+    static dsp_full_code code;
+    uint64_t opcodes = 0;
+    uint8_t witness[4];
+    size_t copied = 0;
+    uint32_t flags, start;
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    CHECK(machine);
+    start = build_full(&g, 0, &code, &opcodes);
+    CHECK(start != 0);
+    memset(&out, 0, sizeof(out));
+    CHECK(load(machine, &g));
+    CHECK(stream_to(machine, 1000, (uint64_t)start + TONE_END, &out));
+    CHECK(!machine->state.fault);
+    CHECK(machine->state.total_steps == (uint64_t)start + TONE_END);
+    CHECK(out.last_stop == JW_STOP_OUTPUT || out.last_stop == JW_STOP_BUDGET);
+    CHECK(out.frames == TONE_PAIRS);
+    CHECK(tone_matches(&out, start, dsp_tone_left, dsp_tone_right, 0, 0, 0));
+    CHECK(machine->dsp.ram[(DSP_TONE_FAIL - RAM) / 4u] == 0);
+    CHECK(ram_long_is(machine, DSP_FULL_ENTRY_COUNT, 39));
+    CHECK(jw_machine_read_ram(machine, DSP_FULL_ENTRY_WITNESS, witness, 4, &copied) == JW_OK &&
+          copied == 4);
+    flags = (uint32_t)witness[0] << 24 | (uint32_t)witness[1] << 16 |
+        (uint32_t)witness[2] << 8 | witness[3];
+    CHECK(flags & 0x4000u);  /* REGPAGE: the main body ran in bank 1 */
+    CHECK(flags & 0x0008u);  /* IMASK: the handler was entered */
+    CHECK(flags & 0x0020u);  /* the sound interrupt enable */
+    CHECK(machine->dsp.bank1[8] >= 3u);  /* bank-1 passes between entries */
+    CHECK(code.group_offset % 9u == 0u);
+    CHECK((1u + code.handler_length) % 9u == 0u);
+    CHECK(code.loop_length % 9u == 0u);
+    CHECK(code.machi_offset == code.group_offset + 3u);
+    CHECK(full_state_matches(machine, start, 0));
     jw_machine_destroy(machine);
     return 0;
 }
@@ -1771,6 +1940,28 @@ static int expect_wrong_fault(void)
     return row_faults_as(&unknown, JW_PROCESSOR_68000) ? 0 : wrong_expectation("fault");
 }
 
+/* The old policy: a transmit store over a word not yet transferred faults. The
+ * accept-and-replace behavior must not satisfy it. */
+static int expect_wrong_transmit_overwrite(void)
+{
+    for (unsigned channel = 0; channel < 2; ++channel) {
+        const uint32_t address = channel ? 0xf1a14c : 0xf1a148;
+        jw_machine *machine = vector_machine();
+        CHECK(machine);
+        machine->state.audio_mode = 5;
+        machine->devices.unconsumed[channel] = 1;
+        machine->dsp.r[1] = address;
+        machine->dsp.r[2] = 5;
+        poke(machine, RAM, STORE_(2, 1));
+        const int faulted = step(machine, 1) != JW_OK;
+        const uint32_t tx = machine->devices.tx[channel];
+        jw_machine_destroy(machine);
+        if (faulted) return 0;   /* The old expectation still holds. */
+        if (tx != 5) return 2;   /* The new behavior does not hold either. */
+    }
+    return wrong_expectation("transmit-overwrite");
+}
+
 /* The polling guest with ADDQ #2,R3 in the delay slot, not ADDQ #1,R3. */
 static int wrong_word(void)
 {
@@ -1799,6 +1990,24 @@ static int expect_wrong_pcm(unsigned shift, int swap, int offset, const char *wh
     return matched ? 0 : wrong_expectation(what);
 }
 
+/* The unchanged full-state comparison passes and the first witness plus one
+ * must not. */
+static int expect_wrong_full_state(void)
+{
+    static guest g;
+    static dsp_full_code code;
+    uint64_t opcodes = 0;
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    uint32_t start;
+    CHECK(machine);
+    start = build_full(&g, 0, &code, &opcodes);
+    CHECK(start != 0);
+    CHECK(full_state_matches(machine, start, 0));
+    const int matched = full_state_matches(machine, start, 1);
+    jw_machine_destroy(machine);
+    return matched ? 0 : wrong_expectation("full-state");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-pcm-shift"))
@@ -1809,6 +2018,10 @@ int main(int argc, char **argv)
         return expect_wrong_pcm(0, 0, 1, "pcm-offset");
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-result")) return expect_wrong_result();
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-fault")) return expect_wrong_fault();
+    if (argc == 2 && !strcmp(argv[1], "--expect-wrong-transmit-overwrite"))
+        return expect_wrong_transmit_overwrite();
+    if (argc == 2 && !strcmp(argv[1], "--expect-wrong-full-state"))
+        return expect_wrong_full_state();
     if (argc == 2 && !strcmp(argv[1], "--wrong-word")) return wrong_word();
     if (argc != 1) return 2;
     if (arithmetic_vectors() || transfer_vectors() || loop_vector() || condition_vectors() ||
@@ -1820,6 +2033,7 @@ int main(int argc, char **argv)
         transmit_stores()) return 1;
     if (multiply_vectors() || sequence_faults() || entry_after_group()) return 1;
     if (sound_interrupt_guest() || tone_pcm()) return 1;
+    if (full_state_under_interrupt()) return 1;
     if (tone_budgets() || tone_reset_and_load() || tone_instances()) return 1;
     if (polling_guest() || stopped_guests() || handoff_guest() || handoff_without_order() ||
         budgets_agree() ||

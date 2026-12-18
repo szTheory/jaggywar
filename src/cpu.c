@@ -60,10 +60,14 @@ int jw_bus_read(const jw_machine *machine, const jw_state *candidate, jw_writes 
         return eeprom_strobe(machine, writes, address, width, NULL);
     }
     if (!jw_devices_read(machine, candidate, address, width, value)) return 0;
-    /* A cartridge's EEPROM drives bit 0 of this word. */
-    if (has_eeprom(machine) && address == 0xf14000)
-        *value = (*value & ~UINT32_C(1)) |
-            jw_eeprom_do(writes->eeprom_used ? &writes->eeprom : &machine->devices.eeprom);
+    /* A cartridge's EEPROM drives bit 0 of the JOYSTICK word. A width-2 read
+     * returns that word alone; a width-4 read returns (JOYSTICK << 16) | JOYBUTS,
+     * so the bit is at 16 there and bit 0 would be JOYBUTS bit 0 (Pause). */
+    if (has_eeprom(machine) && address == 0xf14000) {
+        const uint32_t bit = width == 4 ? (UINT32_C(1) << 16) : UINT32_C(1);
+        const uint32_t data = jw_eeprom_do(writes->eeprom_used ? &writes->eeprom : &machine->devices.eeprom);
+        *value = (*value & ~bit) | (data ? bit : 0u);
+    }
     return 1;
 #endif
 }
@@ -259,22 +263,25 @@ static int movem_push(jw_state *s, uint32_t mask, uint32_t base, uint32_t size,
     *a=cursor;
     return 1;
 }
-/* MOVEM.L (An)+ to registers. The mask runs from D0 (bit 0) to A7 (bit 15); the
- * base ends at the final address even when it is loaded too. */
+/* MOVEM (An)+ and d16(An) to registers. The mask runs from D0 (bit 0) to A7
+ * (bit 15). A word transfer is sign-extended into the full register. The base
+ * register ends at the final address only for the postincrement form. */
 static int movem_pop(const jw_machine *m, jw_state *s, uint32_t mask, uint32_t base,
-                     uint32_t *address)
+                     uint32_t size, int postincrement, uint32_t start, uint32_t *address)
 {
-    uint32_t cursor=*address_register(s,base),i;
+    uint32_t cursor=start,i;
     for (i=0;i<16;++i) {
         uint32_t v;
         if (!(mask&(1u<<i))) continue;
         *address=cursor;
-        if (!mem_extent(cursor,4)) return -1;
-        v=mem_read(m,cursor,4);cursor+=4;
+        if (!mem_extent(cursor,size)) return -1;
+        v=mem_read(m,cursor,size);
+        if (size==2) v=sign_extend_word(v);
+        cursor+=size;
         if (i<8) s->d[i]=v;
         else *address_register(s,i-8)=v;
     }
-    *address_register(s,base)=cursor;
+    if (postincrement) *address_register(s,base)=cursor;
     return 1;
 }
 /* <ea>,Rn forms. `opcode` is the line and operation mode; bit n of `modes`
@@ -289,19 +296,21 @@ static const struct { uint16_t opcode; uint8_t modes; } register_forms[] = {
     {0x9080,1<<EA_DN|1<<EA_AN},                                    /* SUB.L */
     {0x91c0,1<<EA_DN|1<<EA_AN},                                    /* SUBA.L */
     {0xb000,1<<EA_POST},                                           /* CMP.B */
+    {0xb040,1<<EA_DN|1<<EA_AN|1<<EA_DISP},                         /* CMP.W */
     {0xb080,1<<EA_AN|1<<EA_DISP},                                  /* CMP.L */
     {0xb1c0,1<<EA_AN},                                             /* CMPA.L */
-    {0xc0c0,1<<EA_DN|1<<EA_DISP},                                  /* MULU.W */
-    {0x80c0,1<<EA_DN},                                             /* DIVU.W */
+    {0xc0c0,1<<EA_DN|1<<EA_DISP|1<<7},                             /* MULU.W */
+    {0x80c0,1<<EA_DN|1<<7},                                        /* DIVU.W */
 };
-/* DIVU.W Dn,Dn. A zero divisor faults before any host division. On overflow Dn
- * is unchanged, N and V are set and Z and C are cleared. */
+/* DIVU.W Dn,Dn. A zero divisor faults at the instruction address before any
+ * host division. On overflow Dn is unchanged, N and V are set and Z and C are
+ * cleared. */
 static int divide_unsigned(jw_state *s, uint32_t n, uint32_t divisor,
-                           uint32_t *address, jw_fault *fault_kind)
+                           uint32_t instruction, uint32_t *address, jw_fault *fault_kind)
 {
     uint32_t dividend=s->d[n],quotient;
     if (!divisor) {
-        *address=s->pc-2;*fault_kind=JW_FAULT_DIVIDE_BY_ZERO;
+        *address=instruction;*fault_kind=JW_FAULT_DIVIDE_BY_ZERO;
         return -1;
     }
     if ((dividend>>16)>=divisor) {
@@ -316,6 +325,9 @@ static int divide_unsigned(jw_state *s, uint32_t n, uint32_t divisor,
 static int register_step(const jw_machine *m, jw_state *s, uint32_t op,
                          uint32_t *address, jw_writes *writes, jw_fault *fault_kind)
 {
+    /* The instruction address, before any extension word is consumed, so a
+     * divide-by-zero reports the instruction and not its source word. */
+    const uint32_t instruction=s->pc-2;
     uint32_t form=op&0xf1c0,n=(op>>9)&7,r=op&7,mode=(op>>3)&7,v;
     /* CMP with an immediate effective address has a different encoding than CMPI. */
     if ((op&0xf1ff)==0xb03c || (op&0xf1ff)==0xb07c || (op&0xf1ff)==0xb0bc) {
@@ -348,7 +360,16 @@ static int register_step(const jw_machine *m, jw_state *s, uint32_t op,
     for (i=0;i<sizeof(register_forms)/sizeof(register_forms[0]);++i)
         if (register_forms[i].opcode==form && (register_forms[i].modes>>mode&1)) break;
     if (i==sizeof(register_forms)/sizeof(register_forms[0])) return 0;
-    if (mode==EA_DN) v=s->d[r]&mask;
+    if (mode==7) {
+        /* The immediate source: only the immediate sub-form (r==4) is
+         * implemented; absolute, PC-relative and indexed sources stay
+         * unimplemented. */
+        if (r!=4) return 0;
+        *address=s->pc;
+        if (!mem_read_extent(m,*address,2)) return -1;
+        v=mem_read(m,*address,2)&mask;
+        s->pc+=2;
+    } else if (mode==EA_DN) v=s->d[r]&mask;
     else if (mode==EA_AN) v=*address_register(s,r)&mask;
     else {
         *address=*address_register(s,r);
@@ -368,12 +389,12 @@ static int register_step(const jw_machine *m, jw_state *s, uint32_t op,
     case 0x9000: case 0x9040: case 0x9080:
         s->d[n]=(s->d[n]&~mask)|subtract_extend(s,s->d[n],v,mask);break;
     case 0x91c0: *address_register(s,n)-=v;break;
-    case 0xb000: case 0xb080:
+    case 0xb000: case 0xb040: case 0xb080:
         jw_arithmetic_flags(s,s->d[n],v,s->d[n]-v,mask,1);break;
     case 0xc0c0:
         s->d[n]=(s->d[n]&UINT32_C(0xffff))*v;
         jw_move_flags(s,s->d[n],UINT32_C(0x80000000));break;
-    case 0x80c0: return divide_unsigned(s,n,v,address,fault_kind);
+    case 0x80c0: return divide_unsigned(s,n,v,instruction,address,fault_kind);
     default: {
         uint32_t a=*address_register(s,n);
         jw_arithmetic_flags(s,a,v,a-v,mask,1);break;
@@ -963,20 +984,36 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
         s->sp-=4;
         *address=s->sp;if (!mem_extent(*address,4)) return -1;
         jw_writes_add(writes,*address,4,v);
-    } else if ((op&0xfff8)==0x48a0 || (op&0xfff8)==0x48e0 || (op&0xfff8)==0x4cd8) {
+    } else if ((op&0xfff8)==0x48a0 || (op&0xfff8)==0x48e0 || (op&0xfff8)==0x4cd8 ||
+               (op&0xfff8)==0x4ca8 || (op&0xfff8)==0x4ce8) {
         uint32_t mask;
         int moved;
-        *address=pc+2;if (!mem_read_extent(m,*address,2)) return -1;
-        mask=mem_read(m,*address,2);s->pc+=2;
-        moved=op&0x0400 ? movem_pop(m,s,mask,r,address) :
-            movem_push(s,mask,r,(op&0x0040) ? 4u : 2u,address,writes);
+        if ((op&0xfff8)==0x4ca8 || (op&0xfff8)==0x4ce8) {
+            /* MOVEM.W/L d16(An),regs: the displacement precedes the mask and
+             * the base register keeps its value. */
+            const uint32_t size=(op&0x0040) ? 4u : 2u;
+            uint32_t start;
+            *address=pc+2;if (!mem_read_extent(m,*address,2)) return -1;
+            start=*address_register(s,r)+sign_extend_word(mem_read(m,*address,2));
+            *address=pc+4;if (!mem_read_extent(m,*address,2)) return -1;
+            mask=mem_read(m,*address,2);s->pc+=4;
+            moved=movem_pop(m,s,mask,r,size,0,start,address);
+        } else {
+            *address=pc+2;if (!mem_read_extent(m,*address,2)) return -1;
+            mask=mem_read(m,*address,2);s->pc+=2;
+            moved=op&0x0400 ? movem_pop(m,s,mask,r,4,1,*address_register(s,r),address) :
+                movem_push(s,mask,r,(op&0x0040) ? 4u : 2u,address,writes);
+        }
         if (moved<0) return -1;
-    } else if ((op&0xfff8)==0x4e90 || op==0x4eb9) {
-        /* JSR (An) and abs.L: the target is taken before the push. */
+    } else if ((op&0xfff8)==0x4e90 || op==0x4eb9 || op==0x4eba) {
+        /* JSR (An), abs.L and d16(PC): the target is taken before the push. */
         uint32_t target;
         if (op==0x4eb9) {
             *address=pc+2;if (!mem_read_extent(m,*address,4)) return -1;
             target=mem_read(m,*address,4);s->pc+=4;
+        } else if (op==0x4eba) {
+            *address=pc+2;if (!mem_read_extent(m,*address,2)) return -1;
+            target=pc+2+sign_extend_word(mem_read(m,*address,2));s->pc+=2;
         } else target=*address_register(s,r);
         s->sp-=4;*address=s->sp;
         if (!mem_extent(*address,4)) return -1;

@@ -71,9 +71,26 @@ static int dsp_ram_long(const jw_machine *machine,uint32_t address,uint32_t widt
         width==4 && !(address&3) && address>=JW_DSP_RAM_BASE &&
         address-JW_DSP_RAM_BASE<4u*JW_DSP_RAM_WORDS;
 }
-int jw_devices_read(const jw_machine *machine,const jw_state *candidate,uint32_t address,uint32_t width,uint32_t *value)
+/* One 16-bit JOYSTICK word. TRM rev. 8 pp.95-96: bit 15 enables the low-eight
+ * row outputs, a zero selector bit activates that row, and unqualified unused
+ * bits are high. JOYBUTS bit4=1 is diagnostic NTSC policy. Bit 0 stays 1 here;
+ * the CPU bus replaces it with the EEPROM's data output on profile 5. */
+static uint32_t joystick_word(const jw_machine *machine,const jw_state *candidate,uint32_t address)
 {
     uint32_t control=machine->devices.joystick,port,row,result=0xffff;
+    if(address==0xf14000 && (control&0x8000)) result=(result&0xff00)|(control&0xfe)|1u;
+    if(control&0x8000) for(port=0;port<2;++port) for(row=0;row<4;++row) {
+        uint32_t bit=port ? 7-row : row;
+        if(!(control&(1u<<bit))) {
+            uint32_t shift=address==0xf14000 ? 8+port*4 : port*2;
+            uint32_t mask=(address==0xf14000 ? 15u : 3u)<<shift;
+            result&=~mask | (selected_keys(candidate->pads[port],row,address==0xf14002)<<shift);
+        }
+    }
+    return result;
+}
+int jw_devices_read(const jw_machine *machine,const jw_state *candidate,uint32_t address,uint32_t width,uint32_t *value)
+{
     if(width==2 && address>=0xf00400 && address<=0xf007fe && !(address&1)) {
         *value=machine->devices.palette[((address-0xf00400)&0x1ff)/2];return 1;
     }
@@ -86,20 +103,13 @@ int jw_devices_read(const jw_machine *machine,const jw_state *candidate,uint32_t
     if(width==4 && address==JW_DSP_CTRL_ADDRESS && machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM) {
         *value=0x2000u|machine->dsp.latch<<7|machine->dsp.go;return 1;
     }
-    if(width!=2 || (address!=0xf14000 && address!=0xf14002)) return 0;
-    if(address==0xf14000 && (control&0x8000)) result=(result&0xff00)|(control&0xfe)|1u;
-    if(control&0x8000) for(port=0;port<2;++port) for(row=0;row<4;++row) {
-        uint32_t bit=port ? 7-row : row;
-        if(!(control&(1u<<bit))) {
-            uint32_t shift=address==0xf14000 ? 8+port*4 : port*2;
-            uint32_t mask=(address==0xf14000 ? 15u : 3u)<<shift;
-            result&=~mask | (selected_keys(candidate->pads[port],row,address==0xf14002)<<shift);
-        }
+    /* A long read returns both JOYSTICK words in one value. Only the aligned
+     * long is accepted; a long read at JOYBUTS stays refused. */
+    if(width==4 && address==0xf14000) {
+        *value=(joystick_word(machine,candidate,0xf14000)<<16)|joystick_word(machine,candidate,0xf14002);return 1;
     }
-    /* Unqualified unused bits are high; JOYBUTS bit4=1 is diagnostic NTSC
-     * policy. Bit 0 stays 1 here; the CPU bus replaces it with the EEPROM's
-     * data output on profile 5. */
-    *value=result;return 1;
+    if(width!=2 || (address!=0xf14000 && address!=0xf14002)) return 0;
+    *value=joystick_word(machine,candidate,address);return 1;
 }
 int jw_devices_writable(const jw_machine *machine,uint32_t address,uint32_t width,uint32_t value)
 {
@@ -144,11 +154,15 @@ int jw_devices_writable(const jw_machine *machine,uint32_t address,uint32_t widt
         }
     }
     if(width==4 && (address==JW_LTXD_ADDRESS || address==JW_RTXD_ADDRESS)) {
-        uint32_t channel=address==JW_LTXD_ADDRESS ? 0u : 1u;
         /* Profile 5 plays the low 16 bits, so a sign-extended sample is
-         * accepted. */
-        return (tom_profile || value<=65535) &&
-            (!machine->state.audio_mode || !machine->devices.unconsumed[channel]);
+         * accepted. A long write replaces a word that has not been
+         * transferred yet; the next transfer sends the latest value. TRM
+         * rev. 8 p.92 restricts software: the registers "may only be updated
+         * when the previous contents have been transferred to the shift
+         * register". The manual gives no hardware result for a violating
+         * write, so accept-and-replace is emulator policy. The pinned
+         * reference stores the new value; that is corroboration only. */
+        return tom_profile || value<=65535;
     }
     if(width==4 && address==0xf1a150)return value<=255;
     if(width==4 && address==0xf1a154)
