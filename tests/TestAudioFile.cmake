@@ -99,3 +99,11 @@ endif()
 if(EXISTS "${JW_TEST_DIR}/tone-empty.wav")
   message(FATAL_ERROR "zero-frame capture wrote a file")
 endif()
+
+# An option-looking token after --wav is a usage error, not a path.
+execute_process(COMMAND "${JW_CLI}" capture --profile 5 --content "${JW_TEST_DIR}/tone.jgd"
+    --steps ${steps} --pad0 0 --pad1 0 --wav --observe
+  RESULT_VARIABLE usage_result OUTPUT_VARIABLE usage_report ERROR_VARIABLE usage_errors TIMEOUT 10)
+if(NOT usage_result STREQUAL "2" OR NOT usage_report MATCHES "usage_error")
+  message(FATAL_ERROR "--wav --observe was not a usage error: ${usage_result}; ${usage_report}${usage_errors}")
+endif()

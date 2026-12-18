@@ -1576,6 +1576,8 @@ See the [combined guest trace and capture recipe](av-diagnostic.md#original-comb
 `--observe`. The ordered tails are `--wav PATH`, `--wav PATH --observe
 ADDRESS:COUNT` and `--wav PATH --observe ADDRESS:COUNT --expect HEXBYTES`.
 `run` rejects the option, as does a tail that puts `--observe` first (exit 2).
+The token after `--wav` is always the path; it must not begin with `--`, and
+such a tail is a usage error (exit 2).
 
 One `advance` call on a development profile yields at the first complete stereo
 pair, so this mode loops `advance` calls until the step target, terminal WAITING

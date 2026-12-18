@@ -54,6 +54,11 @@ static int read_content(const char *path, uint8_t *bytes, size_t *size)
 #endif
 }
 
+/* A token that starts with "--" is an option, not a path. */
+static int option_like(const char *text)
+{
+    return text && text[0]=='-' && text[1]=='-';
+}
 static const char *stop_name(jw_stop_reason reason)
 {
     switch(reason) {
@@ -162,14 +167,15 @@ static int run_guest(int argc,char **argv)
     /* The ordered tail: [--wav PATH] then [--observe A:C [--expect HEX]]. */
     if(argc==14) {
         if(!strcmp(argv[12],"--wav")) {
-            if(!capture) { puts("{\"status\":\"usage_error\"}");return 2; }
+            if(!capture || option_like(argv[13])) { puts("{\"status\":\"usage_error\"}");return 2; }
             wav=1;wav_path=argv[13];
         } else if(!strcmp(argv[12],"--observe")) {
             if(!observation(argv[13],&address,&count)) { puts("{\"status\":\"usage_error\"}");return 2; }
         } else { puts("{\"status\":\"usage_error\"}");return 2; }
     } else if(argc==16) {
         if(!strcmp(argv[12],"--wav")) {
-            if(!capture || strcmp(argv[14],"--observe") || !observation(argv[15],&address,&count)) {
+            if(!capture || option_like(argv[13]) || strcmp(argv[14],"--observe") ||
+               !observation(argv[15],&address,&count)) {
                 puts("{\"status\":\"usage_error\"}");return 2;
             }
             wav=1;wav_path=argv[13];
@@ -178,9 +184,11 @@ static int run_guest(int argc,char **argv)
                strlen(argv[15])!=2*(size_t)count) { puts("{\"status\":\"usage_error\"}");return 2; }
         } else { puts("{\"status\":\"usage_error\"}");return 2; }
     } else if(argc==18) {
-        if(strcmp(argv[12],"--wav") || !capture || strcmp(argv[14],"--observe") ||
-           !observation(argv[15],&address,&count) || !count || strcmp(argv[16],"--expect") ||
-           strlen(argv[17])!=2*(size_t)count) { puts("{\"status\":\"usage_error\"}");return 2; }
+        if(strcmp(argv[12],"--wav") || !capture || option_like(argv[13]) ||
+           strcmp(argv[14],"--observe") || !observation(argv[15],&address,&count) || !count ||
+           strcmp(argv[16],"--expect") || strlen(argv[17])!=2*(size_t)count) {
+            puts("{\"status\":\"usage_error\"}");return 2;
+        }
         wav=1;wav_path=argv[13];
     }
     has_expectation=(argc==16 && !strcmp(argv[14],"--expect")) || (argc==18 && !strcmp(argv[16],"--expect"));
