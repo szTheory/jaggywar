@@ -8,7 +8,7 @@
  *
  * usage: jw-test-cpu-breadth [--expect-wrong | --wrong-form | --wrong-divs | --wrong-tas | --wrong-shift |
  *                             --wrong-immediate-ea | --wrong-jsr-pc | --wrong-cmpw |
- *                             --wrong-movem-d16 | --drop-form | --partial-commit]
+ *                             --wrong-movem-d16 | --wrong-movem-store | --drop-form | --partial-commit]
  *        jw-test-cpu-breadth --audit [--source-dir DIR] [--build-dir DIR]
  *                            [--drop-flag | --duplicate-row | --hide-vector | --drop-digest |
  *                             --wrong-figure | --structure-only | --leave-pending |
@@ -2024,6 +2024,49 @@ static int wrong_movem_d16(jw_machine *m, jw_machine *before)
     return 1;
 }
 
+/* The MOVEM store rows against three planted-wrong expectations: the mask order
+ * reversed to the predecrement A7-to-D0 order, the displacement and mask read
+ * in the wrong order, and the base register updated by a postincrement store.
+ * Each wrong row is the actual output of the mistake it names. The correct
+ * expectations must hold on profiles 2 and 3 first, and every wrong one must
+ * not. */
+static int wrong_movem_store(jw_machine *m, jw_machine *before)
+{
+    const row *word = NULL, *full = NULL, *long_row = NULL;
+    row checked;
+    size_t j;
+    unsigned i;
+    for (j = 0; j < sizeof(rows)/sizeof(rows[0]); ++j) {
+        if (rows[j].words[0] == 0x48a8 && rows[j].words[1] == 0x0004 && rows[j].words[2] == 0x0001)
+            word = &rows[j];
+        if (rows[j].words[0] == 0x48a8 && rows[j].words[2] == 0xffff) full = &rows[j];
+        if (rows[j].words[0] == 0x48e8) long_row = &rows[j];
+    }
+    if (!word || !full || !long_row) return 2;
+    for (uint32_t profile = 2; profile <= 3; ++profile)
+        if (run_row(m, before, word, profile) || run_row(m, before, full, profile) ||
+            run_row(m, before, long_row, profile)) return 2;
+    /* Mask order reversed: 0x1800 holds A7's 0x8000 and 0x181e D0's 0x3344. */
+    checked = *full;
+    for (i = 0; i < 16; ++i) checked.ram_after[i].value = full->ram_after[15-i].value;
+    if (!run_row(m, before, &checked, 2) || !run_row(m, before, &checked, 3)) return 0;
+    /* Displacement and mask swapped: mask 0x0004 read as displacement 4 and
+     * displacement 0x0002 read as mask D1 stores 0x7788 at 0x1804. */
+    checked = *word;
+    checked.words[1] = 0x0002; checked.words[2] = 0x0004;
+    checked.ram_after[0].address = 0x1802; checked.ram_after[0].value = 0xbbcc;
+    if (run_row(m, before, &checked, 2) || run_row(m, before, &checked, 3)) return 2;
+    checked.ram_after[0].address = 0x1804; checked.ram_after[0].value = 0x7788;
+    if (!run_row(m, before, &checked, 2) || !run_row(m, before, &checked, 3)) return 0;
+    /* Base updated by a postincrement store: A0 ends at 0x1820. */
+    checked = *full;
+    checked.regs_after[0].reg = A0;
+    checked.regs_after[0].value = 0x1820;
+    if (!run_row(m, before, &checked, 2) || !run_row(m, before, &checked, 3)) return 0;
+    fprintf(stderr, "wrong_expectation: movem-store\n");
+    return 1;
+}
+
 
 /* ---- Final evidence audit (--audit) ------------------------------------ */
 
@@ -2550,11 +2593,12 @@ int main(int argc, char **argv)
     int wrong_jsr = argc == 2 && !strcmp(argv[1], "--wrong-jsr-pc");
     int wrong_cmpw_flag = argc == 2 && !strcmp(argv[1], "--wrong-cmpw");
     int wrong_movem = argc == 2 && !strcmp(argv[1], "--wrong-movem-d16");
+    int wrong_movem_store_flag = argc == 2 && !strcmp(argv[1], "--wrong-movem-store");
     int drop_form = argc == 2 && !strcmp(argv[1], "--drop-form");
     int dropped = -1;
     if (argc >= 2 && !strcmp(argv[1], "--audit")) return audit(argc, argv);
     CHECK(argc == 1 || expect_wrong || wrong_form || wrong_divs || wrong_tas || wrong_shift || drop_form || partial ||
-          wrong_immediate || wrong_jsr || wrong_cmpw_flag || wrong_movem);
+          wrong_immediate || wrong_jsr || wrong_cmpw_flag || wrong_movem || wrong_movem_store_flag);
     other = malloc(sizeof(*other)); /* after the audit dispatch, which allocates its own */
     CHECK(other && jw_machine_create(&config, &m) == JW_OK);
     if (partial) return partial_commit(m, other);
@@ -2562,6 +2606,7 @@ int main(int argc, char **argv)
     if (wrong_jsr) return wrong_jsr_pc(m, other);
     if (wrong_cmpw_flag) return wrong_cmpw(m, other);
     if (wrong_movem) return wrong_movem_d16(m, other);
+    if (wrong_movem_store_flag) return wrong_movem_store(m, other);
     for (i = 0; i < sizeof(rows)/sizeof(rows[0]) && first_addx < 0; ++i)
         if (!strncmp(rows[i].name, "addx", 4)) first_addx = (int)i;
     CHECK(first_addx >= 0);
