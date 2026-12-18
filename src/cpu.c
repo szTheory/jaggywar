@@ -1077,8 +1077,10 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
     } else if (group==6) {
         uint32_t condition=(op>>8)&15,displacement=op&255;
         int taken, less = ((s->sr&8)!=0) != ((s->sr&2)!=0);
-        /* BNE, BVC, BVS, BT and BF stay outside this profile; BPL and BMI
-         * accept both their byte and 16-bit displacement forms. */
+        /* This arm returns 0 for conditions 0, 1, 6, 8 and 9: BRA and BNE
+         * fall through to the machine fallback, BSR is handled by the stack
+         * forms, and BVC and BVS stay unsupported. BPL and BMI accept both
+         * their byte and 16-bit displacement forms. */
         if (condition<2 || condition==6 || condition==8 || condition==9) return 0;
         if (!displacement) {
             *address=pc+2;if (!mem_read_extent(m,*address,2)) return -1;
