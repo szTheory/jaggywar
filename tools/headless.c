@@ -253,10 +253,11 @@ static int run_guest(int argc,char **argv)
     }
     if(wav) {
         /* The JSON and the file report the accumulated stream, not the last
-         * call's slice. The exact fraction stays in the JSON. */
-        result.audio.samples=wav_samples;
+         * call's slice. An empty stream publishes no pointers: raw_shape treats
+         * an invalid descriptor with samples or periods as an invariant break. */
+        result.audio.samples=wav_frames ? wav_samples : NULL;
         result.audio.frames=wav_frames;
-        result.audio.frame_periods=wav_periods;
+        result.audio.frame_periods=wav_frames ? wav_periods : NULL;
         result.audio.valid=wav_frames ? 1u : 0u;
         result.audio.sample_rate=wav_sample_rate;
         result.audio.rate_numerator=wav_rate_numerator;
@@ -268,9 +269,10 @@ static int run_guest(int argc,char **argv)
     if(capture && (jw_profile_query(id,&profile)!=JW_OK || !raw_shape(&result,&profile))) {
         free(wav_samples);free(wav_periods);jw_machine_destroy(machine);puts("{\"status\":\"internal_error\"}");return 6;
     }
-    if(wav && status==JW_OK) {
+    if(wav && status==JW_OK && wav_frames) {
         /* The WAV needs an integer rate. Floor is stated, not hidden: the
-         * header carries the whole-number rate or the truncated fraction. */
+         * header carries the whole-number rate or the truncated fraction.
+         * A capture with no frames writes no file; audio_valid stays false. */
         const uint32_t rate=result.audio.sample_rate ? result.audio.sample_rate :
             (result.audio.rate_denominator ? result.audio.rate_numerator/result.audio.rate_denominator : 0);
         if(!write_wav(wav_path,wav_samples,wav_frames,rate)) {

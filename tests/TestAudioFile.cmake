@@ -76,3 +76,26 @@ foreach(control IN ITEMS shift swap offset)
     message(FATAL_ERROR "Control --expect-wrong-${control} was not rejected: ${control_result}: ${control_output}${control_errors}")
   endif()
 endforeach()
+
+# A --wav capture that ends before the first pair collects no frames. It must
+# keep the non-wav outcome (status ok, audio_valid false, exit 0), write no
+# file, and not turn the empty audio descriptor into internal_error.
+math(EXPR early_steps "${start}+100")
+execute_process(COMMAND "${JW_CLI}" capture --profile 5 --content "${JW_TEST_DIR}/tone.jgd"
+    --steps ${early_steps} --pad0 0 --pad1 0 --wav "${JW_TEST_DIR}/tone-empty.wav"
+  RESULT_VARIABLE empty_result OUTPUT_VARIABLE empty_report ERROR_VARIABLE empty_errors TIMEOUT 10)
+jw_write_receipt("${JW_TEST_DIR}/tone-empty-capture.json" "${empty_report}")
+jw_write_receipt("${JW_TEST_DIR}/tone-empty-capture.stderr.txt" "${empty_errors}")
+if(NOT empty_result STREQUAL "0")
+  message(FATAL_ERROR "zero-frame wav capture failed: ${empty_result}; ${empty_errors}")
+endif()
+field("${empty_report}" status ok "zero-frame capture")
+field("${empty_report}" audio_valid OFF "zero-frame capture")
+field("${empty_report}" audio_frames 0 "zero-frame capture")
+string(JSON wav_written ERROR_VARIABLE wav_written_error GET "${empty_report}" wav_written)
+if(NOT wav_written_error)
+  message(FATAL_ERROR "zero-frame capture reported wav_written")
+endif()
+if(EXISTS "${JW_TEST_DIR}/tone-empty.wav")
+  message(FATAL_ERROR "zero-frame capture wrote a file")
+endif()
