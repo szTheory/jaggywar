@@ -21,12 +21,22 @@ function(jw_check_wav_limit process_result report)
   field("${report}" executed ON "wav status limit")
   field("${report}" wav_written OFF "wav status limit")
 endfunction()
+function(jw_check_wav_io process_result report)
+  if(NOT process_result STREQUAL "3")
+    message(FATAL_ERROR "wav status io: exit=${process_result}, wanted 3")
+  endif()
+  field("${report}" status io_error "wav status io")
+endfunction()
 
 # Probe mode re-enters this file with a planted report and must reject it. It
 # stays above the emitter so probe mode never needs JW_TEST_TOM or JW_TEST_WAV.
 if(DEFINED JW_WAV_PROBE_KIND)
   file(READ "${JW_WAV_PROBE_REPORT}" report)
-  jw_check_wav_limit("${JW_PROCESS_RESULT}" "${report}")
+  if(JW_WAV_PROBE_KIND STREQUAL "limit")
+    jw_check_wav_limit("${JW_PROCESS_RESULT}" "${report}")
+  else()
+    jw_check_wav_io("${JW_PROCESS_RESULT}" "${report}")
+  endif()
   return()
 endif()
 
@@ -151,5 +161,23 @@ execute_process(COMMAND "${CMAKE_COMMAND}" "-DJW_WAV_PROBE_KIND=limit"
   -P "${CMAKE_CURRENT_LIST_FILE}" RESULT_VARIABLE checked OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 5)
 if(NOT checked STREQUAL "1" OR NOT error MATCHES "wav status")
   message(FATAL_ERROR "Planted-wrong wav limit status was not rejected: ${checked}: ${output}${error}")
+endif()
+
+# An existing directory as the --wav path makes write_wav's fopen("wb") fail.
+# Use the 40-pair target: a larger one trips the stream cap before the write.
+execute_process(COMMAND "${JW_CLI}" capture --profile 5 --content "${JW_TEST_DIR}/tone.jgd"
+    --steps ${steps} --pad0 0 --pad1 0 --wav "${JW_TEST_DIR}"
+  RESULT_VARIABLE io_result OUTPUT_VARIABLE io_report ERROR_VARIABLE io_errors TIMEOUT 10)
+jw_write_receipt("${JW_TEST_DIR}/tone-io-capture.json" "${io_report}")
+jw_write_receipt("${JW_TEST_DIR}/tone-io-capture.stderr.txt" "${io_errors}")
+jw_check_wav_io("${io_result}" "${io_report}")
+
+# Planted-wrong control for the io checker.
+file(WRITE "${JW_TEST_DIR}/tone-io-wrong.json" "{\"status\":\"ok\"}")
+execute_process(COMMAND "${CMAKE_COMMAND}" "-DJW_WAV_PROBE_KIND=io"
+  "-DJW_WAV_PROBE_REPORT=${JW_TEST_DIR}/tone-io-wrong.json" "-DJW_PROCESS_RESULT=0"
+  -P "${CMAKE_CURRENT_LIST_FILE}" RESULT_VARIABLE checked OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 5)
+if(NOT checked STREQUAL "1" OR NOT error MATCHES "wav status")
+  message(FATAL_ERROR "Planted-wrong wav io status was not rejected: ${checked}: ${output}${error}")
 endif()
 
