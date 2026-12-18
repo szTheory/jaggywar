@@ -3,6 +3,33 @@ cmake_minimum_required(VERSION 3.20)
 # PCM sample for sample, then prove the shift, swap and offset controls fail.
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/VerificationRun.cmake")
 
+function(field report key wanted label)
+  string(JSON value ERROR_VARIABLE error GET "${report}" "${key}")
+  if(error OR NOT "${value}" STREQUAL "${wanted}")
+    message(FATAL_ERROR "${label}: ${key}=${value}, wanted ${wanted}; ${error}")
+  endif()
+endfunction()
+
+# Both --wav failure paths share the "wav status" marker so a probe-mode
+# rejection is distinguishable from any unrelated fatal error.
+function(jw_check_wav_limit process_result report)
+  if(NOT process_result STREQUAL "4")
+    message(FATAL_ERROR "wav status limit: exit=${process_result}, wanted 4")
+  endif()
+  field("${report}" status limit_exceeded "wav status limit")
+  field("${report}" admitted ON "wav status limit")
+  field("${report}" executed ON "wav status limit")
+  field("${report}" wav_written OFF "wav status limit")
+endfunction()
+
+# Probe mode re-enters this file with a planted report and must reject it. It
+# stays above the emitter so probe mode never needs JW_TEST_TOM or JW_TEST_WAV.
+if(DEFINED JW_WAV_PROBE_KIND)
+  file(READ "${JW_WAV_PROBE_REPORT}" report)
+  jw_check_wav_limit("${JW_PROCESS_RESULT}" "${report}")
+  return()
+endif()
+
 # Receipts are guarded to <project>/build/, so the caller's JW_TEST_DIR must sit
 # under the build tree (the guard rejects anything else).
 file(MAKE_DIRECTORY "${JW_TEST_DIR}")
@@ -28,13 +55,6 @@ jw_write_receipt("${JW_TEST_DIR}/tone-capture.stderr.txt" "${errors}")
 if(NOT capture_result STREQUAL "0")
   message(FATAL_ERROR "tone headless capture failed: ${capture_result}; ${errors}")
 endif()
-
-function(field report key wanted label)
-  string(JSON value ERROR_VARIABLE error GET "${report}" "${key}")
-  if(error OR NOT "${value}" STREQUAL "${wanted}")
-    message(FATAL_ERROR "${label}: ${key}=${value}, wanted ${wanted}; ${error}")
-  endif()
-endfunction()
 
 field("${report}" status ok "tone capture")
 # The final advance call yields the 40th pair at the target; budget is equally
@@ -107,3 +127,29 @@ execute_process(COMMAND "${JW_CLI}" capture --profile 5 --content "${JW_TEST_DIR
 if(NOT usage_result STREQUAL "2" OR NOT usage_report MATCHES "usage_error")
   message(FATAL_ERROR "--wav --observe was not a usage error: ${usage_result}; ${usage_report}${usage_errors}")
 endif()
+
+# The accumulated-stream cap. A divider-0 fixture yields at the first audio
+# pair on every advance call, so the stream reaches JW_MAX_AUDIO_FRAMES
+# (15,626) at about 111k steps. --steps 1000000 equals JW_MAX_WORK_STEPS, so
+# admission passes and the stream cap in tools/headless.c is the path under
+# test; above the cap the other limit_exceeded shape would prove nothing.
+execute_process(COMMAND "${JW_CLI}" capture --profile 5 --content "${JW_TEST_DIR}/tone-div0.jgd"
+    --steps 1000000 --pad0 0 --pad1 0 --wav "${JW_TEST_DIR}/tone-limit.wav"
+  RESULT_VARIABLE limit_result OUTPUT_VARIABLE limit_report ERROR_VARIABLE limit_errors TIMEOUT 10)
+jw_write_receipt("${JW_TEST_DIR}/tone-limit-capture.json" "${limit_report}")
+jw_write_receipt("${JW_TEST_DIR}/tone-limit-capture.stderr.txt" "${limit_errors}")
+jw_check_wav_limit("${limit_result}" "${limit_report}")
+if(EXISTS "${JW_TEST_DIR}/tone-limit.wav")
+  message(FATAL_ERROR "accumulated-stream limit capture wrote a file")
+endif()
+
+# Planted-wrong control: the same checker must reject a wrong (exit, status).
+file(WRITE "${JW_TEST_DIR}/tone-limit-wrong.json"
+  "{\"status\":\"ok\",\"admitted\":false,\"executed\":false,\"wav_written\":false}")
+execute_process(COMMAND "${CMAKE_COMMAND}" "-DJW_WAV_PROBE_KIND=limit"
+  "-DJW_WAV_PROBE_REPORT=${JW_TEST_DIR}/tone-limit-wrong.json" "-DJW_PROCESS_RESULT=0"
+  -P "${CMAKE_CURRENT_LIST_FILE}" RESULT_VARIABLE checked OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 5)
+if(NOT checked STREQUAL "1" OR NOT error MATCHES "wav status")
+  message(FATAL_ERROR "Planted-wrong wav limit status was not rejected: ${checked}: ${output}${error}")
+endif()
+
