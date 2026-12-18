@@ -259,22 +259,25 @@ static int movem_push(jw_state *s, uint32_t mask, uint32_t base, uint32_t size,
     *a=cursor;
     return 1;
 }
-/* MOVEM.L (An)+ to registers. The mask runs from D0 (bit 0) to A7 (bit 15); the
- * base ends at the final address even when it is loaded too. */
+/* MOVEM (An)+ and d16(An) to registers. The mask runs from D0 (bit 0) to A7
+ * (bit 15). A word transfer is sign-extended into the full register. The base
+ * register ends at the final address only for the postincrement form. */
 static int movem_pop(const jw_machine *m, jw_state *s, uint32_t mask, uint32_t base,
-                     uint32_t *address)
+                     uint32_t size, int postincrement, uint32_t start, uint32_t *address)
 {
-    uint32_t cursor=*address_register(s,base),i;
+    uint32_t cursor=start,i;
     for (i=0;i<16;++i) {
         uint32_t v;
         if (!(mask&(1u<<i))) continue;
         *address=cursor;
-        if (!mem_extent(cursor,4)) return -1;
-        v=mem_read(m,cursor,4);cursor+=4;
+        if (!mem_extent(cursor,size)) return -1;
+        v=mem_read(m,cursor,size);
+        if (size==2) v=sign_extend_word(v);
+        cursor+=size;
         if (i<8) s->d[i]=v;
         else *address_register(s,i-8)=v;
     }
-    *address_register(s,base)=cursor;
+    if (postincrement) *address_register(s,base)=cursor;
     return 1;
 }
 /* <ea>,Rn forms. `opcode` is the line and operation mode; bit n of `modes`
@@ -973,13 +976,26 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
         s->sp-=4;
         *address=s->sp;if (!mem_extent(*address,4)) return -1;
         jw_writes_add(writes,*address,4,v);
-    } else if ((op&0xfff8)==0x48a0 || (op&0xfff8)==0x48e0 || (op&0xfff8)==0x4cd8) {
+    } else if ((op&0xfff8)==0x48a0 || (op&0xfff8)==0x48e0 || (op&0xfff8)==0x4cd8 ||
+               (op&0xfff8)==0x4ca8 || (op&0xfff8)==0x4ce8) {
         uint32_t mask;
         int moved;
-        *address=pc+2;if (!mem_read_extent(m,*address,2)) return -1;
-        mask=mem_read(m,*address,2);s->pc+=2;
-        moved=op&0x0400 ? movem_pop(m,s,mask,r,address) :
-            movem_push(s,mask,r,(op&0x0040) ? 4u : 2u,address,writes);
+        if ((op&0xfff8)==0x4ca8 || (op&0xfff8)==0x4ce8) {
+            /* MOVEM.W/L d16(An),regs: the displacement precedes the mask and
+             * the base register keeps its value. */
+            const uint32_t size=(op&0x0040) ? 4u : 2u;
+            uint32_t start;
+            *address=pc+2;if (!mem_read_extent(m,*address,2)) return -1;
+            start=*address_register(s,r)+sign_extend_word(mem_read(m,*address,2));
+            *address=pc+4;if (!mem_read_extent(m,*address,2)) return -1;
+            mask=mem_read(m,*address,2);s->pc+=4;
+            moved=movem_pop(m,s,mask,r,size,0,start,address);
+        } else {
+            *address=pc+2;if (!mem_read_extent(m,*address,2)) return -1;
+            mask=mem_read(m,*address,2);s->pc+=2;
+            moved=op&0x0400 ? movem_pop(m,s,mask,r,4,1,*address_register(s,r),address) :
+                movem_push(s,mask,r,(op&0x0040) ? 4u : 2u,address,writes);
+        }
         if (moved<0) return -1;
     } else if ((op&0xfff8)==0x4e90 || op==0x4eb9 || op==0x4eba) {
         /* JSR (An), abs.L and d16(PC): the target is taken before the push. */

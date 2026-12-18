@@ -7,8 +7,8 @@
  * A coverage loop then requires a row for every vector form of the form table.
  *
  * usage: jw-test-cpu-breadth [--expect-wrong | --wrong-form | --wrong-divs | --wrong-tas | --wrong-shift |
- *                             --wrong-immediate-ea | --wrong-jsr-pc | --wrong-cmpw | --drop-form |
- *                             --partial-commit]
+ *                             --wrong-immediate-ea | --wrong-jsr-pc | --wrong-cmpw |
+ *                             --wrong-movem-d16 | --drop-form | --partial-commit]
  *        jw-test-cpu-breadth --audit [--source-dir DIR] [--build-dir DIR]
  *                            [--drop-flag | --duplicate-row | --hide-vector | --drop-digest |
  *                             --wrong-figure | --structure-only | --leave-pending |
@@ -1530,6 +1530,16 @@ static const row rows[] = {
     {.name = "cmp.w 4(A0),D0: 0x3344-0x7788 borrows, N and C set, V and X clear", .diagnostic = OPCODE,
      .words = {0xb068, 0x0004}, .sr = 0x2700, .sr_after = 0x2709, .pc_after = 0x1004,
      .ram = {{0x1804, 2, 0x7788}}},
+    /* MOVEM.W/L d16(An),regs, PRM section 4: the displacement is relative to
+     * An, the register list follows it, the word form sign-extends into the
+     * full register and the base register keeps its value. */
+    {.name = "movem.w 4(A0),D0/D1: 0x1234 and 0xffff sign-extended, A0 unchanged", .diagnostic = OPCODE,
+     .words = {0x4ca8, 0x0004, 0x0003}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1006,
+     .ram = {{0x1804, 2, 0x1234}, {0x1806, 2, 0xffff}},
+     .regs_after = {{D0, 0x00001234}, {D1, 0xffffffff}}},
+    {.name = "movem.l 4(A0),D0: 0x12345678, A0 unchanged", .diagnostic = OPCODE,
+     .words = {0x4ce8, 0x0004, 0x0001}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1006,
+     .ram = {{0x1804, 4, 0x12345678}}, .regs_after = {{D0, 0x12345678}}},
 };
 
 /* Near misses that must fault in every profile: EXT accepts only the register
@@ -1939,6 +1949,33 @@ static int wrong_cmpw(jw_machine *m, jw_machine *before)
     checked.sr_after = 0x2700;
     if (!run_row(m, before, &checked, 2) || !run_row(m, before, &checked, 3)) return 0;
     fprintf(stderr, "wrong_expectation: cmpw\n");
+    return 1;
+}
+
+/* The two MOVEM d16 rows against wrong expectations: the word load not
+ * sign-extended, and the base register advanced by the transfer. The correct
+ * expectation must hold on profiles 2 and 3 first, and the wrong ones must
+ * not. */
+static int wrong_movem_d16(jw_machine *m, jw_machine *before)
+{
+    const row *word = NULL, *long_row = NULL;
+    row checked;
+    size_t j;
+    for (j = 0; j < sizeof(rows)/sizeof(rows[0]); ++j) {
+        if (rows[j].words[0] == 0x4ca8) word = &rows[j];
+        if (rows[j].words[0] == 0x4ce8) long_row = &rows[j];
+    }
+    if (!word || !long_row) return 2;
+    for (uint32_t profile = 2; profile <= 3; ++profile)
+        if (run_row(m, before, word, profile) || run_row(m, before, long_row, profile)) return 2;
+    checked = *word;
+    checked.regs_after[1].value = 0x0000ffff; /* D1 not sign-extended */
+    if (!run_row(m, before, &checked, 2) || !run_row(m, before, &checked, 3)) return 0;
+    checked = *word;
+    checked.regs_after[2].reg = A0;           /* the base advanced by the transfer */
+    checked.regs_after[2].value = 0x00001808;
+    if (!run_row(m, before, &checked, 2) || !run_row(m, before, &checked, 3)) return 0;
+    fprintf(stderr, "wrong_expectation: movem-d16\n");
     return 1;
 }
 
@@ -2467,17 +2504,19 @@ int main(int argc, char **argv)
     int wrong_immediate = argc == 2 && !strcmp(argv[1], "--wrong-immediate-ea");
     int wrong_jsr = argc == 2 && !strcmp(argv[1], "--wrong-jsr-pc");
     int wrong_cmpw_flag = argc == 2 && !strcmp(argv[1], "--wrong-cmpw");
+    int wrong_movem = argc == 2 && !strcmp(argv[1], "--wrong-movem-d16");
     int drop_form = argc == 2 && !strcmp(argv[1], "--drop-form");
     int dropped = -1;
     if (argc >= 2 && !strcmp(argv[1], "--audit")) return audit(argc, argv);
     CHECK(argc == 1 || expect_wrong || wrong_form || wrong_divs || wrong_tas || wrong_shift || drop_form || partial ||
-          wrong_immediate || wrong_jsr || wrong_cmpw_flag);
+          wrong_immediate || wrong_jsr || wrong_cmpw_flag || wrong_movem);
     other = malloc(sizeof(*other)); /* after the audit dispatch, which allocates its own */
     CHECK(other && jw_machine_create(&config, &m) == JW_OK);
     if (partial) return partial_commit(m, other);
     if (wrong_immediate) return wrong_immediate_ea(m, other);
     if (wrong_jsr) return wrong_jsr_pc(m, other);
     if (wrong_cmpw_flag) return wrong_cmpw(m, other);
+    if (wrong_movem) return wrong_movem_d16(m, other);
     for (i = 0; i < sizeof(rows)/sizeof(rows[0]) && first_addx < 0; ++i)
         if (!strncmp(rows[i].name, "addx", 4)) first_addx = (int)i;
     CHECK(first_addx >= 0);
