@@ -96,8 +96,220 @@ static int reset_zeroes_gpu(void)
     return 0;
 }
 
+/* The six opcode numbers whose meaning differs between the variants. */
+static int is_collision(uint32_t opcode)
+{
+    return opcode == 32u || opcode == 33u || opcode == 42u ||
+        opcode == 48u || opcode == 62u || opcode == 63u;
+}
+
+/* Both variants name the six collisions, and the names differ. */
+static int collision_names_differ(uint32_t opcode)
+{
+    const char *d = jw_risc_op_name(JW_RISC_DSP, opcode);
+    const char *g = jw_risc_op_name(JW_RISC_GPU, opcode);
+    return d && g && strcmp(d, g) != 0;
+}
+
+/* The exact per-variant names and handlers of the six rows. */
+static int collision_rows(void)
+{
+    static const struct {
+        uint32_t opcode;
+        const char *dsp, *gpu;
+    } rows[] = {
+        {32, "SUBQMOD", "SAT8"}, {33, "SAT16S", "SAT16"}, {42, "SAT32S", "LOADP"},
+        {48, "MIRROR", "STOREP"}, {62, "none", "SAT24"}, {63, "ADDQMOD", "PACK/UNPACK"}
+    };
+    for (unsigned i = 0; i < COUNT(rows); ++i) {
+        CHECK(collision_names_differ(rows[i].opcode));
+        CHECK(strcmp(jw_risc_op_name(JW_RISC_DSP, rows[i].opcode), rows[i].dsp) == 0);
+        CHECK(strcmp(jw_risc_op_name(JW_RISC_GPU, rows[i].opcode), rows[i].gpu) == 0);
+        CHECK(jw_risc_op_handler(JW_RISC_DSP, rows[i].opcode) == JW_RISC_HANDLER_SHARED);
+        CHECK(jw_risc_op_handler(JW_RISC_GPU, rows[i].opcode) == JW_RISC_HANDLER_UNIMPLEMENTED);
+    }
+    return 0;
+}
+
+/* Every opcode has a row in both tables; the six differ in name and handler
+ * and every other row agrees. This is the table-drift check. */
+static int table_invariants(void)
+{
+    for (uint32_t opcode = 0; opcode < 64u; ++opcode) {
+        const char *d = jw_risc_op_name(JW_RISC_DSP, opcode);
+        const char *g = jw_risc_op_name(JW_RISC_GPU, opcode);
+        const uint32_t dh = jw_risc_op_handler(JW_RISC_DSP, opcode);
+        const uint32_t gh = jw_risc_op_handler(JW_RISC_GPU, opcode);
+        CHECK(d && g);
+        if (is_collision(opcode)) {
+            CHECK(strcmp(d, g) != 0);
+            CHECK(dh != gh);
+        } else {
+            CHECK(strcmp(d, g) == 0);
+            CHECK(dh == gh);
+        }
+    }
+    return 0;
+}
+
+/* Execute one DSP row: set the instance, poke the literal word at the DSP RAM
+ * base, set the program counter and call the internal step. */
+static int dsp_executes_row(uint16_t word, uint32_t r2, uint32_t acc_hi, uint32_t mod,
+                            uint32_t expected_result, uint32_t expected_flags)
+{
+    jw_machine *machine = vector_machine();
+    CHECK(machine);
+
+    machine->dsp.r[2] = r2;
+    machine->dsp.acc_hi = acc_hi;
+    machine->dsp.mod = mod;
+    poke_risc(&machine->dsp, JW_DSP_RAM_BASE, word);
+    machine->dsp.pc = JW_DSP_RAM_BASE;
+    machine->dsp.data_org = 0x00050005;
+    CHECK(jw_risc_step(machine, &machine->dsp) == 1);
+    CHECK(!machine->state.fault);
+    CHECK(machine->dsp.r[2] == expected_result);
+    CHECK(machine->dsp.flags == expected_flags);
+
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* DSP opcode 62 has no row: the shared default faults, as the DSP. */
+static int dsp_faults_62(void)
+{
+    jw_machine *machine = vector_machine();
+    CHECK(machine);
+
+    poke_risc(&machine->dsp, JW_DSP_RAM_BASE, 0xf802);
+    machine->dsp.pc = JW_DSP_RAM_BASE;
+    machine->dsp.data_org = 0x00050005;
+    CHECK(jw_risc_step(machine, &machine->dsp) == 0);
+    CHECK(machine->state.fault == JW_FAULT_UNSUPPORTED_OPCODE);
+    CHECK(machine->state.fault_processor == JW_PROCESSOR_DSP);
+    CHECK(machine->state.fault_pc == JW_DSP_RAM_BASE);
+    CHECK(machine->state.fault_address == JW_DSP_RAM_BASE);
+    CHECK(machine->state.fault_opcode == 0xf802);
+    CHECK(machine->state.fault_opcode_valid == 1);
+
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* A GPU step of a GPU-only word faults as unimplemented and commits nothing
+ * else: the snapshot differs only in the fault record. */
+static int gpu_faults(uint16_t word)
+{
+    static jw_machine expected;
+    jw_machine *machine = vector_machine();
+    CHECK(machine);
+
+    machine->gpu.data_org = 0x00040004;
+    machine->gpu.pc = JW_GPU_RAM_BASE;
+    poke_risc(&machine->gpu, JW_GPU_RAM_BASE, word);
+    expected = *machine;
+    expected.state.fault = JW_FAULT_UNSUPPORTED_OPCODE;
+    expected.state.fault_processor = JW_PROCESSOR_GPU;
+    expected.state.fault_pc = JW_GPU_RAM_BASE;
+    expected.state.fault_address = JW_GPU_RAM_BASE;
+    expected.state.fault_opcode = word;
+    expected.state.fault_opcode_valid = 1;
+    CHECK(jw_risc_step(machine, &machine->gpu) == 0);
+    CHECK(same_machine(machine, &expected));
+
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* A shared ADD and MOVE produce the same result and flags on both instances:
+ * the core is shared, so the differential test is not "everything differs". */
+static int shared_rows_agree(void)
+{
+    jw_machine *machine = vector_machine();
+    CHECK(machine);
+
+    machine->dsp.r[1] = 3; machine->dsp.r[2] = 4;
+    poke_risc(&machine->dsp, JW_DSP_RAM_BASE, 0x0022);
+    machine->dsp.pc = JW_DSP_RAM_BASE;
+    machine->dsp.data_org = 0x00050005;
+    CHECK(jw_risc_step(machine, &machine->dsp) == 1);
+    CHECK(machine->dsp.r[2] == 7 && machine->dsp.flags == 0);
+
+    machine->gpu.r[1] = 3; machine->gpu.r[2] = 4;
+    poke_risc(&machine->gpu, JW_GPU_RAM_BASE, 0x0022);
+    machine->gpu.pc = JW_GPU_RAM_BASE;
+    machine->gpu.data_org = 0x00040004;
+    CHECK(jw_risc_step(machine, &machine->gpu) == 1);
+    CHECK(machine->gpu.r[2] == 7 && machine->gpu.flags == 0);
+
+    machine->dsp.r[1] = 9; machine->dsp.r[2] = 0; machine->dsp.flags = Z;
+    poke_risc(&machine->dsp, JW_DSP_RAM_BASE, 0x8822);
+    machine->dsp.pc = JW_DSP_RAM_BASE;
+    machine->dsp.data_org = 0x00050005;
+    CHECK(jw_risc_step(machine, &machine->dsp) == 1);
+    CHECK(machine->dsp.r[2] == 9 && machine->dsp.flags == Z);
+
+    machine->gpu.r[1] = 9; machine->gpu.r[2] = 0; machine->gpu.flags = Z;
+    poke_risc(&machine->gpu, JW_GPU_RAM_BASE, 0x8822);
+    machine->gpu.pc = JW_GPU_RAM_BASE;
+    machine->gpu.data_org = 0x00040004;
+    CHECK(jw_risc_step(machine, &machine->gpu) == 1);
+    CHECK(machine->gpu.r[2] == 9 && machine->gpu.flags == Z);
+
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* The step has no hidden state: two identical machines give the same result,
+ * and the same word from the same saved state gives the same result twice. */
+static int idempotent_step(void)
+{
+    jw_machine *one = vector_machine();
+    jw_machine *two = vector_machine();
+    uint32_t result, flags, pc;
+    CHECK(one && two);
+
+    one->dsp.r[1] = 3; one->dsp.r[2] = 4;
+    two->dsp.r[1] = 3; two->dsp.r[2] = 4;
+    poke_risc(&one->dsp, JW_DSP_RAM_BASE, 0x0022);
+    poke_risc(&two->dsp, JW_DSP_RAM_BASE, 0x0022);
+    one->dsp.pc = two->dsp.pc = JW_DSP_RAM_BASE;
+    one->dsp.data_org = two->dsp.data_org = 0x00050005;
+    CHECK(jw_risc_step(one, &one->dsp) == 1);
+    CHECK(jw_risc_step(two, &two->dsp) == 1);
+    CHECK(one->dsp.r[2] == two->dsp.r[2] && one->dsp.flags == two->dsp.flags &&
+          one->dsp.pc == two->dsp.pc);
+
+    result = one->dsp.r[2];
+    flags = one->dsp.flags;
+    pc = one->dsp.pc;
+    one->dsp.r[2] = 4; one->dsp.flags = 0; one->dsp.pc = JW_DSP_RAM_BASE;
+    CHECK(jw_risc_step(one, &one->dsp) == 1);
+    CHECK(one->dsp.r[2] == result && one->dsp.flags == flags && one->dsp.pc == pc);
+
+    jw_machine_destroy(one);
+    jw_machine_destroy(two);
+    return 0;
+}
+
 int main(void)
 {
     if (shared_add_agrees() || gpu_ram_boundary() || reset_zeroes_gpu()) return 1;
+    if (collision_rows() || table_invariants() || shared_rows_agree() || idempotent_step()) return 1;
+
+    /* The DSP's five rows execute exactly as before; opcode 62 faults. */
+    if (dsp_executes_row(0x8022, 5, 0, 0, 4, 0) ||
+        dsp_executes_row(0xfc22, 5, 0, 0, 6, 0) ||
+        dsp_executes_row(0x8402, 0xffffffffu, 0, 0, 0xffffffffu, 0) ||
+        dsp_executes_row(0x8402, 0x00010000u, 0, 0, 0x7fffu, 0) ||
+        dsp_executes_row(0x8402, 0, 0, 0, 0, Z) ||
+        dsp_executes_row(0xa802, 0x80000000u, 0, 0, 0x7fffffffu, 0) ||
+        dsp_executes_row(0xc002, 0x80000000u, 0, 0, 1, 0) ||
+        dsp_faults_62()) return 1;
+
+    /* The GPU's six rows fault as unimplemented and move nothing else. */
+    if (gpu_faults(0x8022) || gpu_faults(0x8402) || gpu_faults(0xa802) ||
+        gpu_faults(0xc002) || gpu_faults(0xf802) || gpu_faults(0xfc22)) return 1;
+
     return 0;
 }
