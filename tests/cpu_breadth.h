@@ -547,6 +547,7 @@ static const breadth_form breadth_forms[] = {
     {"cmpw d16(An),Dn", 0xf1f8, 0xb068, 2, "PRM CMP; word displacement source", FORM_VECTOR},
     {"movemw d16(An),regs", 0xfff8, 0x4ca8, 3, "PRM MOVEM; word displacement source", FORM_VECTOR},
     {"moveml d16(An),regs", 0xfff8, 0x4ce8, 3, "PRM MOVEM; long displacement source", FORM_VECTOR},
+    {"movemw regs,d16(An)", 0xfff8, 0x48a8, 3, "PRM MOVEM; word displacement destination", FORM_VECTOR},
 };
 #define BREADTH_FORMS ((unsigned)(sizeof(breadth_forms)/sizeof(breadth_forms[0])))
 

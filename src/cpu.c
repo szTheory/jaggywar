@@ -284,6 +284,27 @@ static int movem_pop(const jw_machine *m, jw_state *s, uint32_t mask, uint32_t b
     if (postincrement) *address_register(s,base)=cursor;
     return 1;
 }
+/* MOVEM.W/L registers to d16(An). The mask runs from D0 (bit 0) to A7 (bit 15)
+ * at increasing addresses, the opposite of movem_push. The base register keeps
+ * its initial value: only the cursor advances, and it is not written back. A
+ * word transfer stores the low half of each register. Every transfer requires
+ * RAM. */
+static int movem_store(jw_state *s, uint32_t mask, uint32_t start, uint32_t size,
+                       uint32_t *address, jw_writes *writes)
+{
+    uint32_t cursor=start,i;
+    for (i=0;i<16;++i) {
+        uint32_t v;
+        if (!(mask&(1u<<i))) continue;
+        *address=cursor;
+        if (!mem_extent(cursor,size)) return -1;
+        v=i<8 ? s->d[i] : *address_register(s,i-8);
+        if (size==2) v&=0xffffu;
+        jw_writes_add(writes,cursor,size,v);
+        cursor+=size;
+    }
+    return 1;
+}
 /* <ea>,Rn forms. `opcode` is the line and operation mode; bit n of `modes`
  * accepts source mode n. */
 static const struct { uint16_t opcode; uint8_t modes; } register_forms[] = {
@@ -1005,6 +1026,16 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
                 movem_push(s,mask,r,(op&0x0040) ? 4u : 2u,address,writes);
         }
         if (moved<0) return -1;
+    } else if ((op&0xfff8)==0x48a8) {
+        /* MOVEM.W regs,d16(An): the displacement precedes the mask and the base
+         * register keeps its value. Both extension words are read and
+         * validated before any write is staged. */
+        uint32_t mask,start;
+        *address=pc+2;if (!mem_read_extent(m,*address,2)) return -1;
+        start=*address_register(s,r)+sign_extend_word(mem_read(m,*address,2));
+        *address=pc+4;if (!mem_read_extent(m,*address,2)) return -1;
+        mask=mem_read(m,*address,2);s->pc+=4;
+        if (movem_store(s,mask,start,2u,address,writes)<0) return -1;
     } else if ((op&0xfff8)==0x4e90 || op==0x4eb9 || op==0x4eba) {
         /* JSR (An), abs.L and d16(PC): the target is taken before the push. */
         uint32_t target;

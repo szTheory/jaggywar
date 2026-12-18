@@ -1546,14 +1546,22 @@ static const row rows[] = {
     {.name = "movem.l 4(A0),D0: 0x12345678, A0 unchanged", .diagnostic = OPCODE,
      .words = {0x4ce8, 0x0004, 0x0001}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1006,
      .ram = {{0x1804, 4, 0x12345678}}, .regs_after = {{D0, 0x12345678}}},
+    /* MOVEM.W/L regs,d16(An), PRM section 4: the displacement precedes the mask,
+     * the mask runs D0 to A7 at increasing addresses, the base register keeps
+     * its value and the word form stores the low half of each register. */
+    {.name = "movem.w D0,4(A0): 0x3344 stored, A0 unchanged", .diagnostic = OPCODE,
+     .words = {0x48a8, 0x0004, 0x0001}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1006,
+     .ram_after = {{0x1804, 2, 0x3344}}},
 };
 
 /* Near misses that must fault in every profile: EXT accepts only the register
  * form, so the other effective-address codes of these opcodes stay refused (the
- * address-register code is invalid and the memory codes belong to MOVEM). */
+ * address-register code is invalid and the memory codes belong to MOVEM). The
+ * MOVEM displacement store forms are implemented; the remaining (An) forms and
+ * the long displacement store stay refused. */
 static const uint16_t unlisted[] = {
     0x4888, 0x48c8,                 /* An codes of EXT.W and EXT.L */
-    0x48a8, 0x48e8, 0x48d0, 0x4890, /* MOVEM d16(An) and (An) forms */
+    0x48d0, 0x4890, 0x48e8,         /* MOVEM (An) forms and the long displacement store */
     0x4e60, 0x4e74,                 /* MOVE USP, RTD: neighbours of RTR and LINK */
     0xc180, 0xd1a0, 0x91a8,         /* the unlisted ADDX, SUBX and EXG opmodes */
     0x027c, 0x007c, 0x0a7c, 0x0a3d, /* the SR immediates and an unlisted immediate form */
