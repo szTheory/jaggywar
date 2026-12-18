@@ -153,15 +153,28 @@ if(EXISTS "${JW_TEST_DIR}/tone-limit.wav")
   message(FATAL_ERROR "accumulated-stream limit capture wrote a file")
 endif()
 
-# Planted-wrong control: the same checker must reject a wrong (exit, status).
-file(WRITE "${JW_TEST_DIR}/tone-limit-wrong.json"
-  "{\"status\":\"ok\",\"admitted\":false,\"executed\":false,\"wav_written\":false}")
-execute_process(COMMAND "${CMAKE_COMMAND}" "-DJW_WAV_PROBE_KIND=limit"
-  "-DJW_WAV_PROBE_REPORT=${JW_TEST_DIR}/tone-limit-wrong.json" "-DJW_PROCESS_RESULT=0"
-  -P "${CMAKE_CURRENT_LIST_FILE}" RESULT_VARIABLE checked OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 5)
-if(NOT checked STREQUAL "1" OR NOT error MATCHES "wav status")
-  message(FATAL_ERROR "Planted-wrong wav limit status was not rejected: ${checked}: ${output}${error}")
-endif()
+# The same checker must reject a report whose process exit is correct but a
+# field is wrong, so each field predicate -- not the exit-code branch -- is the
+# predicate proven to reject.
+function(jw_probe_wav_rejected kind result json label)
+  set(path "${JW_TEST_DIR}/probe-${label}.json")
+  file(WRITE "${path}" "${json}")
+  execute_process(COMMAND "${CMAKE_COMMAND}" "-DJW_WAV_PROBE_KIND=${kind}"
+    "-DJW_WAV_PROBE_REPORT=${path}" "-DJW_PROCESS_RESULT=${result}"
+    -P "${CMAKE_CURRENT_LIST_FILE}" RESULT_VARIABLE checked OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 5)
+  if(NOT checked STREQUAL "1" OR NOT error MATCHES "wav status")
+    message(FATAL_ERROR "Planted-wrong ${label} was not rejected by its field predicate: ${checked}: ${output}${error}")
+  endif()
+endfunction()
+
+jw_probe_wav_rejected(limit 4
+  "{\"status\":\"ok\",\"admitted\":true,\"executed\":true,\"wav_written\":false}" limit-status)
+jw_probe_wav_rejected(limit 4
+  "{\"status\":\"limit_exceeded\",\"admitted\":false,\"executed\":true,\"wav_written\":false}" limit-admitted)
+jw_probe_wav_rejected(limit 4
+  "{\"status\":\"limit_exceeded\",\"admitted\":true,\"executed\":false,\"wav_written\":false}" limit-executed)
+jw_probe_wav_rejected(limit 4
+  "{\"status\":\"limit_exceeded\",\"admitted\":true,\"executed\":true,\"wav_written\":true}" limit-wav-written)
 
 # An existing directory as the --wav path makes write_wav's fopen("wb") fail.
 # Use the 40-pair target: a larger one trips the stream cap before the write.
@@ -172,14 +185,8 @@ jw_write_receipt("${JW_TEST_DIR}/tone-io-capture.json" "${io_report}")
 jw_write_receipt("${JW_TEST_DIR}/tone-io-capture.stderr.txt" "${io_errors}")
 jw_check_wav_io("${io_result}" "${io_report}")
 
-# Planted-wrong control for the io checker.
-file(WRITE "${JW_TEST_DIR}/tone-io-wrong.json" "{\"status\":\"ok\"}")
-execute_process(COMMAND "${CMAKE_COMMAND}" "-DJW_WAV_PROBE_KIND=io"
-  "-DJW_WAV_PROBE_REPORT=${JW_TEST_DIR}/tone-io-wrong.json" "-DJW_PROCESS_RESULT=0"
-  -P "${CMAKE_CURRENT_LIST_FILE}" RESULT_VARIABLE checked OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 5)
-if(NOT checked STREQUAL "1" OR NOT error MATCHES "wav status")
-  message(FATAL_ERROR "Planted-wrong wav io status was not rejected: ${checked}: ${output}${error}")
-endif()
+# Planted-wrong control for the io checker: correct exit, wrong status.
+jw_probe_wav_rejected(io 3 "{\"status\":\"ok\"}" io-status)
 
 # The cap boundary is exact. Divider 0 gives period 64 (64*(0+1)); after the
 # 252-step guest setup the machine advances 9 system clocks per step and a
