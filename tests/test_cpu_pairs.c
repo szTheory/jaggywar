@@ -1320,7 +1320,7 @@ static const uint16_t unlisted[] = {
     0x41c0, 0x43c8, 0x45d8, 0x47e0, 0x49fc, 0x4ffd, /* LEA from non-control modes */
     0x4208, 0x4248, 0x4288, 0x423a, 0x427c, 0x42c0, /* CLR from modes outside data alterable */
     0x4890, 0x48d0, 0x4ce8,         /* Unlisted MOVEM modes */
-    0x4ea8, 0x4eb8, 0x4eba,         /* JSR d16(An), abs.W and d16(PC) */
+    0x4ea8, 0x4eb8,                 /* JSR d16(An) and abs.W */
     0x6a00, 0x6b00,                 /* BPL.W, BMI.W */
     0x46c0, 0x40c0,                 /* other status-register moves */
     0xd1a0, 0x91a0,                 /* ADD.L and SUB.L Dn,-(An) */

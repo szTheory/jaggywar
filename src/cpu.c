@@ -980,12 +980,15 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
         moved=op&0x0400 ? movem_pop(m,s,mask,r,address) :
             movem_push(s,mask,r,(op&0x0040) ? 4u : 2u,address,writes);
         if (moved<0) return -1;
-    } else if ((op&0xfff8)==0x4e90 || op==0x4eb9) {
-        /* JSR (An) and abs.L: the target is taken before the push. */
+    } else if ((op&0xfff8)==0x4e90 || op==0x4eb9 || op==0x4eba) {
+        /* JSR (An), abs.L and d16(PC): the target is taken before the push. */
         uint32_t target;
         if (op==0x4eb9) {
             *address=pc+2;if (!mem_read_extent(m,*address,4)) return -1;
             target=mem_read(m,*address,4);s->pc+=4;
+        } else if (op==0x4eba) {
+            *address=pc+2;if (!mem_read_extent(m,*address,2)) return -1;
+            target=pc+2+sign_extend_word(mem_read(m,*address,2));s->pc+=2;
         } else target=*address_register(s,r);
         s->sp-=4;*address=s->sp;
         if (!mem_extent(*address,4)) return -1;

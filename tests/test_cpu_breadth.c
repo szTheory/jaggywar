@@ -7,7 +7,7 @@
  * A coverage loop then requires a row for every vector form of the form table.
  *
  * usage: jw-test-cpu-breadth [--expect-wrong | --wrong-form | --wrong-divs | --wrong-tas | --wrong-shift |
- *                             --drop-form |
+ *                             --wrong-immediate-ea | --wrong-jsr-pc | --drop-form |
  *                             --partial-commit]
  *        jw-test-cpu-breadth --audit [--source-dir DIR] [--build-dir DIR]
  *                            [--drop-flag | --duplicate-row | --hide-vector | --drop-digest |
@@ -227,6 +227,12 @@ static const row rows[] = {
     {.name = "bsr.w backward pushes the address after the extension word", .diagnostic = OPCODE,
      .words = {0x6100, 0xfff0}, .sr = 0x271f, .sr_after = 0x271f, .pc_after = 0x0ff2,
      .regs_after = {{A7, 0x7ffc}}, .ram_after = {{0x7ffc, 4, 0x1004}}},
+    /* JSR d16(PC), PRM section 4: the displacement is relative to the extension
+     * word, the return address is the instruction plus 4, and the target is
+     * taken before the push. */
+    {.name = "jsr d16(PC) forward pushes the address after the extension word", .diagnostic = OPCODE,
+     .words = {0x4eba, 0x0008}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x100a,
+     .regs_after = {{A7, 0x7ffc}}, .ram_after = {{0x7ffc, 4, 0x00001004}}},
     /* RTR, PRM section 4: pop a word and a long; the low five bits of the word
      * become the condition codes and the rest of SR stays. */
     {.name = "rtr with the upper bits of the CCR word set", .diagnostic = OPCODE,
@@ -1881,6 +1887,29 @@ static int wrong_immediate_ea(jw_machine *m, jw_machine *before)
     return 1;
 }
 
+/* The JSR d16(PC) row against wrong expectations: a pushed return address of
+ * 0x1002 and a target of 0x1008. The correct expectation must hold on
+ * profiles 2 and 3 first, and the wrong ones must not. */
+static int wrong_jsr_pc(jw_machine *m, jw_machine *before)
+{
+    const row *found = NULL;
+    row checked;
+    size_t j;
+    for (j = 0; j < sizeof(rows)/sizeof(rows[0]); ++j)
+        if (rows[j].words[0] == 0x4eba) { found = &rows[j]; break; }
+    if (!found) return 2;
+    checked = *found;
+    for (uint32_t profile = 2; profile <= 3; ++profile)
+        if (run_row(m, before, &checked, profile)) return 2;
+    checked.ram_after[0].value = 0x00001002;
+    if (!run_row(m, before, &checked, 2) || !run_row(m, before, &checked, 3)) return 0;
+    checked = *found;
+    checked.pc_after = 0x1008;
+    if (!run_row(m, before, &checked, 2) || !run_row(m, before, &checked, 3)) return 0;
+    fprintf(stderr, "wrong_expectation: jsr-pc\n");
+    return 1;
+}
+
 
 /* ---- Final evidence audit (--audit) ------------------------------------ */
 
@@ -2404,15 +2433,17 @@ int main(int argc, char **argv)
     int wrong_shift = argc == 2 && !strcmp(argv[1], "--wrong-shift");
     int wrong_divs = argc == 2 && !strcmp(argv[1], "--wrong-divs");
     int wrong_immediate = argc == 2 && !strcmp(argv[1], "--wrong-immediate-ea");
+    int wrong_jsr = argc == 2 && !strcmp(argv[1], "--wrong-jsr-pc");
     int drop_form = argc == 2 && !strcmp(argv[1], "--drop-form");
     int dropped = -1;
     if (argc >= 2 && !strcmp(argv[1], "--audit")) return audit(argc, argv);
     CHECK(argc == 1 || expect_wrong || wrong_form || wrong_divs || wrong_tas || wrong_shift || drop_form || partial ||
-          wrong_immediate);
+          wrong_immediate || wrong_jsr);
     other = malloc(sizeof(*other)); /* after the audit dispatch, which allocates its own */
     CHECK(other && jw_machine_create(&config, &m) == JW_OK);
     if (partial) return partial_commit(m, other);
     if (wrong_immediate) return wrong_immediate_ea(m, other);
+    if (wrong_jsr) return wrong_jsr_pc(m, other);
     for (i = 0; i < sizeof(rows)/sizeof(rows[0]) && first_addx < 0; ++i)
         if (!strncmp(rows[i].name, "addx", 4)) first_addx = (int)i;
     CHECK(first_addx >= 0);

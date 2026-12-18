@@ -872,7 +872,7 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `cmpl`: An,Dn; d16(An),Dn; #imm,Dn
 - `dbf`: Dn,label
 - `divuw`: Dn,Dn; #imm,Dn
-- `jsr`: (An); abs.l
+- `jsr`: (An); abs.l; d16(PC)
 - `lea`: abs.l,An; d16(An),An; d8(An,Xn),An; d16(PC),An; (An),An; abs.w,An; d8(PC,Xn),An
 - `lsll`: #imm,Dn; Dn,Dn
 - `lsrl`: #imm,Dn; Dn,Dn
