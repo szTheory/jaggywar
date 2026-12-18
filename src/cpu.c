@@ -1026,16 +1026,17 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
                 movem_push(s,mask,r,(op&0x0040) ? 4u : 2u,address,writes);
         }
         if (moved<0) return -1;
-    } else if ((op&0xfff8)==0x48a8) {
-        /* MOVEM.W regs,d16(An): the displacement precedes the mask and the base
+    } else if ((op&0xfff8)==0x48a8 || (op&0xfff8)==0x48e8) {
+        /* MOVEM.W/L regs,d16(An): the displacement precedes the mask and the base
          * register keeps its value. Both extension words are read and
          * validated before any write is staged. */
+        const uint32_t size=(op&0x0040) ? 4u : 2u;
         uint32_t mask,start;
         *address=pc+2;if (!mem_read_extent(m,*address,2)) return -1;
         start=*address_register(s,r)+sign_extend_word(mem_read(m,*address,2));
         *address=pc+4;if (!mem_read_extent(m,*address,2)) return -1;
         mask=mem_read(m,*address,2);s->pc+=4;
-        if (movem_store(s,mask,start,2u,address,writes)<0) return -1;
+        if (movem_store(s,mask,start,size,address,writes)<0) return -1;
     } else if ((op&0xfff8)==0x4e90 || op==0x4eb9 || op==0x4eba) {
         /* JSR (An), abs.L and d16(PC): the target is taken before the push. */
         uint32_t target;

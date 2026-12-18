@@ -1552,16 +1552,37 @@ static const row rows[] = {
     {.name = "movem.w D0,4(A0): 0x3344 stored, A0 unchanged", .diagnostic = OPCODE,
      .words = {0x48a8, 0x0004, 0x0001}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1006,
      .ram_after = {{0x1804, 2, 0x3344}}},
+    /* A full word mask stores D0 through A7 at increasing addresses: the
+     * control-mode order and the 16-write bound. */
+    {.name = "movem.w full mask: D0 at 0x1800 through A7 at 0x181e", .diagnostic = OPCODE,
+     .words = {0x48a8, 0x0000, 0xffff}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1006,
+     .ram_after = {{0x1800, 2, 0x3344}, {0x1802, 2, 0x7788}, {0x1804, 2, 0xbbcc}, {0x1806, 2, 0x0003},
+                   {0x1808, 2, 0xff00}, {0x180a, 2, 0xfffe}, {0x180c, 2, 0x0000}, {0x180e, 2, 0x8000},
+                   {0x1810, 2, 0x1800}, {0x1812, 2, 0x1900}, {0x1814, 2, 0x1a00}, {0x1816, 2, 0x1b00},
+                   {0x1818, 2, 0x1c00}, {0x181a, 2, 0x1d00}, {0x181c, 2, 0x1e00}, {0x181e, 2, 0x8000}}},
+    /* A base register in the list stores its initial value and is not updated.
+     * The low three bits of the opcode name the base, so 0x48a9 is A1. */
+    {.name = "movem.w D0/A1,0(A1): A1 stores 0x1900 at 0x1902 and stays 0x1900", .diagnostic = OPCODE,
+     .words = {0x48a9, 0x0000, 0x0201}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1006,
+     .regs = {{A1, 0x1900}},
+     .ram_after = {{0x1900, 2, 0x3344}, {0x1902, 2, 0x1900}}},
+    /* A zero mask stages no write and retires. */
+    {.name = "movem.w empty mask: no write, PC 0x1006", .diagnostic = OPCODE,
+     .words = {0x48a8, 0x0000, 0x0000}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1006},
+    /* The long form stores all 32 bits and advances by 4 per register. */
+    {.name = "movem.l D0/A7,2(A0): 0x11223344 at 0x1802 and 0x00008000 at 0x1806", .diagnostic = OPCODE,
+     .words = {0x48e8, 0x0002, 0x8001}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1006,
+     .ram_after = {{0x1802, 4, 0x11223344}, {0x1806, 4, 0x00008000}}},
 };
 
 /* Near misses that must fault in every profile: EXT accepts only the register
  * form, so the other effective-address codes of these opcodes stay refused (the
  * address-register code is invalid and the memory codes belong to MOVEM). The
- * MOVEM displacement store forms are implemented; the remaining (An) forms and
- * the long displacement store stay refused. */
+ * MOVEM displacement store forms are implemented; the remaining (An) forms
+ * stay refused. */
 static const uint16_t unlisted[] = {
     0x4888, 0x48c8,                 /* An codes of EXT.W and EXT.L */
-    0x48d0, 0x4890, 0x48e8,         /* MOVEM (An) forms and the long displacement store */
+    0x48d0, 0x4890,                 /* MOVEM (An) forms */
     0x4e60, 0x4e74,                 /* MOVE USP, RTD: neighbours of RTR and LINK */
     0xc180, 0xd1a0, 0x91a8,         /* the unlisted ADDX, SUBX and EXG opmodes */
     0x027c, 0x007c, 0x0a7c, 0x0a3d, /* the SR immediates and an unlisted immediate form */
@@ -1579,6 +1600,12 @@ static const uint16_t unlisted[] = {
 
 /* A part-way failure commits nothing and reports the first failing address. */
 static const failure failures[] = {
+    /* The first word write is inside the arena and the second is not, so the
+     * whole store must commit nothing. */
+    {.name = "movem.w whose second write is outside RAM", .words = {0x48a8, 0x0000, 0x0003},
+     .regs = {{A0, 0x1ffffe}}, .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "movem.l whose second write is outside RAM", .words = {0x48e8, 0x0000, 0x0003},
+     .regs = {{A0, 0x1ffffc}}, .fault = JW_FAULT_ADDRESS, .address = 0x200000},
     {.name = "ext.w whose successor is outside RAM", .words = {0x4880}, .pc = 0x1ffffe,
      .fault = JW_FAULT_ADDRESS, .address = 0x200000},
     {.name = "ext.l whose successor is outside RAM", .words = {0x48c0}, .pc = 0x1ffffe,
