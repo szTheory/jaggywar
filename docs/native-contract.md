@@ -852,7 +852,7 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `addiw`: #imm,Dn
 - `addl`: (An),Dn; An,Dn; Dn,Dn; d16(An),Dn
 - `addql`: #imm,An; #imm,abs.l; #q,(An); #q,(An)+; #q,-(An); #q,d16(An); #q,d8(An,Xn); #q,abs.w; #imm,Dn
-- `addw`: Dn,Dn; d16(An),Dn
+- `addw`: Dn,Dn; d16(An),Dn; Dn,(An)+
 - `andil`: #imm,Dn; #imm,(An); #imm,(An)+; #imm,-(An); #imm,d16(An); #imm,d8(An,Xn); #imm,abs.W; #imm,abs.L
 - `andl`: Dn,Dn; d16(An),Dn; (An),Dn; (An)+,Dn; -(An),Dn; d8(An,Xn),Dn; abs.W,Dn; abs.L,Dn; d16(PC),Dn; d8(PC,Xn),Dn; #imm,Dn; Dn,(An); Dn,(An)+; Dn,-(An); Dn,d16(An); Dn,d8(An,Xn); Dn,abs.W; Dn,abs.L
 - `asrl`: #imm,Dn; Dn,Dn

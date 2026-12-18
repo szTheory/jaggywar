@@ -9,7 +9,7 @@
  * usage: jw-test-cpu-breadth [--expect-wrong | --wrong-form | --wrong-divs | --wrong-tas | --wrong-shift |
  *                             --wrong-immediate-ea | --wrong-jsr-pc | --wrong-cmpw |
  *                             --wrong-movem-d16 | --wrong-movem-store | --wrong-bcc-word |
- *                             --wrong-move-post-disp |
+ *                             --wrong-move-post-disp | --wrong-add-post |
  *                             --drop-form | --partial-commit]
  *        jw-test-cpu-breadth --audit [--source-dir DIR] [--build-dir DIR]
  *                            [--drop-flag | --duplicate-row | --hide-vector | --drop-digest |
@@ -1583,6 +1583,13 @@ static const row rows[] = {
      .words = {0x295f, 0x0004}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1004,
      .ram = {{0x8000, 4, 0x89abcdef}},
      .ram_after = {{0x1c04, 4, 0x89abcdef}}, .regs_after = {{A7, 0x8004}}},
+    /* ADD.W Dn,(An)+, PRM section 4 ADD: the destination word is read, the
+     * source register is added and the result is staged at the same address;
+     * A1 then steps by two. N and V come from the word result. */
+    {.name = "add.w D0,(A1)+: 0x7fff+1 writes 0x8000 and A1 advances", .diagnostic = OPCODE,
+     .words = {0xd159}, .sr = 0x2700, .sr_after = 0x270a, .pc_after = 0x1002,
+     .regs = {{D0, 0x11227fff}}, .ram = {{0x1900, 2, 0x0001}},
+     .ram_after = {{0x1900, 2, 0x8000}}, .regs_after = {{A1, 0x1902}}},
     /* BPL.W and BMI.W, PRM section 4 Bcc: the 16-bit displacement follows the
      * opcode word (the byte form has a non-zero low byte). N is the only
      * condition used, the flags are unchanged, and a not-taken branch resumes
@@ -2133,6 +2140,28 @@ static int wrong_move_post_disp(jw_machine *m, jw_machine *before)
     return 1;
 }
 
+/* The ADD.W Dn,(An)+ row against a wrong expectation: an implementation that
+ * treats the postincrement destination as plain (An) leaves A1 at 0x1900
+ * instead of 0x1902. The correct expectation must hold on profiles 2 and 3
+ * first, and the wrong one must not. */
+static int wrong_add_post(jw_machine *m, jw_machine *before)
+{
+    const row *found = NULL;
+    row checked;
+    size_t j;
+    for (j = 0; j < sizeof(rows)/sizeof(rows[0]); ++j)
+        if (rows[j].words[0] == 0xd159) { found = &rows[j]; break; }
+    if (!found) return 2;
+    checked = *found;
+    for (uint32_t profile = 2; profile <= 3; ++profile)
+        if (run_row(m, before, &checked, profile)) return 2;
+    checked.regs_after[0].reg = 0;
+    checked.regs_after[0].value = 0;
+    if (!run_row(m, before, &checked, 2) || !run_row(m, before, &checked, 3)) return 0;
+    fprintf(stderr, "wrong_expectation: add-post\n");
+    return 1;
+}
+
 
 /* ---- Final evidence audit (--audit) ------------------------------------ */
 
@@ -2662,12 +2691,13 @@ int main(int argc, char **argv)
     int wrong_movem_store_flag = argc == 2 && !strcmp(argv[1], "--wrong-movem-store");
     int wrong_bcc_word_flag = argc == 2 && !strcmp(argv[1], "--wrong-bcc-word");
     int wrong_move_post_disp_flag = argc == 2 && !strcmp(argv[1], "--wrong-move-post-disp");
+    int wrong_add_post_flag = argc == 2 && !strcmp(argv[1], "--wrong-add-post");
     int drop_form = argc == 2 && !strcmp(argv[1], "--drop-form");
     int dropped = -1;
     if (argc >= 2 && !strcmp(argv[1], "--audit")) return audit(argc, argv);
     CHECK(argc == 1 || expect_wrong || wrong_form || wrong_divs || wrong_tas || wrong_shift || drop_form || partial ||
           wrong_immediate || wrong_jsr || wrong_cmpw_flag || wrong_movem || wrong_movem_store_flag ||
-          wrong_bcc_word_flag || wrong_move_post_disp_flag);
+          wrong_bcc_word_flag || wrong_move_post_disp_flag || wrong_add_post_flag);
     other = malloc(sizeof(*other)); /* after the audit dispatch, which allocates its own */
     CHECK(other && jw_machine_create(&config, &m) == JW_OK);
     if (partial) return partial_commit(m, other);
@@ -2678,6 +2708,7 @@ int main(int argc, char **argv)
     if (wrong_movem_store_flag) return wrong_movem_store(m, other);
     if (wrong_bcc_word_flag) return wrong_bcc_word(m, other);
     if (wrong_move_post_disp_flag) return wrong_move_post_disp(m, other);
+    if (wrong_add_post_flag) return wrong_add_post(m, other);
     for (i = 0; i < sizeof(rows)/sizeof(rows[0]) && first_addx < 0; ++i)
         if (!strncmp(rows[i].name, "addx", 4)) first_addx = (int)i;
     CHECK(first_addx >= 0);

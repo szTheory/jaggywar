@@ -373,6 +373,18 @@ static int register_step(const jw_machine *m, jw_state *s, uint32_t op,
         *address_register(s,n)+=width==2 ? sign_extend_word(v) : v;
         return 1;
     }
+    /* ADD.W Dn,(An)+, PRM section 4 "ADD": the destination word is read
+     * through the bus, the source data register is added and the result is
+     * staged at the same address; An then steps by two. */
+    if (form==0xd140 && mode==EA_POST) {
+        const uint32_t mask=65535u;
+        *address=*address_register(s,r);
+        if (!jw_op_read(m,*address,2,&v,address)) return -1;
+        v=add_extend(s,s->d[n]&mask,v,mask);
+        if (!jw_op_write(writes,*address,2,v,address)) return -1;
+        *address_register(s,r)+=2;
+        return 1;
+    }
     /* The word forms and MULU/DIVU consume a word source. */
     uint32_t size=form==0x9000 || form==0xb000 || form==0xd000 ? 1u :
         (form&0x01c0)==0x0040 || (form&0x01c0)==0x00c0 ? 2u : 4u;
