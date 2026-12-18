@@ -563,13 +563,13 @@ this model does.
 | 38 | `MOVEI #n,Rd` | the next two words, low word first whatever D_END says | unchanged | TRM 104, 110 |
 | 39 | `LOADB (Ra),Rd` | byte at Ra; local RAM reads the aligned long | unchanged | TRM 37, 98, 103; low bits emulator policy |
 | 40 | `LOADW (Ra),Rd` | word at Ra; local RAM reads the aligned long | unchanged | TRM 37, 98, 103; low bits emulator policy |
-| 41 | `LOAD (Ra),Rd` | the aligned long at Ra | unchanged | TRM 103; low bits emulator policy |
+| 41 | `LOAD (Ra),Rd` | long at Ra; local RAM reads the aligned long | unchanged | TRM 103; low bits emulator policy |
 | 42 | `SAT32S Rd` | the accumulator's top 8 bits above Rd, clamped to signed 32 bits | Z, N, C cleared | TRM 99, 106; C emulator policy |
 | 43 | `LOAD (R14+n),Rd` | long at R14 + 4n | unchanged | TRM 103 |
 | 44 | `LOAD (R15+n),Rd` | long at R15 + 4n | unchanged | TRM 103 |
 | 45 | `STOREB Rd,(Ra)` | low byte of Rd to Ra; local RAM writes Rd to the aligned long | unchanged | TRM 37, 98, 107; low bits and store data emulator policy |
 | 46 | `STOREW Rd,(Ra)` | low word of Rd to Ra; local RAM writes Rd to the aligned long | unchanged | TRM 37, 98, 107; low bits and store data emulator policy |
-| 47 | `STORE Rd,(Ra)` | Rd to the aligned long at Ra | unchanged | TRM 107; low bits emulator policy |
+| 47 | `STORE Rd,(Ra)` | Rd to the long at Ra; local RAM writes Rd to the aligned long | unchanged | TRM 107; low bits emulator policy |
 | 48 | `MIRROR Rd` | reverses the bits | Z, N, C cleared | TRM 104; C emulator policy |
 | 49 | `STORE Rd,(R14+n)` | Rd to R14 + 4n; n is the first field | unchanged | TRM 107 |
 | 50 | `STORE Rd,(R15+n)` | Rd to R15 + 4n | unchanged | TRM 107 |
