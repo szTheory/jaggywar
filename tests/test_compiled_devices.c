@@ -31,6 +31,15 @@ static const row accepted[] = {
     {"move.l #0,D_CTRL", L(UINT32_C(0xf1a114), UINT32_C(0)), 0x2704},
 };
 
+/* The palette is present on every profile, so the diagnostic-profile refusal
+ * that applies to the development-only devices above does not apply here. A
+ * 32-bit write to the 16-bit palette is two word writes at the measured base
+ * address: the high word to the first entry and the low word to the second.
+ * MOVE.L sets N and Z from the longword and clears V and C. */
+static const row accepted_palette[] = {
+    {"move.l #$12345678,$F00400", {0x23fc, 0x1234, 0x5678, 0x00f0, 0x0400}, 5, 0, UINT32_C(0xf00400), 0x2700},
+};
+
 static const row refused[] = {
     {"move.l #0,BG", L(UINT32_C(0xf00058), UINT32_C(0)), 0},
     {"move.w #0,G_CTRL", W(UINT32_C(0xf02114), 0), 0},
@@ -39,6 +48,9 @@ static const row refused[] = {
     {"move.l #1,D_CTRL", L(UINT32_C(0xf1a114), UINT32_C(1)), 0},
     {"move.l #$80000000,G_CTRL", L(UINT32_C(0xf02114), UINT32_C(0x80000000)), 0},
     {"move.l #$80000000,D_CTRL", L(UINT32_C(0xf1a114), UINT32_C(0x80000000)), 0},
+    /* A byte write to the palette stays refused: the device is word-wide and
+     * the measured long form is the only wider access it accepts. */
+    {"move.b #0,$F00400", {0x13fc, 0x0000, 0x00f0, 0x0400}, 4, 0, UINT32_C(0xf00400), 0},
     {"move.w #0,$F00056", W(UINT32_C(0xf00056), 0), 0},
     {"move.w #0,$F0005A", W(UINT32_C(0xf0005a), 0), 0},
     {"move.l #0,$F02110", L(UINT32_C(0xf02110), UINT32_C(0)), 0},
@@ -51,6 +63,12 @@ static const row refused[] = {
     {"move.w BG,D0", {0x3039, 0x00f0, 0x0058}, 3, 0, UINT32_C(0xf00058), 0},
     {"move.l G_CTRL,D0", {0x2039, 0x00f0, 0x2114}, 3, 0, UINT32_C(0xf02114), 0},
     {"move.l D_CTRL,D0", {0x2039, 0x00f1, 0xa114}, 3, 0, UINT32_C(0xf1a114), 0},
+};
+
+/* The palette words an accepted long write stores: the high word at the base
+ * address and the low word at the next entry. */
+static struct { uint32_t address; uint16_t word[2]; } palette_writes[] = {
+    {UINT32_C(0xf00400), {0x1234, 0x5678}},
 };
 
 static void put_be32(uint8_t *out, uint32_t value)
@@ -94,6 +112,7 @@ static int check(const row *r, uint32_t profile, int accept)
     jw_advance_result result;
     jw_machine *machine = prepare(r, profile), *expected = malloc(sizeof(*expected));
     jw_status status;
+    size_t i;
     int ok = 0;
     if (!machine || !expected) goto done;
     memcpy(expected, machine, sizeof(*expected));
@@ -104,6 +123,13 @@ static int check(const row *r, uint32_t profile, int accept)
         ++expected->state.total_steps;
         ++expected->state.retired_instructions;
         ++expected->state.virtual_ticks;
+        for (i = 0; i < sizeof(palette_writes) / sizeof(palette_writes[0]); ++i) {
+            if (palette_writes[i].address != r->address) continue;
+            expected->devices.palette[((r->address - UINT32_C(0xf00400)) & 0x1ff) / 2] =
+                palette_writes[i].word[0];
+            expected->devices.palette[((r->address + 2 - UINT32_C(0xf00400)) & 0x1ff) / 2] =
+                palette_writes[i].word[1];
+        }
         ok = status == JW_OK && result.actual_steps == 1 && same_machine(expected, machine);
     } else {
         expected->state.fault = JW_FAULT_ADDRESS;
@@ -126,14 +152,28 @@ done:
     return ok;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     uint32_t profile;
     size_t i;
     int failed = 0;
+    if (argc == 2 && !strcmp(argv[1], "--wrong-palette-long")) {
+        /* The accepted long palette write against a wrong expectation: an
+         * implementation that stores only the low word loses the high word at
+         * the first entry. The correct expectation must hold on profiles 2 and
+         * 3 first, and the wrong one must not. */
+        const row *found = &accepted_palette[0];
+        if (!check(found, 2, 1) || !check(found, 3, 1)) return 2;
+        palette_writes[0].word[0] = 0;
+        if (check(found, 2, 1) || check(found, 3, 1)) return 0;
+        fprintf(stderr, "wrong_expectation: palette-long\n");
+        return 1;
+    }
     for (profile = 2; profile <= 4; ++profile) {
         for (i = 0; i < sizeof(accepted) / sizeof(accepted[0]); ++i)
             failed |= !check(&accepted[i], profile, 1);
+        for (i = 0; i < sizeof(accepted_palette) / sizeof(accepted_palette[0]); ++i)
+            failed |= !check(&accepted_palette[i], profile, 1);
         for (i = 0; i < sizeof(refused) / sizeof(refused[0]); ++i)
             failed |= !check(&refused[i], profile, 0);
     }
