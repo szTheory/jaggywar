@@ -214,6 +214,8 @@ static int cross_processor_refusal(void)
     CHECK(machine->state.fault_address == 0xf1a104u);
     CHECK(machine->state.fault_processor == JW_PROCESSOR_GPU);
     CHECK(machine->gpu.mtxc == 0);
+    CHECK(machine->dsp.mtxc == 0);
+    CHECK(machine->devices.tx[0] == 0 && machine->devices.tx[1] == 0);
     jw_machine_destroy(machine);
     return 0;
 }
