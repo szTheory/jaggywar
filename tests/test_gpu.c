@@ -615,14 +615,31 @@ static int gpu_fetch_refusals(void)
     return 0;
 }
 
-/* Every GPU register write the 68000 makes while the GPU runs faults and
- * changes no GPU field. */
+/* A 68000 long write the 68000 makes while the GPU runs is accepted and stops
+ * the GPU, clearing the execution state like the GPU's own stop. A pending
+ * delay slot and jump target are set first so the clear is observable. */
+static int accepted_running_stop(jw_machine *machine, uint32_t address, uint32_t value)
+{
+    machine->gpu.slot = 2;
+    machine->gpu.target = JW_GPU_RAM_BASE + 0x10u;
+    machine->gpu.last_ls = 1;
+    put_be(machine->ram + 0x2000, 2, PROBE_WRITE_LONG);
+    machine->state.pc = 0x2000;
+    machine->state.a[1] = address;
+    machine->state.d[0] = value;
+    return step(machine, 1) == JW_OK && machine->state.fault == JW_FAULT_NONE &&
+        machine->gpu.go == 0 && machine->gpu.pc == 0 && machine->gpu.slot == 0 &&
+        machine->gpu.target == 0 && machine->gpu.last_ls == 0 && machine->gpu.pc_set == 0;
+}
+
+/* A nonzero GPU register write the 68000 makes while the GPU runs faults and
+ * changes no GPU field; the measured zero G_CTRL write is accepted and stops
+ * the GPU. */
 static int running_refusals(void)
 {
     jw_machine *machine = running_gpu_machine();
     uint32_t first = 0, second = 0;
     CHECK(machine);
-    CHECK(refused(machine, PROBE_WRITE_LONG, JW_GPU_CTRL_ADDRESS, 0));
     CHECK(refused(machine, PROBE_WRITE_LONG, JW_GPU_CTRL_ADDRESS, 1));
     CHECK(refused(machine, PROBE_WRITE_LONG, JW_GPU_CTRL_ADDRESS, 2));
     CHECK(refused(machine, PROBE_WRITE_LONG, JW_GPU_END_ADDRESS, 0x00040004u));
@@ -632,6 +649,9 @@ static int running_refusals(void)
     CHECK(jw_devices_read(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, &first) == 1);
     CHECK(jw_devices_read(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, &second) == 1);
     CHECK(first == 0x2001u && second == first && machine->gpu.go == 1);
+    /* The measured zero long write while running is accepted and stops the GPU,
+     * clearing a pending delay slot and jump target. */
+    CHECK(accepted_running_stop(machine, JW_GPU_CTRL_ADDRESS, 0));
     jw_machine_destroy(machine);
     return 0;
 }
@@ -1108,6 +1128,25 @@ static int expect_wrong_single_go(void)
     return split && stored ? wrong_expectation("single-go") : 0;
 }
 
+/* The measured zero running write must stop the GPU and clear the execution
+ * state; the control expects the old refusal or a stale delay slot. */
+static int expect_wrong_ctrl_running_zero(void)
+{
+    jw_machine *machine = running_gpu_machine();
+    int wrong;
+    CHECK(machine);
+    machine->gpu.slot = 2;
+    machine->gpu.target = JW_GPU_RAM_BASE + 0x10u;
+    machine->gpu.last_ls = 1;
+    put_be(machine->ram + 0x2000, 2, PROBE_WRITE_LONG);
+    machine->state.pc = 0x2000;
+    machine->state.a[1] = JW_GPU_CTRL_ADDRESS;
+    machine->state.d[0] = 0;
+    wrong = step(machine, 1) == JW_GUEST_FAULT || machine->gpu.slot != 0;
+    jw_machine_destroy(machine);
+    return wrong ? 0 : wrong_expectation("ctrl-running-zero");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-result")) return expect_wrong_result();
@@ -1127,6 +1166,8 @@ int main(int argc, char **argv)
         return expect_wrong_go_split();
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-single-go"))
         return expect_wrong_single_go();
+    if (argc == 2 && !strcmp(argv[1], "--expect-wrong-ctrl-running-zero"))
+        return expect_wrong_ctrl_running_zero();
     if (argc != 1) return 2;
     return end_to_end_program() || g_ctrl_read() || g_ctrl_measured_stop() ||
         g_ctrl_control_bits() || cross_processor_refusal() ||

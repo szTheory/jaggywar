@@ -1049,7 +1049,8 @@ endif()
       "--expect-wrong-fault|fault" "--expect-wrong-half-order|half-order"
       "--expect-wrong-order|order" "--expect-wrong-isolation|isolation"
       "--expect-wrong-ctrl-refusal|ctrl-accept" "--expect-wrong-ctrl-read-back|ctrl-read-back"
-      "--expect-wrong-go-split|go-split" "--expect-wrong-single-go|single-go")
+      "--expect-wrong-go-split|go-split" "--expect-wrong-single-go|single-go"
+      "--expect-wrong-ctrl-running-zero|ctrl-running-zero")
     string(REPLACE "|" ";" control_parts "${control}")
     list(GET control_parts 0 control_mode)
     list(GET control_parts 1 control_marker)

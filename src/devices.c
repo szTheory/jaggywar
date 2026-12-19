@@ -166,13 +166,14 @@ int jw_devices_writable(const jw_machine *machine,uint32_t address,uint32_t widt
             if(address==JW_DSP_CTRL_ADDRESS) return idle && value<=1;
         }
         /* The GPU's end, flags, program counter and control registers. The
-         * 68000 may set them only while the GPU is stopped; a 68000 G_CTRL
-         * write while running faults, because only the GPU clears GPUGO. */
+         * 68000 may set them only while the GPU is stopped, except the measured
+         * zero long G_CTRL write, which is accepted while the GPU runs and
+         * stops it; a nonzero running write still faults. */
         if(width==4) {
             const int idle=!machine->gpu.go;
             if(address==JW_GPU_END_ADDRESS || address==JW_GPU_PC_ADDRESS) return idle;
             if(address==JW_GPU_FLAGS_ADDRESS) return idle && !value;
-            if(address==JW_GPU_CTRL_ADDRESS) return idle;
+            if(address==JW_GPU_CTRL_ADDRESS) return idle || value==0;
         }
         /* The GPU local RAM: the 32-bit write-only alias. A read, a narrower
          * write and an unaligned write fall through to refusal. */
@@ -279,9 +280,19 @@ void jw_devices_write(jw_machine *machine,jw_state *candidate,uint32_t address,u
     else if(address==JW_GPU_CTRL_ADDRESS) {
         /* GPUGO is the execution gate; the documented control bits are stored
          * for read-back. Assigning the whole value to go would start the GPU on
-         * a stop write such as the measured 0x00000008. */
+         * a stop write such as the measured 0x00000008. The measured zero long
+         * write while the GPU runs is accepted and stops it, clearing the
+         * execution state like the GPU's own stop so a stale delay slot cannot
+         * survive; a nonzero running write is refused above. */
         machine->gpu.go=value&1u;
         machine->gpu.ctrl=value&JW_GPU_CTRL_CONTROL_MASK;
+        if(value==0) {
+            machine->gpu.pc=0;
+            machine->gpu.slot=0;
+            machine->gpu.target=0;
+            machine->gpu.last_ls=0;
+            machine->gpu.pc_set=0;
+        }
     }
     else if(width==4 && !(address&3) && address>=JW_GPU_RAM_BASE &&
             address-JW_GPU_RAM_BASE<4u*JW_GPU_RAM_WORDS)

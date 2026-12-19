@@ -810,9 +810,10 @@ int jw_risc_step(jw_machine *machine, jw_risc *p)
                 r[reg2] = p->acc_hi & 0x80u ? p->acc_hi | 0xffffff00u : p->acc_hi;
             else goto bad_address;
         } else if (address == v->ctrl_address && !r[reg2]) {
-            /* Only the GPU clears GPUGO; the 68000 clear while running is
-             * refused above. Stopping at once, dropping a pending jump and
-             * clearing the program counter are emulator policy; on the
+            /* The GPU clears GPUGO by this store. The 68000's measured zero
+             * write while running is accepted by the device path and clears the
+             * same execution state. Stopping at once, dropping a pending jump
+             * and clearing the program counter are emulator policy; on the
              * hardware the counter is corrupted (p.110). A stop also clears
              * the fresh-G_PC flag, so a later start needs a new G_PC. */
             p->go = p->pc = p->slot = p->target = p->last_ls = 0;
