@@ -157,6 +157,67 @@ done:
     return ok;
 }
 
+/* The measured stop 4 reached the palette through the shared move_step path,
+ * not the MOVE.L #imm,abs.l special case. The setup writes a long to RAM and
+ * loads A0 with its address and A1 with the palette base; the measured
+ * MOVE.L (A0)+,(A1)+ then post-increments both registers by four. `high` and
+ * `low` are the two palette words the write must leave, so a wrong expectation
+ * (the negative control) fails. */
+static int check_move_step_palette(uint32_t profile, uint16_t high, uint16_t low)
+{
+    static const uint16_t program[] = {
+        0x23fc, 0x1234, 0x5678, 0x0000, 0x1800, /* move.l #$12345678,$1800 */
+        0x41f9, 0x0000, 0x1800,                 /* lea $1800,A0 */
+        0x43f9, 0x00f0, 0x0400,                 /* lea $F00400,A1 */
+        0x22d8,                                 /* move.l (A0)+,(A1)+ */
+    };
+    uint8_t image[32 + sizeof(program)] = {'J', 'G', 'D', '1', 0, 1, 0, 32};
+    jw_config config = {JW_API_VERSION, profile};
+    jw_input input = {{0, 0}};
+    jw_advance_result result;
+    jw_machine *machine = NULL, *expected = NULL;
+    size_t i;
+    int ok = 0;
+    put_be32(image + 8, profile);
+    put_be32(image + 12, ORIGIN);
+    put_be32(image + 16, ORIGIN);
+    put_be32(image + 20, UINT32_C(0x200000));
+    put_be32(image + 24, (uint32_t)sizeof(program));
+    for (i = 0; i < sizeof(program) / sizeof(program[0]); ++i) {
+        image[32 + 2 * i] = (uint8_t)(program[i] >> 8);
+        image[33 + 2 * i] = (uint8_t)program[i];
+    }
+    if (jw_machine_create(&config, &machine) != JW_OK ||
+        jw_machine_load(machine, image, 32 + sizeof(program)) != JW_OK ||
+        jw_machine_advance(machine, 3, &input, &result) != JW_OK ||
+        result.actual_steps != 3)
+        goto done;
+    expected = malloc(sizeof(*expected));
+    if (!expected) goto done;
+    memcpy(expected, machine, sizeof(*expected));
+    expected->state.pc = ORIGIN + (uint32_t)sizeof(program);
+    expected->state.sr = 0x2700;
+    expected->state.a[0] = UINT32_C(0x1804);
+    expected->state.a[1] = UINT32_C(0xf00404);
+    expected->devices.palette[0] = high;
+    expected->devices.palette[1] = low;
+    ++expected->state.total_steps;
+    ++expected->state.retired_instructions;
+    ++expected->state.virtual_ticks;
+    ok = jw_machine_advance(machine, 1, &input, &result) == JW_OK &&
+         result.actual_steps == 1 && same_machine(expected, machine);
+    if (!ok)
+        fprintf(stderr, "profile %u: move.l (A0)+,(A1)+ was not accepted (fault %d at $%06X, pc $%06X, sr $%04X)\n",
+                (unsigned)profile, machine ? (int)machine->state.fault : -1,
+                machine ? (unsigned)machine->state.fault_address : 0u,
+                machine ? (unsigned)machine->state.pc : 0u,
+                machine ? (unsigned)machine->state.sr : 0u);
+done:
+    jw_machine_destroy(machine);
+    free(expected);
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
     uint32_t profile;
@@ -169,8 +230,12 @@ int main(int argc, char **argv)
          * 3 first, and the wrong one must not. */
         const row *found = &accepted_palette[0];
         if (!check(found, 2, 1) || !check(found, 3, 1)) return 2;
+        if (!check_move_step_palette(2, 0x1234, 0x5678) ||
+            !check_move_step_palette(3, 0x1234, 0x5678)) return 2;
         palette_writes[0].word[0] = 0;
         if (check(found, 2, 1) || check(found, 3, 1)) return 0;
+        if (check_move_step_palette(2, 0, 0x5678) ||
+            check_move_step_palette(3, 0, 0x5678)) return 0;
         fprintf(stderr, "wrong_expectation: palette-long\n");
         return 1;
     }
@@ -179,6 +244,7 @@ int main(int argc, char **argv)
             failed |= !check(&accepted[i], profile, 1);
         for (i = 0; i < sizeof(accepted_palette) / sizeof(accepted_palette[0]); ++i)
             failed |= !check(&accepted_palette[i], profile, 1);
+        failed |= !check_move_step_palette(profile, 0x1234, 0x5678);
         for (i = 0; i < sizeof(refused) / sizeof(refused[0]); ++i)
             failed |= !check(&refused[i], profile, 0);
     }
