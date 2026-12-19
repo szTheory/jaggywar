@@ -792,18 +792,18 @@ The DSP interpreter is one `jw_risc` type with a `uint32_t variant` field:
 both instances, and `jw_machine` holds a second `jw_risc gpu` by value beside
 the DSP. The GPU instance owns 1024 longs of local RAM from `0xF03000`; its
 register route covers the control registers at `0xF02100` and local RAM. The
-matrix, modulo and divide registers are not decoded on the GPU this phase.
+matrix, modulo and divide registers are not decoded on the GPU.
 
 The shared rules — delay slots, the atomic jump, `MOVEI`, `MMULT` and `IMULTN`
 sequences, and the 40-bit accumulator — stay in one implementation. Per-variant
 behavior is carried by two 64-row opcode tables and a static variant descriptor.
 The static descriptor supplies the local-RAM window, the delay-slot refusal set
-(opcode numbers 18, 38, 51, 52, 53 and 54), the condition mask, the flag layout
-and the fault processor. Bank selection is shared instance state, not a table
-lookup: `p->imask || !p->regpage ? p->r : p->bank1`. The opcode tables carry
-declarative flag, register-field and immediate-rule columns; the shared rows
-still execute through the one switch, and the GPU's six rule columns are not
-consumed until Phase 43.
+(opcode numbers 18, 38, 51, 52, 53 and 54 for the DSP, and 38, 51, 52 and 53
+for the GPU), the condition mask, the flag layout and the fault processor. Bank
+selection is shared instance state, not a table lookup: `p->imask || !p->regpage
+? p->r : p->bank1`. The opcode tables carry declarative flag, register-field and
+immediate-rule columns; the shared rows execute through the one switch, and the
+GPU's handler column states which rows are shared.
 
 Six opcode numbers name a different instruction on each variant:
 
@@ -816,10 +816,9 @@ Six opcode numbers name a different instruction on each variant:
 | 62 | none | `SAT24` |
 | 63 | `ADDQMOD` | `PACK`/`UNPACK` |
 
-Until Phase 43 implements them, the six GPU rows fault
-`JW_FAULT_UNSUPPORTED_OPCODE` with `JW_PROCESSOR_GPU` and change nothing else.
-Phase 42 now implements the 68000-side GPU register route, the GPU start/stop
-policy and the GPU tick; see [Profile 5 GPU](#profile-5-gpu).
+The six GPU rows fault `JW_FAULT_UNSUPPORTED_OPCODE` with `JW_PROCESSOR_GPU` and
+change nothing else. The 68000-side GPU register route, the GPU start/stop policy
+and the GPU tick are described under [Profile 5 GPU](#profile-5-gpu).
 
 The flag writer is variant-aware. The GPU `G_FLAGS` layout stores Z, C and N in
 bits 0–2, IMASK in bit 3, INT_ENA0–4 in bits 4–8, INT_CLR0–4 in bits 9–13,
@@ -836,8 +835,8 @@ behavior tables drift, and the hard rules above are already shared. A
 `src/gpu.c` split remains a mechanical refactor if the variant logic outgrows
 the file.
 
-The split is revisited at the end of Phase 43, after the GPU-only handlers and
-the GPU bus land, against these criteria:
+The split was revisited at Phase 43's close, after the GPU subset and its bus
+landed, against these criteria:
 
 1. GPU-only handlers plus the GPU bus and register decode exceed about 250 lines
    in `src/dsp.c`.
@@ -851,62 +850,108 @@ the GPU bus land, against these criteria:
 6. The behavior table can no longer map one table to one file.
 
 Measured before the seam: `src/dsp.c` 625 lines, 71 `case` labels, 6 differing
-opcode numbers and 58 shared rows of 64. After the seam it is 861 lines with the
-same 71 `case` labels. The seam added an estimated 120–180 lines of descriptor,
-table and dispatch and about 8.6 KB to `jw_machine` (a second 8.5 KB RISC
-instance) against about 2.6 MB. None of the six criteria is met.
+opcode numbers and 58 shared rows of 64. After the seam it was 861 lines with the
+same 71 `case` labels. At Phase 43's close it is 892 lines with 74 `case` labels
+and one variant-conditional path outside the row lookup and dispatch (the
+variant-aware flags writer). The GPU adds no GPU-only handler code: the six
+GPU-only opcodes fault by table, and the GPU bus and register decode live in
+`src/devices.c`. Criterion 4 is now met, with 15 shared rows of 64 because the
+GPU subset shares only its 15 rows. The other five criteria stay unmet: the file
+is below 900 lines, the switch has fewer than 85 `case` labels, one variant path
+is below three, the descriptor still expresses the fetch and decode shape, and
+one table still maps to one file. The shared switch is unchanged and no second
+interpreter exists, so the shared core stays in `src/dsp.c`. A later phase
+reconsiders the split if GPU-only handlers are added.
 
 ## Profile 5 GPU
 
-Profile 5 runs the shared RISC instruction set on the GPU as well as the
-[DSP](#profile-5-dsp), except the rows that need the DSP-only matrix and divide
-registers. A guest writes a program into GPU local RAM, sets `G_END`,
-a zero `G_FLAGS` and a fresh `G_PC`, then writes 1 to `G_CTRL`. The GPU runs
-before the DSP in the fixed tick and may stop itself by storing 0 to `G_CTRL`.
-This works with or without a cartridge handoff. Profiles 1 to 4 cannot start
-the GPU; on those profiles a zero `G_CTRL` write is accepted and discarded as
-before.
+Profile 5 runs exactly 15 GPU instructions on the shared RISC core: `MOVEI`,
+`MOVEQ`, `MOVE`, `ADD`/`ADDQ`, `SUB`/`SUBQ`, `CMP`/`CMPQ`, `JR`/`JUMP` with their
+conditions and delay slot, `LOAD` and `STORE` long, `NOP`, `MOVE PC` and the
+`G_CTRL` stop store. Every other opcode faults `JW_FAULT_UNSUPPORTED_OPCODE` as
+`JW_PROCESSOR_GPU` and changes nothing but the fault record. A guest writes a
+program into GPU local RAM, sets `G_END`, a zero `G_FLAGS` and a fresh `G_PC`,
+then writes 1 to `G_CTRL`. The GPU runs before the DSP in the fixed tick and may
+stop itself by storing 0 to `G_CTRL`. Results are read from main RAM. This works
+with or without a cartridge handoff. Profiles 1 to 4 cannot start the GPU; on
+those profiles a zero `G_CTRL` write is accepted and discarded as before.
 
-The GPU executes only the shared RISC rows this phase. The six GPU-only opcodes
-listed under [Shared RISC core](#shared-risc-core-v015) fault
-`JW_FAULT_UNSUPPORTED_OPCODE` as `JW_PROCESSOR_GPU` until Phase 43. Because the
-GPU cannot configure the matrix and divide registers, the shared `MMULT` faults
-`JW_FAULT_UNSUPPORTED_OPCODE` on the GPU, and `DIV` stays in its integer mode
-with no remainder read, until Phase 43. DMAEN, the GPU interrupt enables and
-latch clears, and the blitter registers are refused from both processors and
-change nothing but the fault record. The DSP's transmit registers are writable
-from the 68000 and the DSP, and the DSP writes its own matrix, modulo and divide
-registers directly.
+The GPU manual pages were not re-read while this table was written. A row that
+depends on assumption A1, A2, A3 or A4 is labelled policy and names the
+assumption and its rationale; no GPU-specific manual page is claimed. A source
+row cites the DSP table's page because the shared handler is the same code.
 
-The GPU register route covers the control registers and local RAM. `G_END`,
-`G_PC`, `G_FLAGS` and `G_CTRL` are 32-bit words; local RAM is the 16-bit view at
-`0xF03000` and the 32-bit write-only alias at `0xF0B000`. The matrix, modulo and
-divide registers are refused from the GPU for now. Rows are in the
-[profile-5 register table](#profile-5-tom-time-base).
+### Registers
 
-### Starting, stopping and scheduling
+The GPU registers are written and read as 32-bit long words. The last column is
+what this model does; where it is narrower than the manual, that is emulator
+policy.
 
-The guest writes `G_PC`, then writes 1 to `G_CTRL`. A start without a fresh
-`G_PC` faults `JW_FAULT_STATUS` at `0xF02110`; a start whose `G_END` lacks
-`BIG_INSTR` in either half faults `JW_FAULT_STATUS` at `0xF0210C`. While
-`GPUGO` is set, each work step runs up to 9 GPU instructions after the 68000
-action and before the DSP. The GPU stops when it stores 0 to `G_CTRL`; the stop
-is immediate, its program counter becomes 0, a pending jump is dropped and the
-fresh-`G_PC` flag is cleared, so write `G_PC` again before the next start. This
-is emulator policy. A stopped 68000 idles for as long as the GPU runs. The
-count and the order are emulator policy, not GPU timing, so a guest should poll
-`G_CTRL` and not count steps.
+| Register | Manual access | This emulator |
+|---|---|---|
+| `G_FLAGS` `0xF02100` | control register read and write | Emulator policy: the GPU loads `flags \| IMASK \| REGPAGE`; a GPU store accepts only Z, C, N, IMASK and REGPAGE (`0x400f`), so INT_ENA0–4, INT_CLR0–4 and DMAEN fault. The 68000 may write 0 while the GPU is stopped, which clears the flags, IMASK and REGPAGE; a 68000 read faults. |
+| `G_END` `0xF0210C` | write only | Emulator policy: any value is accepted while the GPU is stopped and it is checked when the GPU fetches; `BIG_INSTR` must be set in both halves. |
+| `G_PC` `0xF02110` | read and write | Emulator policy: writable while the GPU is stopped only; a read faults because the pipeline value is not modeled. |
+| `G_CTRL` `0xF02114` | read and write | Emulator policy: a read gives `0x00002000` plus `GPUGO` in bit 0; the 68000 may write 0 or 1 while the GPU is stopped and nothing while it runs; only the GPU's own store of 0 stops it. |
+| Local RAM `0xF03000`–`0xF03FFF` | local read and write memory | The 68000 reads and writes long words on a long boundary, while the GPU is stopped or running. |
+| Local-RAM alias `0xF0B000`–`0xF0BFFF` | — | Emulator policy: a 32-bit write-only view of the same local RAM. |
 
-The GPU-side `G_FLAGS` load returns `flags | IMASK | REGPAGE`, mirroring the
-DSP's `D_FLAGS` read, so a handler can save and restore the flags it can change.
-A GPU-side `G_FLAGS` store accepts only Z, C, N, IMASK and REGPAGE (`0x400f`);
-INT_ENA0–4, INT_CLR0–4 and DMAEN fault until Phase 43. The 68000-side `G_FLAGS`
-read faults.
+A 68000 access the table does not allow faults the 68000 instruction and changes
+nothing but the fault record.
 
-There is no call to inspect GPU registers: a guest copies its results to main
-RAM, where `jw_machine_read_ram` can read them.
+### Memory the GPU reaches
 
-### Open cases and how they are settled
+| Target | GPU loads and stores |
+|---|---|
+| Local RAM `0xF03000`–`0xF03FFF` | `LOAD` and `STORE` long; emulator policy ignores the low two address bits, so every width reads or writes the aligned long. |
+| Main DRAM `0x000000`–`0x1FFFFF` | Long reads and writes on a long boundary. No mirrors. |
+| Cartridge `0x800000`–`0x9FFFFF`, with a handoff | Long reads; a store faults. |
+| `G_FLAGS` | Long load and store. |
+| `G_CTRL` | Long store of 0, which stops the GPU. |
+| Matrix, modulo and divide registers `0xF02104`, `0xF02108`, `0xF0211C` and the DSP block | Refused: a load or store faults the GPU. |
+
+Everything else, the wave table ROM, TOM, the joystick ports and every other
+register among them, faults.
+
+### Instructions
+
+The GPU executes exactly these 15 rows through the one shared switch. The word
+uses the DSP's 16-bit split: the opcode in bits 15–10, a first field in bits 9–5
+and a second field in bits 4–0. `Rs` and `Ra` are named by the first field, `Rd`
+by the second; `n` is the first field read as a number. Z and N come from the
+32-bit result unless stated.
+
+| Opcode | Syntax | Effect | Flags | Basis |
+|---|---|---|---|---|
+| 0 | `ADD Rs,Rd` | Rd + Rs | Z, N, C carry | A4 policy: shared DSP handler; DSP table cites TRM 100, GPU page not re-read |
+| 2 | `ADDQ n,Rd` | Rd + n, n from 1 to 32 | Z, N, C carry | A4 policy: shared DSP handler; DSP table cites TRM 101, GPU page not re-read |
+| 4 | `SUB Rs,Rd` | Rd - Rs | Z, N, C borrow | A4 policy: shared DSP handler; DSP table cites TRM 107, GPU page not re-read |
+| 6 | `SUBQ n,Rd` | Rd - n, n from 1 to 32 | Z, N, C borrow | A4 policy: shared DSP handler; DSP table cites TRM 108, GPU page not re-read |
+| 30 | `CMP Rs,Rd` | Rd - Rs; Rd unchanged | Z, N, C borrow | A4 policy: shared DSP handler; DSP table cites TRM 102, GPU page not re-read |
+| 31 | `CMPQ n,Rd` | Rd - n, n from -16 to 15; Rd unchanged | Z, N, C borrow | A4 policy: shared DSP handler; DSP table cites TRM 102, GPU page not re-read |
+| 34 | `MOVE Rs,Rd` | Rs to Rd | unchanged | A4 policy: shared DSP handler; DSP table cites TRM 104, GPU page not re-read |
+| 35 | `MOVEQ n,Rd` | n from 0 to 31 | unchanged | A4 policy: shared DSP handler; DSP table cites TRM 104, GPU page not re-read |
+| 38 | `MOVEI #n,Rd` | the next two words, low word first | unchanged | A4 policy: shared DSP handler; DSP table cites TRM 104 and 110, GPU page not re-read |
+| 41 | `LOAD (Ra),Rd` | long at Ra | unchanged | A4 policy: shared DSP handler; DSP table cites TRM 103, GPU page not re-read |
+| 47 | `STORE Rd,(Ra)` | Rd to the long at Ra | unchanged | A4 policy: shared DSP handler; DSP table cites TRM 107, GPU page not re-read |
+| 51 | `MOVE PC,Rd` | address of this instruction | unchanged | A4 policy: shared DSP handler; DSP table cites TRM 104, GPU page not re-read |
+| 52 | `JUMP cc,(Ra)` | jump to the address in Ra | unchanged | A4 policy: shared DSP handler; DSP table cites TRM 39–41 and 103, GPU page not re-read |
+| 53 | `JR cc,offset` | relative jump | unchanged | A4 policy: shared DSP handler; DSP table cites TRM 39–41 and 103, GPU page not re-read |
+| 57 | `NOP` | nothing | unchanged | A4 policy: shared DSP handler; DSP table cites TRM 105, GPU page not re-read |
+
+### Not supported
+
+| Surface | This emulator |
+|---|---|
+| The other 49 opcode numbers | Fault `JW_FAULT_UNSUPPORTED_OPCODE` as `JW_PROCESSOR_GPU`; nothing else changes. |
+| GPU-only opcodes `SAT8`, `SAT16`, `SAT24`, `PACK`/`UNPACK`, `LOADP`, `STOREP` (32, 33, 42, 48, 62, 63) | Included in the 49; each faults as the GPU. |
+| GPU interrupts | Not modeled; a `G_FLAGS` store of INT_ENA or INT_CLR faults. |
+| GPU single-step | Not modeled. |
+| Blitter execution | Not modeled. |
+| External-RAM execution | Not modeled; the GPU fetches only its local RAM. |
+| Matrix and divide registers | Refused from the GPU; `MMULT` (54) and `DIV` (21) are outside the subset and fault by table. |
+
+### Policy and open cases
 
 The manuals leave these open or the model chooses a narrower contract. None is
 checked on hardware, and a program meant for hardware should not rely on any of
@@ -914,13 +959,50 @@ them.
 
 | Case | This model |
 |---|---|
-| 16-bit local-RAM half order | Policy: offset 0 is the high half and offset 2 the low half, the order `BIG_INSTR` fetches; the 32-bit alias is the preferred load path. |
-| `G_PC` read | Policy: faults, because the pipeline value is not modeled. |
-| 68000 `G_CTRL` write of 1 while running | Fault. Only the GPU clears `GPUGO`; a 68000 write of any value while running faults. |
-| GPU store to `G_END` or `G_PC` | Fault. The GPU changes those registers only through the 68000-side route. |
-| GPU `G_FLAGS` store mask | Policy: `0x400f` accepts Z, C, N, IMASK and REGPAGE; INT_ENA, INT_CLR and DMAEN fault until Phase 43. |
-| GPU-side `G_FLAGS` read against the 68000-side read fault | Policy: the GPU loads `flags \| IMASK \| REGPAGE`; the 68000 read faults. |
-| `G_END` value at reset | Policy: zero, so a start without writing `G_END` faults. |
+| Reset values | Policy: registers, flags, local RAM and the control state are zero; the variant tag is set. |
+| `G_END` and BIG_INSTR | Policy: a start with `BIG_INSTR` missing from either half faults `JW_FAULT_STATUS` at `G_END`. |
+| PC and stop rules | Policy: a start without a fresh `G_PC` faults `JW_FAULT_STATUS` at `G_PC`; a stop is immediate, clears `GPUGO`, `G_PC` and the fresh-`G_PC` flag, and drops a pending jump. |
+| Accepted widths | Policy: registers are long words; local RAM is long-aligned at every width; main DRAM is long; the 16-bit view is read-only. |
+| Local-RAM low bits and half order | Policy: the low two address bits are ignored; offset 0 is the high half and offset 2 the low half, the order `BIG_INSTR` fetches. |
+| Undefined flags | Not applicable: every opcode whose flags the manual leaves undefined is outside the subset and faults before it executes. |
+| `DMAEN` refusal | Policy: a `G_FLAGS` store of DMAEN (0x8000) or an INT_ENA/INT_CLR bit faults; the accepted mask is `0x400f`. |
+| 68000 access rules | Policy: the 68000 reads and writes local RAM, writes 0 to `G_FLAGS` and 0 or 1 to `G_CTRL` while stopped, and faults on any other access. |
+| Quick field 0 in `ADDQ`, `SUBQ` | Policy: 32. |
+| `CMPQ` with a negative field | A3 policy: the field is sign-extended and C is the unsigned borrow after sign extension (`n > Rd`), not a signed comparison; use N for the signed relation. The GPU page was not re-read. |
+| Delay-slot set | A2 policy: `MOVEI` (38), `MOVE PC` (51), `JUMP` (52) and `JR` (53) may not run in a delay slot; the MAC and `MMULT` entries of the manual's list are outside the subset and fault by table. The GPU page was not re-read. |
+| Condition set | A1 policy: the DSP's conditions — 0, 1, 2, 4, 5, 6, 8, 9, 10, 20, 21, 22, 24, 25, 26 and 31; every reserved code faults. The GPU page was not re-read. |
+| `NOP` fields | Policy: a nonzero unused field faults `JW_FAULT_UNSUPPORTED_OPCODE`. |
+| `MOVEI` extension fault | Policy: data words outside local RAM fault `JW_FAULT_ADDRESS` at the instruction, with the opcode valid. |
+| Matrix and divide refusal | Policy: the GPU cannot reach the matrix, modulo or divide registers; `MMULT` and `DIV` fault by table. |
+| Cartridge rules | Policy: with a handoff the GPU reads the cartridge; a store faults. |
+| Quantum and tick order | Policy: up to 9 GPU instructions per work step, after the 68000 action and before the DSP. |
+| Instruction basis | A4 policy: each instruction row's basis is the shared DSP handler and the DSP table's cited page; the GPU manual pages were not re-read while this table was written. |
+
+### GPU faults
+
+A GPU fault is reported in the same record as a 68000 or DSP fault, with
+`jw_state.fault_processor` set to `JW_PROCESSOR_GPU`. `fault_pc` is the address of
+the instruction, and `fault_opcode` is its word when `fault_opcode_valid` is set.
+
+| Cause | `fault` | `fault_address` | Opcode valid |
+|---|---|---|---|
+| BIG_INSTR missing from either half of `G_END` | `JW_FAULT_STATUS` | `0xF0210C` | no |
+| Start without a fresh `G_PC` | `JW_FAULT_STATUS` | `0xF02110` | no |
+| Program counter odd or outside local RAM | `JW_FAULT_ADDRESS` | the program counter | no |
+| `MOVEI` data words outside local RAM | `JW_FAULT_ADDRESS` | the instruction | yes |
+| A load or store to an address not listed above, a cartridge store, or a misaligned or wrong-width access | `JW_FAULT_ADDRESS` | the data address | yes |
+| Refused `G_FLAGS` value, or a nonzero `G_CTRL` store | `JW_FAULT_ADDRESS` | the register | yes |
+| An opcode outside the 15-row subset, a reserved condition, a nonzero unused field | `JW_FAULT_UNSUPPORTED_OPCODE` | the instruction | yes |
+| `MOVEI`, `MOVE PC`, `JUMP` or `JR` in a delay slot | `JW_FAULT_UNSUPPORTED_OPCODE` | the instruction | yes |
+
+The call returns `JW_GUEST_FAULT`. The work step in which the fault occurs
+counts, including its 68000 action, but the devices do not tick in it. Earlier
+GPU instructions keep their effects and the faulting one changes nothing. The
+fault persists until reset or load.
+
+There is no call to inspect GPU registers: a guest copies its results to main
+RAM, where `jw_machine_read_ram` can read them. `tests/test_gpu_ops.c`,
+`tests/test_gpu.c` and `tests/test_risc_seam.c` cover this section.
 
 ## Operation postconditions
 
