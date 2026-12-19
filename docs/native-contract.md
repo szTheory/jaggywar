@@ -908,7 +908,7 @@ nothing but the fault record.
 | Cartridge `0x800000`–`0x9FFFFF`, with a handoff | Long reads; a store faults. |
 | `G_FLAGS` | Long load and store. |
 | `G_CTRL` | Long store of 0, which stops the GPU. |
-| Matrix, modulo and divide registers `0xF02104`, `0xF02108`, `0xF0211C` and the DSP block | Refused: a load or store faults the GPU. |
+| `G_MTXC` `0xF02104`, `G_MTXA` `0xF02108`, `G_HIDATA` `0xF02118`, `G_REMAIN` `0xF0211C`, and the DSP block | Refused: a load or store faults the GPU. |
 
 Everything else, the wave table ROM, TOM, the joystick ports and every other
 register among them, faults.
