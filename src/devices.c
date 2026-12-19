@@ -115,8 +115,14 @@ int jw_devices_read(const jw_machine *machine,const jw_state *candidate,uint32_t
     }
     /* TRM rev. 8 "External CPU Access": the GPU local RAM is 16-bit read/write
      * at 0xf03000. Offset 0 is the high half and offset 2 the low half, the
-     * order BIG_INSTR fetches in. A long read here is not the documented
-     * external view and stays refused. */
+     * order BIG_INSTR fetches in. The measured 32-bit read at this view returns
+     * the whole aligned long; it is accepted only when the address and its four
+     * bytes are inside the 4 KiB window, so the last long is 0xf03ffc. */
+    if(width==4 && !(address&3) && address>=JW_GPU_RAM_BASE &&
+       address-JW_GPU_RAM_BASE<4u*JW_GPU_RAM_WORDS &&
+       machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM) {
+        *value=machine->gpu.ram[(address-JW_GPU_RAM_BASE)/4u];return 1;
+    }
     if(width==2 && !(address&1) && address>=JW_GPU_RAM_BASE &&
        address-JW_GPU_RAM_BASE<4u*JW_GPU_RAM_WORDS &&
        machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM) {
@@ -175,7 +181,7 @@ int jw_devices_writable(const jw_machine *machine,uint32_t address,uint32_t widt
         /* The measured 32-bit write at the 16-bit external view: two word
          * cycles at the base and the next word. Accepted only when aligned and
          * wholly inside the 4 KiB window; the last long is 0xf03ffc. The read
-         * at this view is a separate stop and stays refused. */
+         * at this view is pinned by the matching read branch. */
         if(width==4 && !(address&3) && address>=JW_GPU_RAM_BASE &&
            address-JW_GPU_RAM_BASE<4u*JW_GPU_RAM_WORDS) return 1;
         /* The 16-bit external view at 0xf03000: even addresses only. The last

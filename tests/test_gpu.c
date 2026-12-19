@@ -347,9 +347,9 @@ static int local_ram_view(void)
           value == 0x9abcu);
     CHECK(jw_devices_read(machine, &machine->state, JW_GPU_RAM_BASE + 2, 2, &value) == 1 &&
           value == 0xdef0u);
-    /* The measured 32-bit write at the 16-bit view stores the whole long: the
-     * aligned base and its four bytes must stay inside the window. The long
-     * read at this view is a separate stop and stays refused. */
+    /* The measured 32-bit write at the 16-bit view stores the whole long, and
+     * the measured 32-bit read returns it: the aligned base and its four bytes
+     * must stay inside the window. */
     CHECK(jw_devices_writable(machine, JW_GPU_RAM_BASE, 4, 0x13572468u) == 1);
     jw_devices_write(machine, &machine->state, JW_GPU_RAM_BASE, 4, 0x13572468u);
     CHECK(machine->gpu.ram[0] == 0x13572468u);
@@ -360,7 +360,11 @@ static int local_ram_view(void)
     CHECK(!jw_devices_writable(machine, JW_GPU_RAM_BASE + 2, 4, 0));
     CHECK(!jw_devices_writable(machine, last, 4, 0));
     CHECK(jw_devices_writable(machine, last - 4u, 4, 0) == 1);
-    CHECK(jw_devices_read(machine, &machine->state, JW_GPU_RAM_BASE, 4, &value) == 0);
+    CHECK(jw_devices_read(machine, &machine->state, JW_GPU_RAM_BASE, 4, &value) == 1 &&
+          value == 0x13572468u);
+    CHECK(!jw_devices_read(machine, &machine->state, JW_GPU_RAM_BASE + 2, 4, &value));
+    CHECK(!jw_devices_read(machine, &machine->state, last, 4, &value));
+    CHECK(jw_devices_read(machine, &machine->state, last - 4u, 4, &value) == 1);
     CHECK(jw_devices_read(machine, &machine->state, JW_GPU_RAM_ALIAS, 4, &value) == 0);
     CHECK(jw_devices_read(machine, &machine->state, JW_GPU_RAM_ALIAS, 2, &value) == 0);
     CHECK(!jw_devices_writable(machine, JW_GPU_RAM_BASE, 1, 0));
@@ -1127,7 +1131,8 @@ int main(int argc, char **argv)
     return end_to_end_program() || g_ctrl_read() || g_ctrl_measured_stop() ||
         g_ctrl_control_bits() || cross_processor_refusal() ||
         gpu_matrix_register_refusal() ||
-        local_ram_view() || cpu_read_faults(JW_GPU_RAM_BASE) ||
+        local_ram_view() || cpu_read_faults(JW_GPU_RAM_BASE + 2) ||
+        cpu_read_faults(JW_GPU_RAM_ALIAS) ||
         cpu_read_faults(JW_GPU_PC_ADDRESS) || gpu_flags_store() ||
         gpu_flags_load() || gpu_bus_refusals() || gpu_fetch_refusals() ||
         running_refusals() ||
