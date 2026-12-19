@@ -561,7 +561,7 @@ static int same_step_start(void)
 
 /* The GPU runs before the DSP in the fixed tick: both store to main RAM 0x3000
  * and the DSP's value wins, while the GPU's second address keeps its own. */
-static int dsp_gpu_order(void)
+static int run_order_pair(uint32_t *at3000, uint32_t *at3004)
 {
     static const uint16_t gpu_program_words[] = {
         0x9801, 0x3000, 0x0000,  /* MOVEI #0x3000,R1 */
@@ -583,7 +583,6 @@ static int dsp_gpu_order(void)
     };
     jw_machine *machine = loaded_machine();
     jw_advance_result result;
-    uint32_t at3000 = 0, at3004 = 0;
     CHECK(machine);
     poke_words(&machine->gpu, JW_GPU_RAM_BASE, gpu_program_words, COUNT(gpu_program_words));
     poke_words(&machine->dsp, JW_DSP_RAM_BASE, dsp_program_words, COUNT(dsp_program_words));
@@ -596,9 +595,17 @@ static int dsp_gpu_order(void)
     machine->dsp.go = 1;
     CHECK(jw_machine_advance(machine, 1, &no_input, &result) == JW_OK);
     CHECK(machine->gpu.go == 0 && machine->dsp.go == 0);
-    CHECK(ram_long(machine, 0x3000, &at3000) && at3000 == 0x2222u);
-    CHECK(ram_long(machine, 0x3004, &at3004) && at3004 == 0x1111u);
+    CHECK(ram_long(machine, 0x3000, at3000) && ram_long(machine, 0x3004, at3004));
     jw_machine_destroy(machine);
+    return 0;
+}
+
+static int dsp_gpu_order(void)
+{
+    uint32_t at3000 = 0, at3004 = 0;
+    CHECK(run_order_pair(&at3000, &at3004) == 0);
+    CHECK(at3000 == 0x2222u);
+    CHECK(at3004 == 0x1111u);
     return 0;
 }
 
@@ -728,8 +735,107 @@ static int cleared_fault_keeps_68000_label(void)
     return 0;
 }
 
-int main(void)
+/* Negative controls: each runs a real check against one wrong expectation. The
+ * control returns 0 when the wrong expectation holds (the bug is present) and
+ * exits 1 with its marker when the correct code rejects it. */
+static int wrong_expectation(const char *marker)
 {
+    fprintf(stderr, "wrong_expectation: %s\n", marker);
+    return 1;
+}
+
+/* The old result: input 5 plus 7 read back as 0x0d. */
+static int expect_wrong_result(void)
+{
+    uint32_t value = 0;
+    if (run_gpu_guest(&value) != 0) return 2;
+    return value == 0x0du ? 0 : wrong_expectation("result");
+}
+
+/* A start without a fresh G_PC must fault; the control expects it to succeed. */
+static int expect_wrong_start_policy(void)
+{
+    jw_machine *machine = running_gpu_machine();
+    int started;
+    CHECK(machine);
+    machine->gpu.pc_set = 0;
+    started = step(machine, 1) == JW_OK;
+    jw_machine_destroy(machine);
+    return started ? 0 : wrong_expectation("start-policy");
+}
+
+/* A GPU fault must name the GPU; the control expects processor 0 or 1. */
+static int expect_wrong_fault(void)
+{
+    jw_machine *machine = loaded_machine();
+    int faulted;
+    uint32_t processor;
+    CHECK(machine);
+    machine->gpu.data_org = 0x00040004u;
+    machine->gpu.pc = JW_GPU_RAM_BASE;
+    machine->gpu.pc_set = 1;
+    machine->gpu.go = 1;
+    machine->gpu.r[1] = 0xf1a104u;
+    machine->gpu.r[2] = 0x1234u;
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE, 0xbc22u); /* STORE R2,(R1) */
+    faulted = jw_risc_step(machine, &machine->gpu) == 0;
+    processor = machine->state.fault_processor;
+    jw_machine_destroy(machine);
+    if (!faulted) return 2;
+    return processor != JW_PROCESSOR_GPU ? 0 : wrong_expectation("fault");
+}
+
+/* The old half order: offset 0 is the low half. */
+static int expect_wrong_half_order(void)
+{
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    int swapped;
+    CHECK(machine);
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    jw_devices_write(machine, &machine->state, JW_GPU_RAM_BASE, 2, 0x1234);
+    jw_devices_write(machine, &machine->state, JW_GPU_RAM_BASE + 2, 2, 0x5678);
+    swapped = machine->gpu.ram[0] == 0x56781234u;
+    jw_machine_destroy(machine);
+    return swapped ? 0 : wrong_expectation("half-order");
+}
+
+/* The old order: the GPU's value wins at 0x3000 instead of the DSP's. */
+static int expect_wrong_order(void)
+{
+    uint32_t at3000 = 0, at3004 = 0;
+    if (run_order_pair(&at3000, &at3004) != 0) return 2;
+    return at3000 == 0x1111u ? 0 : wrong_expectation("order");
+}
+
+/* The old isolation: two machines with different GPU RAM compare equal. */
+static int expect_wrong_isolation(void)
+{
+    static guest g;
+    jw_machine *a = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    jw_machine *b = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    int equal;
+    build_gpu_polling(&g);
+    CHECK(a && b && load(a, &g) && load(b, &g));
+    a->gpu.ram[0] = 1;
+    b->gpu.ram[0] = 2;
+    equal = same_machine(a, b);
+    jw_machine_destroy(a);
+    jw_machine_destroy(b);
+    return equal ? 0 : wrong_expectation("isolation");
+}
+
+int main(int argc, char **argv)
+{
+    if (argc == 2 && !strcmp(argv[1], "--expect-wrong-result")) return expect_wrong_result();
+    if (argc == 2 && !strcmp(argv[1], "--expect-wrong-start-policy"))
+        return expect_wrong_start_policy();
+    if (argc == 2 && !strcmp(argv[1], "--expect-wrong-fault")) return expect_wrong_fault();
+    if (argc == 2 && !strcmp(argv[1], "--expect-wrong-half-order"))
+        return expect_wrong_half_order();
+    if (argc == 2 && !strcmp(argv[1], "--expect-wrong-order")) return expect_wrong_order();
+    if (argc == 2 && !strcmp(argv[1], "--expect-wrong-isolation"))
+        return expect_wrong_isolation();
+    if (argc != 1) return 2;
     return end_to_end_program() || g_ctrl_read() || cross_processor_refusal() ||
         local_ram_view() || cpu_read_faults(JW_GPU_RAM_BASE) ||
         cpu_read_faults(JW_GPU_PC_ADDRESS) || gpu_flags_store() ||
