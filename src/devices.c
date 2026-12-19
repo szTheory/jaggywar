@@ -220,7 +220,9 @@ int jw_devices_writable(const jw_machine *machine,uint32_t address,uint32_t widt
     /* The palette is a 16-bit device; a 32-bit write is two word cycles at the
      * base address and the next entry, as the measured long write requires. A
      * byte write and a long write that would run past the last word stay
-     * refused. */
+     * refused. The write branch mirrors these bounds so an unvalidated caller
+     * cannot split a long at $F007FE or an odd address and wrap its low word
+     * onto entry zero. */
     if(width==4 && !(address&1) && address>=0xf00400 && address<=0xf007fc) return 1;
     if(width!=2) return 0;
     if(address==0xf00058) return jw_profile_lookup(machine->profile_id)->development;
@@ -279,7 +281,8 @@ void jw_devices_write(jw_machine *machine,jw_state *candidate,uint32_t address,u
     else if(address==JW_DSP_CTRL_ADDRESS) machine->dsp.go=value;
     else if(address>=JW_DSP_RAM_BASE && address-JW_DSP_RAM_BASE<4u*JW_DSP_RAM_WORDS)
         machine->dsp.ram[(address-JW_DSP_RAM_BASE)/4]=value;
-    else if(address>=0xf00400 && address<=0xf007fe) {
+    else if(address>=0xf00400 && address<=0xf007fe && !(address&1) &&
+            (width==2 || (width==4 && address<=0xf007fc))) {
         const uint32_t index=((address-0xf00400)&0x1ff)/2;
         machine->devices.palette[index]=(uint16_t)(width==4 ? value>>16 : value);
         if(width==4) machine->devices.palette[(index+1)&0xff]=(uint16_t)value;
