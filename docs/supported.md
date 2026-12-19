@@ -104,8 +104,9 @@ route: the guest loads a program into GPU local RAM, sets `G_END`, a zero
 `G_FLAGS` and a fresh `G_PC`, starts it with `G_CTRL` and reads its results from
 main RAM. The GPU runs exactly 15 instructions: `MOVEI`, `MOVEQ`, `MOVE`,
 `ADD`/`ADDQ`, `SUB`/`SUBQ`, `CMP`/`CMPQ`, `JR`/`JUMP` with their conditions and
-delay slot, `LOAD` and `STORE` long, `NOP`, `MOVE PC` and the stop store. Every
-other opcode faults `JW_FAULT_UNSUPPORTED_OPCODE` as the GPU. The GPU's register
+delay slot, `LOAD` and `STORE` long (a store of 0 to `G_CTRL` is the stop),
+`NOP` and `MOVE PC`. Every other opcode faults `JW_FAULT_UNSUPPORTED_OPCODE`
+as the GPU. The GPU's register
 route covers the control registers and local RAM; the matrix, modulo and divide
 registers are refused from the GPU. Cases the manuals leave open follow
 [written choices](native-contract.md#policy-and-open-cases) or fault. A DSP program can also take the

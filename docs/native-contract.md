@@ -867,11 +867,11 @@ reconsiders the split if GPU-only handlers are added.
 
 Profile 5 runs exactly 15 GPU instructions on the shared RISC core: `MOVEI`,
 `MOVEQ`, `MOVE`, `ADD`/`ADDQ`, `SUB`/`SUBQ`, `CMP`/`CMPQ`, `JR`/`JUMP` with their
-conditions and delay slot, `LOAD` and `STORE` long, `NOP`, `MOVE PC` and the
-`G_CTRL` stop store. Every other opcode faults `JW_FAULT_UNSUPPORTED_OPCODE` as
-`JW_PROCESSOR_GPU` and changes nothing but the fault record. A guest writes a
-program into GPU local RAM, sets `G_END`, a zero `G_FLAGS` and a fresh `G_PC`,
-then writes 1 to `G_CTRL`. The GPU runs before the DSP in the fixed tick and may
+conditions and delay slot, `LOAD` and `STORE` long (a store of 0 to `G_CTRL` is
+the stop), `NOP` and `MOVE PC`. Every other opcode faults
+`JW_FAULT_UNSUPPORTED_OPCODE` as `JW_PROCESSOR_GPU` and changes nothing but the
+fault record. A guest writes a program into GPU local RAM, sets `G_END`, a zero
+`G_FLAGS` and a fresh `G_PC`, then writes 1 to `G_CTRL`. The GPU runs before the DSP in the fixed tick and may
 stop itself by storing 0 to `G_CTRL`. Results are read from main RAM. This works
 with or without a cartridge handoff. Profiles 1 to 4 cannot start the GPU; on
 those profiles a zero `G_CTRL` write is accepted and discarded as before.
