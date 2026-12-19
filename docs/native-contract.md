@@ -893,7 +893,7 @@ policy.
 | `G_END` `0xF0210C` | write only | Emulator policy: any value is accepted while the GPU is stopped and it is checked when the GPU fetches; `BIG_INSTR` must be set in both halves. |
 | `G_PC` `0xF02110` | read and write | Emulator policy: writable while the GPU is stopped only; a read faults because the pipeline value is not modeled. |
 | `G_CTRL` `0xF02114` | read and write | Emulator policy: a read gives `0x00002000` plus `GPUGO` in bit 0; the 68000 may write 0 or 1 while the GPU is stopped and nothing while it runs; only the GPU's own store of 0 stops it. |
-| Local RAM `0xF03000`–`0xF03FFF` | local read and write memory | The 68000 reads and writes long words on a long boundary, while the GPU is stopped or running. |
+| Local RAM `0xF03000`–`0xF03FFF` | local read and write memory | 16-bit reads and writes at even addresses; offset 0 is the high half and offset 2 the low half. A long access here faults. The GPU fetches its program and data here (TRM rev. 8 "External CPU Access"). |
 | Local-RAM alias `0xF0B000`–`0xF0BFFF` | — | Emulator policy: a 32-bit write-only view of the same local RAM. |
 
 A 68000 access the table does not allow faults the 68000 instruction and changes
