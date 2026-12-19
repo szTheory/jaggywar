@@ -874,8 +874,9 @@ the stop), `NOP` and `MOVE PC`. Every other opcode faults
 fault record. A guest writes a program into GPU local RAM, sets `G_END`, a zero
 `G_FLAGS` and a fresh `G_PC`, then writes 1 to `G_CTRL`. The GPU runs before the DSP in the fixed tick and may
 stop itself by storing 0 to `G_CTRL`. Results are read from main RAM. This works
-with or without a cartridge handoff. Profiles 1 to 4 cannot start the GPU; on
-those profiles a zero `G_CTRL` write is accepted and discarded as before.
+with or without a cartridge handoff. Profiles 1 to 4 cannot start the GPU.
+Profiles 2 to 4 accept and discard a zero `G_CTRL` write as before; profile 1
+faults on it.
 
 The GPU manual pages were not re-read while this table was written. A row that
 depends on assumption A1, A2, A3 or A4 is labelled policy and names the
