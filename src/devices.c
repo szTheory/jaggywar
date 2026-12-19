@@ -107,10 +107,11 @@ int jw_devices_read(const jw_machine *machine,const jw_state *candidate,uint32_t
     if(width==4 && address==JW_DSP_CTRL_ADDRESS && machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM) {
         *value=0x2000u|machine->dsp.latch<<7|machine->dsp.go;return 1;
     }
-    /* TRM rev. 8 pp.60-61 "GPU Control/Status Register": version 2 in bits
-     * 12-15 and the live GPUGO in bit 0. No other bit is modeled. */
+    /* TRM rev. 8 printed pp.61-62 "GPU Control/Status Register": VERSION 2 in
+     * bits 12-15, the stored control bits and the live GPUGO in bit 0. The
+     * broad read-back of the strobe and status bits is emulator policy. */
     if(width==4 && address==JW_GPU_CTRL_ADDRESS && machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM) {
-        *value=0x2000u|machine->gpu.go;return 1;
+        *value=(JW_GPU_CTRL_VERSION<<12)|machine->gpu.ctrl|machine->gpu.go;return 1;
     }
     /* TRM rev. 8 "External CPU Access": the GPU local RAM is 16-bit read/write
      * at 0xf03000. Offset 0 is the high half and offset 2 the low half, the
@@ -165,7 +166,7 @@ int jw_devices_writable(const jw_machine *machine,uint32_t address,uint32_t widt
             const int idle=!machine->gpu.go;
             if(address==JW_GPU_END_ADDRESS || address==JW_GPU_PC_ADDRESS) return idle;
             if(address==JW_GPU_FLAGS_ADDRESS) return idle && !value;
-            if(address==JW_GPU_CTRL_ADDRESS) return idle && !(value & ~1u);
+            if(address==JW_GPU_CTRL_ADDRESS) return idle;
         }
         /* The GPU local RAM: the 32-bit write-only alias. A read, a narrower
          * write and an unaligned write fall through to refusal. */
@@ -263,7 +264,13 @@ void jw_devices_write(jw_machine *machine,jw_state *candidate,uint32_t address,u
         machine->gpu.pc=value;machine->gpu.pc_set=1;
     }
     else if(address==JW_GPU_FLAGS_ADDRESS) jw_risc_write_flags(&machine->gpu,0);
-    else if(address==JW_GPU_CTRL_ADDRESS) machine->gpu.go=value;
+    else if(address==JW_GPU_CTRL_ADDRESS) {
+        /* GPUGO is the execution gate; the documented control bits are stored
+         * for read-back. Assigning the whole value to go would start the GPU on
+         * a stop write such as the measured 0x00000008. */
+        machine->gpu.go=value&1u;
+        machine->gpu.ctrl=value&JW_GPU_CTRL_CONTROL_MASK;
+    }
     else if(width==2 && !(address&1) && address>=JW_GPU_RAM_BASE &&
             address-JW_GPU_RAM_BASE<4u*JW_GPU_RAM_WORDS) {
         const uint32_t offset=address-JW_GPU_RAM_BASE;

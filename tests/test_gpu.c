@@ -176,6 +176,23 @@ static int g_ctrl_read(void)
     return 0;
 }
 
+/* The measured cartridge stop: a 32-bit nonzero G_CTRL write with GPUGO clear
+ * is accepted, stores the documented control bits and must not start the GPU. */
+static int g_ctrl_measured_stop(void)
+{
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    uint32_t value = 0;
+    CHECK(machine);
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    CHECK(jw_devices_writable(machine, JW_GPU_CTRL_ADDRESS, 4, 0x00000008u) == 1);
+    jw_devices_write(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, 0x00000008u);
+    CHECK(machine->gpu.go == 0);
+    CHECK(jw_devices_read(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, &value) == 1);
+    CHECK(value == 0x00002008u);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
 /* Place `word` in the GPU instance's own local RAM at `address`. BIG_INSTR makes
  * the lower address the high half. */
 static void poke_gpu(jw_risc *gpu, uint32_t address, uint16_t word)
@@ -545,17 +562,23 @@ static int running_refusals(void)
     return 0;
 }
 
-/* While the GPU is stopped, every write, width and read outside the accepted
- * set faults and changes nothing. */
+/* While the GPU is stopped, the 16-bit view and every unaccepted write or read
+ * faults and changes nothing; a 32-bit nonzero control write is accepted. */
 static int stopped_refusals(void)
 {
     jw_machine *machine = loaded_machine();
+    uint32_t value = 0;
     CHECK(machine);
     CHECK(refused(machine, PROBE_WRITE_WORD, JW_GPU_CTRL_ADDRESS, 0));
     CHECK(refused(machine, PROBE_WRITE_WORD, JW_GPU_FLAGS_ADDRESS, 0));
     CHECK(refused(machine, PROBE_WRITE_LONG, JW_GPU_FLAGS_ADDRESS, 1));
     CHECK(refused(machine, PROBE_WRITE_LONG, JW_GPU_FLAGS_ADDRESS, 0x4000));
-    CHECK(refused(machine, PROBE_WRITE_LONG, JW_GPU_CTRL_ADDRESS, 2));
+    /* The long control write is accepted while stopped and reads back. */
+    CHECK(jw_devices_writable(machine, JW_GPU_CTRL_ADDRESS, 4, 2) == 1);
+    jw_devices_write(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, 2);
+    CHECK(machine->gpu.go == 0);
+    CHECK(jw_devices_read(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, &value) == 1);
+    CHECK(value == 0x2002u);
     CHECK(refused(machine, PROBE_READ_LONG, JW_GPU_FLAGS_ADDRESS, 0));
     CHECK(refused(machine, PROBE_READ_LONG, JW_GPU_PC_ADDRESS, 0));
     jw_machine_destroy(machine);
@@ -953,7 +976,8 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-isolation"))
         return expect_wrong_isolation();
     if (argc != 1) return 2;
-    return end_to_end_program() || g_ctrl_read() || cross_processor_refusal() ||
+    return end_to_end_program() || g_ctrl_read() || g_ctrl_measured_stop() ||
+        cross_processor_refusal() ||
         gpu_matrix_register_refusal() ||
         local_ram_view() || cpu_read_faults(JW_GPU_RAM_BASE) ||
         cpu_read_faults(JW_GPU_PC_ADDRESS) || gpu_flags_store() ||
