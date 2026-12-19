@@ -308,7 +308,7 @@ instruction set, described under [Profile 5 DSP](#profile-5-dsp).
 | G_FLAGS `0xF02100` | 32-bit write of zero, with or without a handoff, while the GPU is stopped | Accepted and discarded; clears the GPU flags. Nonzero values, other widths and 68000-side reads fault (TRM rev. 8 page 58). The GPU itself loads and stores this register; see [Profile 5 GPU](#profile-5-gpu). |
 | G_END `0xF0210C` | 32-bit write while the GPU is stopped | The GPU runs only with `BIG_INSTR` set in both halves; `0x00040004` sets it. Any value is accepted while stopped and checked when the GPU fetches. Reads and writes while running fault (TRM rev. 8 pages 60–61). |
 | G_PC `0xF02110` | 32-bit write while the GPU is stopped | Sets the program counter and marks it fresh; a start without a fresh `G_PC` faults. Reads fault because the pipeline value is not modeled. Writes while running fault (TRM rev. 8 page 60). |
-| G_CTRL `0xF02114` | 32-bit read/write | Bit 0 is `GPUGO`: a 68000 write of 1 starts the GPU; any 68000 write while running faults, because only the GPU clears `GPUGO`. A GPU store of 0 stops it at once and clears the PC, a pending jump and `last_ls`. A long read returns VERSION 2 in bits 12–15 plus the live GO bit in bit 0. Other control bits and other widths fault (TRM rev. 8 pages 60–61). |
+| G_CTRL `0xF02114` | 32-bit read/write | On profile 5 the 68000 may write any 32-bit value while the GPU is stopped; bits outside the documented control set are discarded and the documented control bits are stored and read back. Broad read-back is emulator policy where the manual documents a zero read; `VERSION` reads 2 and a VERSION write is ignored. The 16-bit view and writes while the GPU runs fault, only the GPU clears `GPUGO`, and there is no separate STOP bit — the stop is clearing `GPUGO` (TRM rev. 8 pages 61–62). |
 | GPU local RAM `0xF03000`–`0xF03FFF` | 16-bit read/write at `0xF03000`, even addresses only | One long of local RAM per two words: offset 0 is the high half and offset 2 the low half, the order `BIG_INSTR` fetches. A long read here is not the documented external view and faults. The GPU fetches its program and data here (TRM rev. 8 "External CPU Access"). |
 | GPU local RAM alias `0xF0B000`–`0xF0BFFF` | 32-bit write only on a long boundary | Writes the whole local-RAM long. Reads and other widths fault; the 16-bit view reads it back. |
 | D_FLAGS `0xF1A100`, D_END `0xF1A10C`, D_PC `0xF1A110`, D_CTRL `0xF1A114` | 32-bit, with or without a handoff | DSP registers; see [Profile 5 DSP](#profile-5-dsp). |
@@ -894,7 +894,7 @@ policy.
 | `G_FLAGS` `0xF02100` | control register read and write | Emulator policy: the GPU loads `flags \| IMASK \| REGPAGE`; a GPU store accepts only Z, C, N, IMASK and REGPAGE (`0x400f`), so INT_ENA0–4, INT_CLR0–4 and DMAEN fault. A store can clear IMASK but not set it. The 68000 may write 0 while the GPU is stopped, which clears the flags, IMASK and REGPAGE; a 68000 read faults. |
 | `G_END` `0xF0210C` | write only | Emulator policy: any value is accepted while the GPU is stopped and it is checked when the GPU fetches; `BIG_INSTR` must be set in both halves. |
 | `G_PC` `0xF02110` | read and write | Emulator policy: writable while the GPU is stopped only; a read faults because the pipeline value is not modeled. |
-| `G_CTRL` `0xF02114` | read and write | Emulator policy: a read gives `0x00002000` plus `GPUGO` in bit 0; the 68000 may write 0 or 1 while the GPU is stopped and nothing while it runs; only the GPU's own store of 0 stops it. |
+| `G_CTRL` `0xF02114` | read and write | Emulator policy: on profile 5 the 68000 may write any 32-bit value while the GPU is stopped; bits outside the documented control set are discarded and the documented control bits are stored and read back. Broad read-back is emulator policy where the manual documents a zero read; `VERSION` reads 2 and a VERSION write is ignored. The 16-bit view and writes while the GPU runs fault, only the GPU clears `GPUGO`, and there is no separate STOP bit — the stop is clearing `GPUGO` (TRM rev. 8 pages 61–62). |
 | Local RAM `0xF03000`–`0xF03FFF` | local read and write memory | 16-bit reads and writes at even addresses; offset 0 is the high half and offset 2 the low half. A long access here faults. The GPU fetches its program and data here (TRM rev. 8 "External CPU Access"). |
 | Local-RAM alias `0xF0B000`–`0xF0BFFF` | — | Emulator policy: a 32-bit write-only view of the same local RAM. |
 
@@ -948,7 +948,7 @@ by the second; `n` is the first field read as a number. Z and N come from the
 | The other 49 opcode numbers | Fault `JW_FAULT_UNSUPPORTED_OPCODE` as `JW_PROCESSOR_GPU`; nothing else changes. |
 | GPU-only opcodes `SAT8`, `SAT16`, `SAT24`, `PACK`/`UNPACK`, `LOADP`, `STOREP` (32, 33, 42, 48, 62, 63) | Included in the 49; each faults as the GPU. |
 | GPU interrupts | Not modeled; a `G_FLAGS` store of INT_ENA or INT_CLR faults. |
-| GPU single-step | Not modeled. |
+| GPU single-step execution | Not executed; `SINGLE_STEP` and `SINGLE_GO` are stored and readable but execute nothing. |
 | Blitter execution | Not modeled. |
 | External-RAM execution | Not modeled; the GPU fetches only its local RAM. |
 | Matrix and divide registers | Refused from the GPU; `MMULT` (54) and `DIV` (21) are outside the subset and fault by table. |
@@ -964,11 +964,14 @@ them.
 | Reset values | Policy: registers, flags, local RAM and the control state are zero; the variant tag is set. |
 | `G_END` and BIG_INSTR | Policy: a start with `BIG_INSTR` missing from either half faults `JW_FAULT_STATUS` at `G_END`. |
 | PC and stop rules | Policy: a start without a fresh `G_PC` faults `JW_FAULT_STATUS` at `G_PC`; a stop is immediate, clears `GPUGO`, `G_PC` and the fresh-`G_PC` flag, and drops a pending jump. |
+| `G_CTRL` read-back | Policy: every documented control bit reads back the stored written value, including the strobe and status bits the manual documents as zero, with `VERSION` read-only 2. A GPU self-stop does not clear the stored control bits; the read uses the live `GO` for bit 0, so a stale stored `GO` cannot reappear. |
+| Single-step | Policy: `SINGLE_STEP` and `SINGLE_GO` are stored and readable but execute nothing; no stepping engine runs. |
+| Interrupt and bus bits | Policy: `CPUINT`, `GPUINT0`, `INT_LAT0`–`INT_LAT4` and `BUS_HOG` are stored and readable only; no interrupt is raised and no bus arbitration or timing effect is modeled. |
 | Accepted widths | Policy: registers are long words; local RAM is long-aligned at every width; main DRAM is long; the 32-bit alias is write-only. |
 | Local-RAM low bits and half order | Policy: the low two address bits are ignored; offset 0 is the high half and offset 2 the low half, the order `BIG_INSTR` fetches. |
 | Undefined flags | Not applicable: every opcode whose flags the manual leaves undefined is outside the subset and faults before it executes. |
 | `DMAEN` refusal | Policy: a `G_FLAGS` store of DMAEN (0x8000) or an INT_ENA/INT_CLR bit faults; the accepted mask is `0x400f`. |
-| 68000 access rules | Policy: the 68000 reads and writes local RAM, writes 0 to `G_FLAGS` and 0 or 1 to `G_CTRL` while stopped, and faults on any other access. |
+| 68000 access rules | Policy: the 68000 reads and writes local RAM, writes 0 to `G_FLAGS` and any 32-bit value to `G_CTRL` while stopped, and faults on any other access. |
 | Quick field 0 in `ADDQ`, `SUBQ` | Policy: 32. |
 | `CMPQ` with a negative field | A3 policy: the field is sign-extended and C is the unsigned borrow after sign extension (`n > Rd`), not a signed comparison; use N for the signed relation. The GPU page was not re-read. |
 | Delay-slot set | A2 policy: `MOVEI` (38), `MOVE PC` (51), `JUMP` (52) and `JR` (53) may not run in a delay slot; the MAC and `MMULT` entries of the manual's list are outside the subset and fault by table. The GPU page was not re-read. |
@@ -993,7 +996,7 @@ the instruction, and `fault_opcode` is its word when `fault_opcode_valid` is set
 | Program counter odd or outside local RAM | `JW_FAULT_ADDRESS` | the program counter | no |
 | `MOVEI` data words outside local RAM | `JW_FAULT_ADDRESS` | the instruction | yes |
 | A load or store to an address not listed above, a cartridge store, or a misaligned or wrong-width access | `JW_FAULT_ADDRESS` | the data address | yes |
-| Refused `G_FLAGS` value, or a nonzero `G_CTRL` store | `JW_FAULT_ADDRESS` | the register | yes |
+| Refused `G_FLAGS` value, or a GPU-side nonzero `G_CTRL` store | `JW_FAULT_ADDRESS` | the register | yes |
 | An opcode outside the 15-row subset, a reserved condition, a nonzero unused field | `JW_FAULT_UNSUPPORTED_OPCODE` | the instruction | yes |
 | `MOVEI`, `MOVE PC`, `JUMP` or `JR` in a delay slot | `JW_FAULT_UNSUPPORTED_OPCODE` | the instruction | yes |
 
@@ -1509,8 +1512,10 @@ Profiles 2, 3 and 4 also accept a 16-bit write of any value
 to 0xF00058 (BG) and a 32-bit write of zero to 0xF02114 (G_CTRL) and 0xF1A114
 (D_CTRL). The values are discarded. Other widths and values, reads and the
 diagnostic profile fault, and no background color or GPU behavior is modeled; on
-profiles 1 to 4 no DSP behavior is either. Profile 5 accepts the BG and G_CTRL
-writes in the same way, and its D_CTRL is described under
+profiles 1 to 4 no DSP behavior is either. Profile 5 accepts the BG write in the
+same way. Profile 5 accepts any 32-bit `G_CTRL` write while the GPU is stopped,
+with the documented control bits stored and read back, and its D_CTRL is
+described under
 [Profile 5 DSP](#profile-5-dsp). The palette at `0xF00400`–`0xF007FE` is
 writable on every profile: a 16-bit write stores one entry, and a 32-bit write
 at an even address at or below `0xF007FC` stores the high word at the base
