@@ -1056,6 +1056,15 @@ endif()
   add_test(NAME jw_gpu_controls COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_BINARY_DIR}/GpuControls.cmake")
   set_tests_properties(jw_gpu_controls PROPERTIES TIMEOUT 30)
   list(APPEND JW_REQUIRED_TESTS jw_gpu_controls)
+  # The GPU instruction subset: literal-word rows for the 15 shared opcodes and
+  # the exhaustive 64-opcode fault sweep.
+  add_executable(jw-test-gpu-ops tests/test_gpu_ops.c)
+  target_include_directories(jw-test-gpu-ops PRIVATE src)
+  target_link_libraries(jw-test-gpu-ops PRIVATE jaggywar)
+  jw_c_target(jw-test-gpu-ops)
+  add_test(NAME jw_gpu_ops COMMAND jw-test-gpu-ops)
+  set_tests_properties(jw_gpu_ops PROPERTIES TIMEOUT 30)
+  list(APPEND JW_REQUIRED_TESTS jw_gpu_ops)
   # Literal-word instruction vectors, with their own controls.
   add_executable(jw-test-dsp-ops tests/test_dsp_ops.c)
   target_include_directories(jw-test-dsp-ops PRIVATE src)

@@ -131,14 +131,15 @@ typedef struct jw_risc_op {
 } jw_risc_op;
 
 /* One row per opcode number, generated into both variant tables from this
- * single list. The six collisions are 32, 33, 42, 48, 62 and 63: each names a
- * different instruction per variant and the GPU row is unimplemented until
- * Phase 43. Every other row is shared and uses the DSP name and handler for
- * both variants. The GPU six carry their documented rules (JagDox table); the
- * shared rows carry the rules of the existing switch. */
+ * single list. The handler column states whether a variant implements the
+ * opcode: a shared row executes through the one switch below, and any other id
+ * faults as that variant before an operand is read. The six collisions are 32,
+ * 33, 42, 48, 62 and 63: each names a different instruction per variant and is
+ * unimplemented on the GPU. The GPU-only rows carry their documented rules
+ * (JagDox table); shared rows carry the rules of the existing switch. */
 #define JW_RISC_OPCODES(X) \
     X(0, "ADD", JW_RISC_HANDLER_SHARED, "ADD", JW_RISC_HANDLER_SHARED, FLAG_RESULT, R1_SOURCE, IMM_NONE) \
-    X(1, "ADDC", JW_RISC_HANDLER_SHARED, "ADDC", JW_RISC_HANDLER_SHARED, FLAG_RESULT, R1_SOURCE, IMM_NONE) \
+    X(1, "ADDC", JW_RISC_HANDLER_SHARED, "ADDC", JW_RISC_HANDLER_UNIMPLEMENTED, FLAG_RESULT, R1_SOURCE, IMM_NONE) \
     X(2, "ADDQ", JW_RISC_HANDLER_SHARED, "ADDQ", JW_RISC_HANDLER_SHARED, FLAG_RESULT, R1_QUICK_1_32, IMM_QUICK_1_32) \
     X(3, "ADDQT", JW_RISC_HANDLER_SHARED, "ADDQT", JW_RISC_HANDLER_SHARED, FLAG_UNCHANGED, R1_QUICK_1_32, IMM_QUICK_1_32) \
     X(4, "SUB", JW_RISC_HANDLER_SHARED, "SUB", JW_RISC_HANDLER_SHARED, FLAG_RESULT, R1_SOURCE, IMM_NONE) \
@@ -258,10 +259,9 @@ static int risc_fault(jw_machine *machine, const jw_risc_variant *v, const jw_ri
     return 0;
 }
 
-/* The variant's own row. The GPU's six rows resolve to a name and fault as
- * unimplemented until Phase 43 gives them semantics; the handler runs before
- * any operand check, so reg1 never changes the fault. Only the fault record
- * changes: the fault helper commits nothing else. */
+/* The variant's own row. A handler that is not shared faults as that variant
+ * before any operand check, so reg1 never changes the fault. Only the fault
+ * record changes: the fault helper commits nothing else. */
 static int risc_variant_op(jw_machine *machine, jw_risc *p, const jw_risc_op *row,
                            uint32_t pc, uint32_t op)
 {
@@ -437,8 +437,8 @@ int jw_risc_step(jw_machine *machine, jw_risc *p)
     opcode = op >> 10; reg1 = (op >> 5) & 31u; reg2 = op & 31u;
     next = pc + 2u;
     /* One row per step from the per-variant table. A row that is not shared is
-     * the variant's own instruction: the GPU's six fault here until Phase 43.
-     * No instruction case body below consults the variant. */
+     * the variant's own instruction and faults as that variant. No instruction
+     * case body below consults the variant. */
     {
         const jw_risc_op *row = risc_op_for(p->variant, opcode);
         if (row->handler != JW_RISC_HANDLER_SHARED)

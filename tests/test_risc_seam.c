@@ -162,8 +162,10 @@ static int collision_rows(void)
     return 0;
 }
 
-/* The declarative rule columns of every row are in range, and every shared row
- * carries the same rules in both tables. This is the rule-column drift check. */
+/* The declarative rule columns of every row are in range, and every
+ * non-collision row carries the same name and rules in both tables. The handler
+ * column may differ: the GPU implements only its locked subset and faults the
+ * rest. This is the rule-column drift check. */
 static int table_invariants(void)
 {
     for (uint32_t opcode = 0; opcode < 64u; ++opcode) {
@@ -178,6 +180,8 @@ static int table_invariants(void)
         const uint32_t di = jw_risc_op_rule(JW_RISC_DSP, opcode, JW_RISC_RULE_IMMEDIATE);
         const uint32_t gi = jw_risc_op_rule(JW_RISC_GPU, opcode, JW_RISC_RULE_IMMEDIATE);
         CHECK(d && g);
+        CHECK(dh == JW_RISC_HANDLER_SHARED || dh == JW_RISC_HANDLER_UNIMPLEMENTED);
+        CHECK(gh == JW_RISC_HANDLER_SHARED || gh == JW_RISC_HANDLER_UNIMPLEMENTED);
         CHECK(df >= FLAG_RESULT && df <= FLAG_UNCHANGED);
         CHECK(gf >= FLAG_RESULT && gf <= FLAG_UNCHANGED);
         CHECK(dr >= R1_SOURCE && dr <= R1_OFFSET);
@@ -189,7 +193,6 @@ static int table_invariants(void)
             CHECK(dh != gh);
         } else {
             CHECK(strcmp(d, g) == 0);
-            CHECK(dh == gh);
             CHECK(df == gf && dr == gr && di == gi);
         }
     }
