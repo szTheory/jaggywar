@@ -1022,6 +1022,76 @@ static int expect_wrong_isolation(void)
     return equal ? 0 : wrong_expectation("isolation");
 }
 
+/* The old acceptance: a 32-bit nonzero G_CTRL write while the GPU is stopped
+ * is refused. The control expects the refusal and exits 1 once the widened
+ * acceptance stores the measured write. */
+static int expect_wrong_ctrl_refusal(void)
+{
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    int accepted;
+    CHECK(machine);
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    accepted = jw_devices_writable(machine, JW_GPU_CTRL_ADDRESS, 4, 0x00000008u) == 1;
+    jw_machine_destroy(machine);
+    return accepted ? wrong_expectation("ctrl-accept") : 0;
+}
+
+/* The old read-back: with the acceptance gate refusing the measured write, the
+ * read stays 0x2000. The control is differential: it returns 0 at HEAD because
+ * the gate refuses 0x00000008, and exits 1 only when acceptance holds and the
+ * stored control bit reads back as 0x2008. */
+static int expect_wrong_ctrl_read_back(void)
+{
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    int accepted;
+    uint32_t value = 0;
+    CHECK(machine);
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    accepted = jw_devices_writable(machine, JW_GPU_CTRL_ADDRESS, 4, 0x00000008u);
+    if (accepted == 0) {
+        jw_machine_destroy(machine);
+        return 0;
+    }
+    jw_devices_write(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, 0x00000008u);
+    if (jw_devices_read(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, &value) != 1)
+        value = 0;
+    jw_machine_destroy(machine);
+    return value == 0x00002008u ? wrong_expectation("ctrl-read-back") : 0;
+}
+
+/* The old GO handling: a nonzero control write stored a truthy go. The control
+ * expects go to stay clear for the measured 0x00000008 stop write. */
+static int expect_wrong_go_split(void)
+{
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    int split;
+    CHECK(machine);
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    jw_devices_write(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, 0x00000008u);
+    split = machine->gpu.go == 0;
+    jw_machine_destroy(machine);
+    return split ? wrong_expectation("go-split") : 0;
+}
+
+/* The old single-step handling: a truthy go from bit 4 and a read that drops
+ * the stored SINGLE_GO bit. The control expects a stopped GPU and the stored
+ * bits read back as 0x2018. */
+static int expect_wrong_single_go(void)
+{
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    int split, stored;
+    uint32_t value = 0;
+    CHECK(machine);
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    jw_devices_write(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, 0x00000018u);
+    if (jw_devices_read(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, &value) != 1)
+        value = 0;
+    split = machine->gpu.go == 0;
+    stored = value == 0x00002018u;
+    jw_machine_destroy(machine);
+    return split && stored ? wrong_expectation("single-go") : 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-result")) return expect_wrong_result();
@@ -1033,6 +1103,14 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-order")) return expect_wrong_order();
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-isolation"))
         return expect_wrong_isolation();
+    if (argc == 2 && !strcmp(argv[1], "--expect-wrong-ctrl-refusal"))
+        return expect_wrong_ctrl_refusal();
+    if (argc == 2 && !strcmp(argv[1], "--expect-wrong-ctrl-read-back"))
+        return expect_wrong_ctrl_read_back();
+    if (argc == 2 && !strcmp(argv[1], "--expect-wrong-go-split"))
+        return expect_wrong_go_split();
+    if (argc == 2 && !strcmp(argv[1], "--expect-wrong-single-go"))
+        return expect_wrong_single_go();
     if (argc != 1) return 2;
     return end_to_end_program() || g_ctrl_read() || g_ctrl_measured_stop() ||
         g_ctrl_control_bits() || cross_processor_refusal() ||

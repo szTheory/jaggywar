@@ -1042,7 +1042,9 @@ endif()
   set(JW_GPU_CONTROL_SCRIPT "cmake_minimum_required(VERSION 3.20)\n")
   foreach(control IN ITEMS "--expect-wrong-result|result" "--expect-wrong-start-policy|start-policy"
       "--expect-wrong-fault|fault" "--expect-wrong-half-order|half-order"
-      "--expect-wrong-order|order" "--expect-wrong-isolation|isolation")
+      "--expect-wrong-order|order" "--expect-wrong-isolation|isolation"
+      "--expect-wrong-ctrl-refusal|ctrl-accept" "--expect-wrong-ctrl-read-back|ctrl-read-back"
+      "--expect-wrong-go-split|go-split" "--expect-wrong-single-go|single-go")
     string(REPLACE "|" ";" control_parts "${control}")
     list(GET control_parts 0 control_mode)
     list(GET control_parts 1 control_marker)
