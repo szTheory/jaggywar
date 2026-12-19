@@ -656,6 +656,25 @@ static int running_refusals(void)
     return 0;
 }
 
+/* A zero G_CTRL write while the GPU is already stopped is not the measured
+ * running-stop access, so it must not clear the program-counter state: a later
+ * start still uses the G_PC the 68000 wrote. */
+static int stopped_zero_ctrl_keeps_pc(void)
+{
+    jw_machine *machine = loaded_machine();
+    CHECK(machine);
+    CHECK(jw_devices_writable(machine, JW_GPU_PC_ADDRESS, 4, JW_GPU_RAM_BASE) == 1);
+    jw_devices_write(machine, &machine->state, JW_GPU_PC_ADDRESS, 4, JW_GPU_RAM_BASE);
+    CHECK(machine->gpu.pc_set == 1);
+    CHECK(jw_devices_writable(machine, JW_GPU_CTRL_ADDRESS, 4, 0) == 1);
+    jw_devices_write(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, 0);
+    CHECK(machine->gpu.go == 0);
+    CHECK(machine->gpu.pc == JW_GPU_RAM_BASE);
+    CHECK(machine->gpu.pc_set == 1);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
 /* While the GPU is stopped, the 16-bit view and every unaccepted write or read
  * faults and changes nothing; a 32-bit nonzero control write is accepted. */
 static int stopped_refusals(void)
@@ -1177,7 +1196,7 @@ int main(int argc, char **argv)
         cpu_read_faults(JW_GPU_PC_ADDRESS) || gpu_flags_store() ||
         gpu_flags_load() || gpu_bus_refusals() || gpu_fetch_refusals() ||
         running_refusals() ||
-        stopped_refusals() || start_faults() || immediate_self_stop() ||
+        stopped_refusals() || stopped_zero_ctrl_keeps_pc() || start_faults() || immediate_self_stop() ||
         same_step_start() || dsp_gpu_order() || stopped_68000_idles() ||
         gpu_budgets_agree() || gpu_reset_replay() || instance_isolation() ||
         cleared_fault_keeps_68000_label();

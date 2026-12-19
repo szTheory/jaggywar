@@ -986,10 +986,10 @@ them.
 | Interrupt and bus bits | Policy: `CPUINT`, `GPUINT0`, `INT_LAT0`–`INT_LAT4` and `BUS_HOG` are stored and readable only; no interrupt is raised and no bus arbitration or timing effect is modeled. |
 | Accepted widths | Policy: registers are long words; local RAM is long-aligned at every width; main DRAM is long; the 32-bit alias is write-only. |
 | Local-RAM low bits and half order | Policy: the low two address bits are ignored; offset 0 is the high half and offset 2 the low half, the order `BIG_INSTR` fetches. |
-| Undefined flags | Not applicable: every opcode whose flags the manual leaves undefined is outside the subset and faults before it executes. |
+| Undefined flags | Policy: an opcode whose flags the manual leaves undefined is outside the subset and faults, except where a named instruction row resolves them (for example `AND`, `OR`, `XOR`, `NOT` and `BTST` use the V10 rule; see the instruction table and the DSP open-cases table). |
 | `DMAEN` refusal | Policy: a `G_FLAGS` store of DMAEN (0x8000) or an INT_ENA/INT_CLR bit faults; the accepted mask is `0x400f`. |
 | 68000 access rules | Policy: the 68000 reads and writes local RAM, writes 0 to `G_FLAGS` and any 32-bit value to `G_CTRL` while stopped, and a zero long write to `G_CTRL` while the GPU runs, which stops the GPU; every other access faults. |
-| Quick field 0 in `ADDQ`, `SUBQ` | Policy: 32. |
+| Quick field 0 in `ADDQ`, `SUBQ`, `ADDQT`, `SUBQT` | Policy: 32. |
 | `CMPQ` with a negative field | A3 policy: the field is sign-extended and C is the unsigned borrow after sign extension (`n > Rd`), not a signed comparison; use N for the signed relation. The GPU page was not re-read. |
 | Delay-slot set | A2 policy: `MOVEI` (38), `MOVE PC` (51), `JUMP` (52) and `JR` (53) may not run in a delay slot; the MAC and `MMULT` entries of the manual's list are outside the subset and fault by table. The GPU page was not re-read. |
 | Condition set | A1 policy: the DSP's conditions — 0, 1, 2, 4, 5, 6, 8, 9, 10, 20, 21, 22, 24, 25, 26 and 31; every reserved code faults. The GPU page was not re-read. |

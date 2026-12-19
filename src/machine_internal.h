@@ -60,7 +60,8 @@ enum { JW_RISC_RULE_FLAGS, JW_RISC_RULE_REG1, JW_RISC_RULE_IMMEDIATE };
 /* GPU registers and local RAM (TRM rev. 8 "Memory Map"): the register block
  * mirrors the DSP's at 0xf02100, and local RAM is 1024 longs from 0xf03000.
  * The 68000 reaches the registers directly and local RAM through the 16-bit
- * view at 0xf03000 or the 32-bit write-only alias at 0xf0b000. */
+ * view at 0xf03000 (with an aligned 32-bit read and write inside the window),
+ * the 32-bit write-only alias at 0xf0b000, or the GPU's own address space. */
 #define JW_GPU_REG_BASE UINT32_C(0xf02100)
 #define JW_GPU_FLAGS_ADDRESS UINT32_C(0xf02100)
 #define JW_GPU_END_ADDRESS UINT32_C(0xf0210c)
@@ -125,8 +126,9 @@ typedef struct jw_devices {
  * (pp.42-43). int_ena and int_latch are the GPU's five interrupt enables and
  * latches; they stay zero on the DSP. ram is sized for the DSP's 2048 longs;
  * the GPU uses its first JW_GPU_RAM_WORDS. pc_set is 1 after the 68000 wrote
- * the GPU's G_PC and 0 after reset or the GPU's own stop, so a start without a
- * fresh program counter faults. ctrl is the profile-5 G_CTRL control bits the
+ * the GPU's G_PC and 0 after reset, the GPU's own stop, or a measured zero
+ * running G_CTRL write that stops the GPU, so a start without a fresh program
+ * counter faults. ctrl is the profile-5 G_CTRL control bits the
  * 68000 wrote, masked to the documented set; the live GPUGO stays in go, so a
  * stored bit 0 cannot survive a self-stop. variant is last. */
 typedef struct jw_risc {

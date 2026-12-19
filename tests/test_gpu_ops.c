@@ -154,7 +154,8 @@ static int row_holds(const row *r)
     return held;
 }
 
-/* One literal-word row per subset opcode. */
+/* Literal-word rows for the subset opcodes that take one; MOVETA and MOVEFA
+ * are covered by their direct tests instead. */
 static const row gpu_rows[] = {
     /* ADD R1,R2 (TRM p.46): a carry out sets C. */
     {0x0022, 1, 0xffffffffu, 0, 0, Z | C, 2, 0, 0},

@@ -283,10 +283,13 @@ void jw_devices_write(jw_machine *machine,jw_state *candidate,uint32_t address,u
          * a stop write such as the measured 0x00000008. The measured zero long
          * write while the GPU runs is accepted and stops it, clearing the
          * execution state like the GPU's own stop so a stale delay slot cannot
-         * survive; a nonzero running write is refused above. */
+         * survive; a nonzero running write is refused above. The clear runs only
+         * when the write actually stopped a running GPU, so a zero write while
+         * stopped keeps its pre-measurement behavior. */
+        const uint32_t was_running=machine->gpu.go;
         machine->gpu.go=value&1u;
         machine->gpu.ctrl=value&JW_GPU_CTRL_CONTROL_MASK;
-        if(value==0) {
+        if(value==0 && was_running) {
             machine->gpu.pc=0;
             machine->gpu.slot=0;
             machine->gpu.target=0;
@@ -295,7 +298,8 @@ void jw_devices_write(jw_machine *machine,jw_state *candidate,uint32_t address,u
         }
     }
     else if(width==4 && !(address&3) && address>=JW_GPU_RAM_BASE &&
-            address-JW_GPU_RAM_BASE<4u*JW_GPU_RAM_WORDS)
+            address-JW_GPU_RAM_BASE<4u*JW_GPU_RAM_WORDS &&
+            machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM)
         machine->gpu.ram[(address-JW_GPU_RAM_BASE)/4u]=value;
     else if(width==2 && !(address&1) && address>=JW_GPU_RAM_BASE &&
             address-JW_GPU_RAM_BASE<4u*JW_GPU_RAM_WORDS) {
