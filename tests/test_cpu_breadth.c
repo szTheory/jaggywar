@@ -1863,6 +1863,14 @@ static const failure failures[] = {
      .fault = JW_FAULT_ADDRESS, .address = 0x200000},
     {.name = "roxl.w D1,D0 whose successor is outside RAM", .words = {0xe370}, .pc = 0x1ffffe,
      .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    /* SUB.B d16(An),Dn reaches its source through the shared register_step
+     * displacement path: the extension word is fetched and the operand read
+     * before anything commits, so either failure faults at the instruction and
+     * changes nothing. */
+    {.name = "sub.b d16(A0),D0 whose extension word is outside RAM", .words = {0x9028}, .pc = 0x1ffffe,
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "sub.b d16(A4),D0 whose operand is outside RAM", .words = {0x902c, 0x0000},
+     .regs = {{A4, 0x200000}}, .fault = JW_FAULT_ADDRESS, .address = 0x200000},
 };
 
 /* True when `post` equals `before` apart from the fault record. */
