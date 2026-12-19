@@ -6,6 +6,7 @@
 
 #include "machine_internal.h"
 #include "machine_compare.h"
+#include "tom_cry.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -687,6 +688,46 @@ static int instance_isolation(void)
     return 0;
 }
 
+/* Raise a GPU fault (a store to D_MTXC), require processor 2, then clear only
+ * the fault kind so a later refusal must overwrite the stale label. */
+static int raise_gpu_fault(jw_machine *machine)
+{
+    machine->gpu.data_org = 0x00040004u;
+    machine->gpu.pc = JW_GPU_RAM_BASE;
+    machine->gpu.pc_set = 1;
+    machine->gpu.go = 1;
+    machine->gpu.r[1] = 0xf1a104u;
+    machine->gpu.r[2] = 0x1234u;
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE, 0xbc22u);
+    if (jw_risc_step(machine, &machine->gpu) != 0) return 0;
+    if (machine->state.fault_processor != JW_PROCESSOR_GPU) return 0;
+    machine->state.fault = 0;
+    machine->gpu.go = 0;
+    return 1;
+}
+
+/* A cleared GPU fault must not leave processor 2 on a later 68000 refusal,
+ * including the CRY scanline path. */
+static int cleared_fault_keeps_68000_label(void)
+{
+    jw_machine *machine = loaded_machine();
+    uint8_t handoff = 0;
+    CHECK(machine);
+    /* A 68000 refusal after a cleared GPU fault names processor 0. */
+    CHECK(raise_gpu_fault(machine));
+    CHECK(refused(machine, PROBE_WRITE_LONG, JW_GPU_FLAGS_ADDRESS, 0x8000u));
+    /* The CRY scanline path names processor 0 too, not the stale GPU label. */
+    CHECK(raise_gpu_fault(machine));
+    machine->handoff = &handoff;
+    machine->state.video_olp = 0x2001u;
+    CHECK(jw_cry_scanline(machine, 0, 0, 0) == 0);
+    CHECK(machine->state.fault == JW_FAULT_DEVICE);
+    CHECK(machine->state.fault_processor == JW_PROCESSOR_68000);
+    machine->handoff = NULL;
+    jw_machine_destroy(machine);
+    return 0;
+}
+
 int main(void)
 {
     return end_to_end_program() || g_ctrl_read() || cross_processor_refusal() ||
@@ -695,5 +736,6 @@ int main(void)
         gpu_flags_load() || gpu_bus_refusals() || running_refusals() ||
         stopped_refusals() || start_faults() || immediate_self_stop() ||
         same_step_start() || dsp_gpu_order() || stopped_68000_idles() ||
-        gpu_budgets_agree() || instance_isolation();
+        gpu_budgets_agree() || instance_isolation() ||
+        cleared_fault_keeps_68000_label();
 }

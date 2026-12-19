@@ -32,6 +32,7 @@ static int horizontal_clock(const jw_devices *devices, uint16_t value)
 static int cry_fault(jw_machine *machine, uint32_t address)
 {
     machine->state.fault = JW_FAULT_DEVICE;
+    machine->state.fault_processor = JW_PROCESSOR_68000;
     machine->state.fault_pc = machine->state.pc;
     machine->state.fault_address = address;
     machine->state.fault_opcode = machine->state.fault_opcode_valid = 0;

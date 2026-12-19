@@ -405,6 +405,7 @@ static int render_field(jw_machine *machine,jw_advance_result *out)
 fail:
     s->fault=JW_FAULT_DEVICE;s->fault_pc=s->pc;s->fault_address=address;
     s->fault_opcode=s->fault_opcode_valid=0;
+    s->fault_processor=JW_PROCESSOR_68000;
     return 0;
 }
 int jw_devices_active(const jw_machine *machine)
@@ -440,7 +441,8 @@ static int audio_tick(jw_machine *machine,jw_advance_result *out)
         const uint32_t denominator=system_clocked ? period : s->audio_divider+1;
         if(frame>=JW_MAX_AUDIO_FRAMES) {
             s->fault=JW_FAULT_DEVICE;s->fault_pc=s->pc;s->fault_address=0xf1a154;
-            s->fault_opcode=s->fault_opcode_valid=0;return 0;
+            s->fault_opcode=s->fault_opcode_valid=0;
+            s->fault_processor=JW_PROCESSOR_68000;return 0;
         }
         after-=period; /* The remainder carries into the next pair. */
         if(s->audio_mode&(JW_SMODE_FALLING|JW_SMODE_EVERYWORD)) machine->dsp.latch=1;

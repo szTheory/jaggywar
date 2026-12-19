@@ -453,6 +453,7 @@ static int interrupt_enter(jw_machine *machine)
     writes.eeprom_used = 0;
     if (!jw_exception_enter(machine, &next, &writes, &raised, &address)) {
         machine->state.fault = JW_FAULT_EXCEPTION_DELIVERY;
+        machine->state.fault_processor = JW_PROCESSOR_68000;
         machine->state.fault_pc = machine->state.pc;
         machine->state.fault_address = address;
         machine->state.fault_opcode = machine->state.fault_opcode_valid = 0;
@@ -480,6 +481,7 @@ static int interrupt_step(jw_machine *machine)
 fail:
     s->fault = JW_FAULT_ADDRESS; s->fault_pc = s->pc; s->fault_address = address;
     s->fault_opcode = s->fault_opcode_valid = 0;
+    s->fault_processor = JW_PROCESSOR_68000;
     return 0;
 }
 jw_status jw_machine_advance(jw_machine *machine, uint32_t steps, const jw_input *input, jw_advance_result *out)
