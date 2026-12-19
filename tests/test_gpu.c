@@ -204,7 +204,75 @@ static int cross_processor_refusal(void)
     return 0;
 }
 
+/* The GPU local RAM's external view: 16-bit read/write at 0xf03000 with the
+ * high half at offset 0, 32-bit write-only at 0xf0b000, and every other width,
+ * direction or boundary refused. */
+static int local_ram_view(void)
+{
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    const uint32_t last = JW_GPU_RAM_BASE + 4u * JW_GPU_RAM_WORDS;
+    uint32_t value = 0;
+    CHECK(machine);
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    /* The two 16-bit halves of gpu.ram[0]. */
+    CHECK(jw_devices_writable(machine, JW_GPU_RAM_BASE, 2, 0x1234) == 1);
+    jw_devices_write(machine, &machine->state, JW_GPU_RAM_BASE, 2, 0x1234);
+    CHECK(jw_devices_writable(machine, JW_GPU_RAM_BASE + 2, 2, 0x5678) == 1);
+    jw_devices_write(machine, &machine->state, JW_GPU_RAM_BASE + 2, 2, 0x5678);
+    CHECK(machine->gpu.ram[0] == 0x12345678u);
+    CHECK(jw_devices_read(machine, &machine->state, JW_GPU_RAM_BASE, 2, &value) == 1 &&
+          value == 0x1234u);
+    CHECK(jw_devices_read(machine, &machine->state, JW_GPU_RAM_BASE + 2, 2, &value) == 1 &&
+          value == 0x5678u);
+    /* The 32-bit alias writes the whole long; the 16-bit view reads it back. */
+    CHECK(jw_devices_writable(machine, JW_GPU_RAM_ALIAS, 4, 0x9abcdef0u) == 1);
+    jw_devices_write(machine, &machine->state, JW_GPU_RAM_ALIAS, 4, 0x9abcdef0u);
+    CHECK(machine->gpu.ram[0] == 0x9abcdef0u);
+    CHECK(jw_devices_read(machine, &machine->state, JW_GPU_RAM_BASE, 2, &value) == 1 &&
+          value == 0x9abcu);
+    CHECK(jw_devices_read(machine, &machine->state, JW_GPU_RAM_BASE + 2, 2, &value) == 1 &&
+          value == 0xdef0u);
+    /* Widths and directions outside the documented views. */
+    CHECK(!jw_devices_writable(machine, JW_GPU_RAM_BASE, 4, 0));
+    CHECK(jw_devices_read(machine, &machine->state, JW_GPU_RAM_BASE, 4, &value) == 0);
+    CHECK(jw_devices_read(machine, &machine->state, JW_GPU_RAM_ALIAS, 4, &value) == 0);
+    CHECK(jw_devices_read(machine, &machine->state, JW_GPU_RAM_ALIAS, 2, &value) == 0);
+    CHECK(!jw_devices_writable(machine, JW_GPU_RAM_BASE, 1, 0));
+    CHECK(!jw_devices_writable(machine, JW_GPU_RAM_BASE + 1, 2, 0));
+    CHECK(!jw_devices_writable(machine, JW_GPU_RAM_BASE + 2, 1, 0));
+    /* The last two even word addresses are accepted; the odd one and the
+     * first address past the window are refused. */
+    CHECK(jw_devices_writable(machine, last - 4u, 2, 0));
+    CHECK(jw_devices_writable(machine, last - 2u, 2, 0));
+    CHECK(!jw_devices_writable(machine, last - 1u, 2, 0));
+    CHECK(!jw_devices_writable(machine, last, 2, 0));
+    CHECK(!jw_devices_writable(machine, JW_GPU_RAM_ALIAS + 4u * JW_GPU_RAM_WORDS, 4, 0));
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* A 68000 long read of `address` faults as the 68000. */
+static int cpu_read_faults(uint32_t address)
+{
+    static guest g;
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    jw_advance_result result;
+    CHECK(machine);
+    memset(&g, 0, sizeof(g));
+    emit(&g, 0x2039); emit_long(&g, address); /* MOVE.L abs.L,D0 */
+    CHECK(load(machine, &g));
+    CHECK(jw_machine_advance(machine, 1, &no_input, &result) == JW_GUEST_FAULT);
+    CHECK(result.stop_reason == JW_STOP_GUEST_FAULT);
+    CHECK(machine->state.fault == JW_FAULT_ADDRESS);
+    CHECK(machine->state.fault_address == address);
+    CHECK(machine->state.fault_processor == JW_PROCESSOR_68000);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
 int main(void)
 {
-    return end_to_end_program() || g_ctrl_read() || cross_processor_refusal();
+    return end_to_end_program() || g_ctrl_read() || cross_processor_refusal() ||
+        local_ram_view() || cpu_read_faults(JW_GPU_RAM_BASE) ||
+        cpu_read_faults(JW_GPU_PC_ADDRESS);
 }

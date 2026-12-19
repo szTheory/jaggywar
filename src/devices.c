@@ -112,6 +112,18 @@ int jw_devices_read(const jw_machine *machine,const jw_state *candidate,uint32_t
     if(width==4 && address==JW_GPU_CTRL_ADDRESS && machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM) {
         *value=0x2000u|machine->gpu.go;return 1;
     }
+    /* TRM rev. 8 "External CPU Access": the GPU local RAM is 16-bit read/write
+     * at 0xf03000. Offset 0 is the high half and offset 2 the low half, the
+     * order BIG_INSTR fetches in. A long read here is not the documented
+     * external view and stays refused. */
+    if(width==2 && !(address&1) && address>=JW_GPU_RAM_BASE &&
+       address-JW_GPU_RAM_BASE<4u*JW_GPU_RAM_WORDS &&
+       machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM) {
+        const uint32_t offset=address-JW_GPU_RAM_BASE;
+        const uint32_t word=machine->gpu.ram[offset/4u];
+        *value=(offset&2u) ? (word&0xffffu) : (word>>16);
+        return 1;
+    }
     /* A long read returns both JOYSTICK words in one value. Only the aligned
      * long is accepted; a long read at JOYBUTS stays refused. */
     if(width==4 && address==0xf14000) {
@@ -159,6 +171,10 @@ int jw_devices_writable(const jw_machine *machine,uint32_t address,uint32_t widt
          * write and an unaligned write fall through to refusal. */
         if(width==4 && !(address&3) && address>=JW_GPU_RAM_ALIAS &&
            address-JW_GPU_RAM_ALIAS<4u*JW_GPU_RAM_WORDS) return 1;
+        /* The 16-bit external view at 0xf03000: even addresses only. The last
+         * word is 0xf03ffe; 0xf03fff and 0xf04000 are outside. */
+        if(width==2 && !(address&1) && address>=JW_GPU_RAM_BASE &&
+           address-JW_GPU_RAM_BASE<4u*JW_GPU_RAM_WORDS) return 1;
         if(machine->handoff) {
             if(address>=JW_TOM_TIMING_BASE && address<=JW_TOM_TIMING_LAST && !(address&1)) {
                 if(width==2) return timing_word_valid(&machine->devices,address,value);
@@ -241,6 +257,13 @@ void jw_devices_write(jw_machine *machine,jw_state *candidate,uint32_t address,u
     }
     else if(address==JW_GPU_FLAGS_ADDRESS) jw_risc_write_flags(&machine->gpu,0);
     else if(address==JW_GPU_CTRL_ADDRESS) machine->gpu.go=value;
+    else if(width==2 && !(address&1) && address>=JW_GPU_RAM_BASE &&
+            address-JW_GPU_RAM_BASE<4u*JW_GPU_RAM_WORDS) {
+        const uint32_t offset=address-JW_GPU_RAM_BASE;
+        uint32_t *word=&machine->gpu.ram[offset/4u];
+        *word=(offset&2u) ? (*word&0xffff0000u)|(value&0xffffu)
+                          : (*word&0xffffu)|(value<<16);
+    }
     else if(width==4 && !(address&3) && address>=JW_GPU_RAM_ALIAS &&
             address-JW_GPU_RAM_ALIAS<4u*JW_GPU_RAM_WORDS)
         machine->gpu.ram[(address-JW_GPU_RAM_ALIAS)/4u]=value;
