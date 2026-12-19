@@ -210,6 +210,8 @@ static const row gpu_rows[] = {
     {0x6422, 1, 3, ALL_FLAGS, 1, C, 2, 0, 0},
     /* ADDQT #1,R2 (TRM p.101): as ADDQ, flags unchanged. */
     {0x0c22, 1, 10, ALL_FLAGS, 11, ALL_FLAGS, 2, 0, 0},
+    /* BTST #8,R2 (TRM p.101): bit set clears Z; R2 unchanged. */
+    {0x3502, 8, 0x100, ALL_FLAGS, 0x100, 0, 2, 0, 0},
 };
 
 static int gpu_subset_rows(void)
@@ -286,10 +288,10 @@ static int gpu_fault_sweep(void)
 {
     for (uint32_t opcode = 0; opcode < 64u; ++opcode) {
         if (opcode == 0u || opcode == 2u || opcode == 3u || opcode == 4u ||
-            opcode == 6u || opcode == 7u || opcode == 25u || opcode == 30u ||
-            opcode == 31u || opcode == 34u || opcode == 35u || opcode == 38u ||
-            opcode == 41u || opcode == 47u || opcode == 51u || opcode == 52u ||
-            opcode == 53u || opcode == 57u)
+            opcode == 6u || opcode == 7u || opcode == 13u || opcode == 25u ||
+            opcode == 30u || opcode == 31u || opcode == 34u || opcode == 35u ||
+            opcode == 38u || opcode == 41u || opcode == 47u || opcode == 51u ||
+            opcode == 52u || opcode == 53u || opcode == 57u)
             continue;
         if (opcode_faults_in_step((uint16_t)(opcode << 10 | 2u))) return 1;
     }
@@ -567,6 +569,15 @@ static int wrong_addqt(void)
     return row_holds(&changed) ? 0 : wrong_expectation("addqt");
 }
 
+/* The BTST row's expected flags are wrong; the correct step rejects it. */
+static int wrong_btst(void)
+{
+    row changed;
+    if (!find_row(0x3502u, &changed)) return 0;
+    changed.flags = ALL_FLAGS;
+    return row_holds(&changed) ? 0 : wrong_expectation("btst");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-result")) return expect_wrong_result();
@@ -574,6 +585,7 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--wrong-subqt")) return wrong_subqt();
     if (argc == 2 && !strcmp(argv[1], "--wrong-shrq")) return wrong_shrq();
     if (argc == 2 && !strcmp(argv[1], "--wrong-addqt")) return wrong_addqt();
+    if (argc == 2 && !strcmp(argv[1], "--wrong-btst")) return wrong_btst();
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-fault")) return expect_wrong_fault();
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-subset")) return expect_wrong_subset();
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-delay-slot")) return expect_wrong_delay_slot();

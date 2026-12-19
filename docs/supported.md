@@ -104,8 +104,8 @@ route: the guest loads a program into GPU local RAM, sets `G_END`, a zero
 `G_FLAGS` and a fresh `G_PC`, starts it with `G_CTRL` and reads its results from
 main RAM. In this route the 68000 may write any 32-bit value to `G_CTRL` while the GPU is stopped;
 documented control bits are stored and readable, `VERSION` reads 2, the 16-bit view faults, and only the GPU clears `GPUGO` (TRM rev. 8 pages 61–62). The GPU runs
-exactly 18 instructions: `MOVEI`, `MOVEQ`, `MOVE`,
-`ADD`/`ADDQ`/`ADDQT`, `SUB`/`SUBQ`/`SUBQT`, `CMP`/`CMPQ`, `SHRQ`, `JR`/`JUMP` with their conditions and
+exactly 19 instructions: `MOVEI`, `MOVEQ`, `MOVE`,
+`ADD`/`ADDQ`/`ADDQT`, `SUB`/`SUBQ`/`SUBQT`, `CMP`/`CMPQ`, `BTST`, `SHRQ`, `JR`/`JUMP` with their conditions and
 delay slot, `LOAD` and `STORE` long (a store of 0 to `G_CTRL` is the stop),
 `NOP` and `MOVE PC`. Every other opcode faults `JW_FAULT_UNSUPPORTED_OPCODE`
 as the GPU. The GPU's register
@@ -120,7 +120,7 @@ profiles 1 to 4 keep the software rate. See the
 [profile 5 serial clock](av-diagnostic.md#profile-5-serial-clock).
 
 **Not supported:** the six GPU-only opcodes (`SAT8`, `SAT16`, `LOADP`, `STOREP`,
-`SAT24`, `PACK`/`UNPACK`), every other GPU opcode not in the 18-instruction
+`SAT24`, `PACK`/`UNPACK`), every other GPU opcode not in the 19-instruction
 subset, the GPU matrix and divide register route, GPU interrupts, GPU single-step
 execution (the control bits are stored and readable but execute nothing), blitter behavior, external-RAM execution, DSP interrupt sources other than
 the sound interrupt, DSP timers, the DSP wave table ROM, DSP timing, interrupt arbitration or bus stalls, background color outside the profile-5 BGEN fill, and
