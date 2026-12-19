@@ -102,7 +102,11 @@ reads and writes main DRAM and, with a handoff, reads the cartridge. Profile 5,
 with or without a handoff, also runs the GPU through its documented register
 route: the guest loads a program into GPU local RAM, sets `G_END`, a zero
 `G_FLAGS` and a fresh `G_PC`, starts it with `G_CTRL` and reads its results from
-main RAM. The GPU executes the shared RISC instruction set. Cases the
+main RAM. The GPU executes the shared RISC instruction set, except the rows that
+need the DSP-only matrix and divide registers: `MMULT` faults on the GPU, and
+`DIV` stays in its integer mode with no remainder read, until Phase 43. The
+GPU's register route covers the control registers and local RAM; the matrix,
+modulo and divide registers are refused from the GPU for now. Cases the
 manuals leave open follow [written choices](native-contract.md#open-cases-and-how-they-are-settled)
 or fault. A DSP program can also take the
 [sound interrupt](native-contract.md#sound-interrupt) and produce the serial

@@ -217,6 +217,29 @@ static int cross_processor_refusal(void)
     return 0;
 }
 
+/* The GPU register route covers the control registers and local RAM only: a GPU
+ * store to the matrix-control mirror (0xf02104) faults as the GPU, so the
+ * documented refusal of the matrix and divide registers is pinned. The probe is
+ * STORE R2,(R1) with R1 = the GPU-side D_MTXC mirror. */
+static int gpu_matrix_register_refusal(void)
+{
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    CHECK(machine);
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    machine->gpu.r[1] = 0xf02104u;
+    machine->gpu.r[2] = 0u;
+    machine->gpu.data_org = 0x00040004u;
+    machine->gpu.pc = JW_GPU_RAM_BASE;
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE, 0xbc22u); /* STORE R2,(R1) */
+    CHECK(jw_risc_step(machine, &machine->gpu) == 0);
+    CHECK(machine->state.fault == JW_FAULT_ADDRESS);
+    CHECK(machine->state.fault_address == 0xf02104u);
+    CHECK(machine->state.fault_processor == JW_PROCESSOR_GPU);
+    CHECK(machine->gpu.mtxc == 0);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
 /* The GPU local RAM's external view: 16-bit read/write at 0xf03000 with the
  * high half at offset 0, 32-bit write-only at 0xf0b000, and every other width,
  * direction or boundary refused. */
@@ -837,6 +860,7 @@ int main(int argc, char **argv)
         return expect_wrong_isolation();
     if (argc != 1) return 2;
     return end_to_end_program() || g_ctrl_read() || cross_processor_refusal() ||
+        gpu_matrix_register_refusal() ||
         local_ram_view() || cpu_read_faults(JW_GPU_RAM_BASE) ||
         cpu_read_faults(JW_GPU_PC_ADDRESS) || gpu_flags_store() ||
         gpu_flags_load() || gpu_bus_refusals() || running_refusals() ||

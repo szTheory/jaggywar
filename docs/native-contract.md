@@ -791,7 +791,8 @@ The DSP interpreter is one `jw_risc` type with a `uint32_t variant` field:
 `JW_RISC_DSP` (0) and `JW_RISC_GPU` (1). One interpreter in `src/dsp.c` serves
 both instances, and `jw_machine` holds a second `jw_risc gpu` by value beside
 the DSP. The GPU instance owns 1024 longs of local RAM from `0xF03000`; its
-register block mirrors the DSP's at `0xF02100`.
+register route covers the control registers at `0xF02100` and local RAM. The
+matrix, modulo and divide registers are not decoded on the GPU this phase.
 
 The shared rules — delay slots, the atomic jump, `MOVEI`, `MMULT` and `IMULTN`
 sequences, and the 40-bit accumulator — stay in one implementation. Per-variant
@@ -858,7 +859,8 @@ instance) against about 2.6 MB. None of the six criteria is met.
 ## Profile 5 GPU
 
 Profile 5 runs the shared RISC instruction set on the GPU as well as the
-[DSP](#profile-5-dsp). A guest writes a program into GPU local RAM, sets `G_END`,
+[DSP](#profile-5-dsp), except the rows that need the DSP-only matrix and divide
+registers. A guest writes a program into GPU local RAM, sets `G_END`,
 a zero `G_FLAGS` and a fresh `G_PC`, then writes 1 to `G_CTRL`. The GPU runs
 before the DSP in the fixed tick and may stop itself by storing 0 to `G_CTRL`.
 This works with or without a cartridge handoff. Profiles 1 to 4 cannot start
@@ -867,14 +869,19 @@ before.
 
 The GPU executes only the shared RISC rows this phase. The six GPU-only opcodes
 listed under [Shared RISC core](#shared-risc-core-v015) fault
-`JW_FAULT_UNSUPPORTED_OPCODE` as `JW_PROCESSOR_GPU` until Phase 43. DMAEN, the
-GPU interrupt enables and latch clears, the blitter registers and every DSP
-register are refused from both processors and change nothing but the fault
-record.
+`JW_FAULT_UNSUPPORTED_OPCODE` as `JW_PROCESSOR_GPU` until Phase 43. Because the
+GPU cannot configure the matrix and divide registers, the shared `MMULT` faults
+`JW_FAULT_UNSUPPORTED_OPCODE` on the GPU, and `DIV` stays in its integer mode
+with no remainder read, until Phase 43. DMAEN, the GPU interrupt enables and
+latch clears, and the blitter registers are refused from both processors and
+change nothing but the fault record. The DSP's transmit registers are writable
+from the 68000 and the DSP, and the DSP writes its own matrix, modulo and divide
+registers directly.
 
-The GPU register block is decoded only on profile 5. `G_END`, `G_PC`, `G_FLAGS`
-and `G_CTRL` are 32-bit words; local RAM is the 16-bit view at `0xF03000` and the
-32-bit write-only alias at `0xF0B000`. Rows are in the
+The GPU register route covers the control registers and local RAM. `G_END`,
+`G_PC`, `G_FLAGS` and `G_CTRL` are 32-bit words; local RAM is the 16-bit view at
+`0xF03000` and the 32-bit write-only alias at `0xF0B000`. The matrix, modulo and
+divide registers are refused from the GPU for now. Rows are in the
 [profile-5 register table](#profile-5-tom-time-base).
 
 ### Starting, stopping and scheduling
