@@ -183,8 +183,15 @@ static const row gpu_rows[] = {
     /* LOAD (R1),R2 (TRM p.49). */
     {0xa422, JW_GPU_RAM_BASE + 0x100u, 0, ALL_FLAGS, 0x89abcdefu, ALL_FLAGS, 2,
      0x89abcdefu, 1},
+    /* LOAD with the low two address bits set: local RAM ignores them and the
+     * aligned long is read (policy, docs/native-contract.md). */
+    {0xa422, JW_GPU_RAM_BASE + 0x101u, 0, ALL_FLAGS, 0x89abcdefu, ALL_FLAGS, 2,
+     0x89abcdefu, 1},
     /* STORE R2,(R1) (TRM p.56). */
     {0xbc22, JW_GPU_RAM_BASE + 0x100u, 0x11223344u, ALL_FLAGS, 0x11223344u, ALL_FLAGS, 2,
+     0x89abcdefu, 2},
+    /* STORE with the low two address bits set: the aligned long is written. */
+    {0xbc22, JW_GPU_RAM_BASE + 0x103u, 0x11223344u, ALL_FLAGS, 0x11223344u, ALL_FLAGS, 2,
      0x89abcdefu, 2},
     /* MOVE PC,R2 (TRM p.50). */
     {0xcc02, 0, 0, ALL_FLAGS, JW_GPU_RAM_BASE, ALL_FLAGS, 2, 0, 0},
@@ -280,6 +287,17 @@ static int gpu_fault_sweep(void)
         if (opcode_faults_in_step((uint16_t)(opcode << 10 | 2u))) return 1;
     }
     return 0;
+}
+
+/* A nonzero unused field faults before the instruction runs: MOVEI and MOVE PC
+ * take reg1 as zero, and NOP takes both fields as zero
+ * (docs/native-contract.md policy). */
+static int unused_field_faults(void)
+{
+    return opcode_faults_in_step(0x9822u) || /* MOVEI with reg1 = 1 */
+        opcode_faults_in_step(0xcc22u) ||    /* MOVE PC with reg1 = 1 */
+        opcode_faults_in_step(0xe420u) ||    /* NOP with reg1 = 1 */
+        opcode_faults_in_step(0xe401u);      /* NOP with reg2 = 1 */
 }
 
 /* A taken JR executes its delay-slot instruction, then reaches +6. */
@@ -518,7 +536,8 @@ int main(int argc, char **argv)
     if (argc != 1) return 2;
 
     return non_subset_opcode_faults_end_to_end() || gpu_subset_rows() ||
-        gpu_fault_sweep() || taken_jr_runs_slot() || never_jr_runs_slot() ||
+        gpu_fault_sweep() || unused_field_faults() ||
+        taken_jr_runs_slot() || never_jr_runs_slot() ||
         taken_jump_runs_slot() || never_jump_runs_slot() ||
         slot_load_store() || illegal_in_slot(0x9802u) || illegal_in_slot(0xcc02u) ||
         illegal_in_slot(0xd020u) || illegal_in_slot(0xd440u) ||
