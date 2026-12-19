@@ -757,7 +757,12 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game)
     }
 #endif
     if (status != JW_OK) {
-        report_content_refusal(jw_status_string(status));
+        /* An allocation or argument failure is not a content refusal; only a
+         * load refusal is. Both keep the log line. */
+        if (status == JW_OUT_OF_MEMORY || status == JW_INVALID_ARGUMENT)
+            report_error(jw_status_string(status));
+        else
+            report_content_refusal(jw_status_string(status));
         destroy_machine();
         return false;
     }

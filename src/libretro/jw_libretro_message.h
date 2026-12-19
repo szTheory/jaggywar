@@ -18,7 +18,13 @@ static inline const char *jw_libretro_message_text(enum jw_libretro_message_kind
 {
     switch (kind) {
     case JW_LIBRETRO_MESSAGE_CONTENT_REFUSAL:
+#ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+        /* The handoff build also admits JWH cartridge images, so the JGD-only
+         * wording would be false there. */
+        return "Jaggywar: content refused — this core accepts JGD or JWH images only";
+#else
         return "Jaggywar: content refused — this core accepts JGD images only";
+#endif
     case JW_LIBRETRO_MESSAGE_GUEST_FAULT:
         return "Jaggywar: guest fault — the emulated machine stopped";
     }
