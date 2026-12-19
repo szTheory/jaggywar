@@ -1037,9 +1037,9 @@ static int expect_wrong_ctrl_refusal(void)
 }
 
 /* The old read-back: with the acceptance gate refusing the measured write, the
- * read stays 0x2000. The control is differential: it returns 0 at HEAD because
- * the gate refuses 0x00000008, and exits 1 only when acceptance holds and the
- * stored control bit reads back as 0x2008. */
+ * read stays 0x2000. The control is differential: under the pre-fix contract
+ * the gate refuses 0x00000008 and this returns 0; with the widened contract the
+ * gate accepts and it exits 1 only when the stored control bit reads 0x2008. */
 static int expect_wrong_ctrl_read_back(void)
 {
     jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
