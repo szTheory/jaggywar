@@ -234,6 +234,9 @@ static const row gpu_rows[] = {
     {0x0422, 1, 2, C, 4, 0, 2, 0, 0},
     /* NOT R2 (TRM p.105): complement; C is Rd != 0. */
     {0x3002, 0, 0, ALL_FLAGS, 0xffffffffu, N, 2, 0, 0},
+    /* STOREB R2,(R1) (TRM p.56): local RAM writes the aligned long (policy). */
+    {0xb422, JW_GPU_RAM_BASE + 0x100u, 0x11223344u, ALL_FLAGS, 0x11223344u, ALL_FLAGS, 2,
+     0x89abcdefu, 2},
 };
 
 static int gpu_subset_rows(void)
@@ -315,8 +318,8 @@ static int gpu_fault_sweep(void)
             opcode == 13u || opcode == 23u || opcode == 24u || opcode == 25u ||
             opcode == 29u || opcode == 30u || opcode == 31u || opcode == 34u ||
             opcode == 35u || opcode == 36u || opcode == 37u || opcode == 38u ||
-            opcode == 39u || opcode == 41u || opcode == 47u || opcode == 51u ||
-            opcode == 52u || opcode == 53u || opcode == 57u)
+            opcode == 39u || opcode == 41u || opcode == 45u || opcode == 47u ||
+            opcode == 51u || opcode == 52u || opcode == 53u || opcode == 57u)
             continue;
         if (opcode_faults_in_step((uint16_t)(opcode << 10 | 2u))) return 1;
     }
@@ -747,6 +750,15 @@ static int wrong_not(void)
     return row_holds(&changed) ? 0 : wrong_expectation("not");
 }
 
+/* The STOREB row's stored value is wrong; the correct step rejects it. */
+static int wrong_storeb(void)
+{
+    row changed;
+    if (!find_row(0xb422u, &changed)) return 0;
+    changed.d = 0;
+    return row_holds(&changed) ? 0 : wrong_expectation("storeb");
+}
+
 /* MOVEFA must read the other bank; the control expects bank 0 to be the
  * source and bank 1 unchanged. */
 static int wrong_movefa(void)
@@ -784,6 +796,7 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--wrong-neg")) return wrong_neg();
     if (argc == 2 && !strcmp(argv[1], "--wrong-addc")) return wrong_addc();
     if (argc == 2 && !strcmp(argv[1], "--wrong-not")) return wrong_not();
+    if (argc == 2 && !strcmp(argv[1], "--wrong-storeb")) return wrong_storeb();
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-fault")) return expect_wrong_fault();
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-subset")) return expect_wrong_subset();
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-delay-slot")) return expect_wrong_delay_slot();

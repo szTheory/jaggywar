@@ -142,7 +142,7 @@ typedef struct jw_risc_op {
  * executes through the one switch below, and any other id faults as that
  * variant before an operand is read. The GPU implements exactly 0, 1, 2, 3, 4,
  * 6, 7, 8, 9, 10, 11, 12, 13, 23, 24, 25, 29, 30, 31, 34, 35, 36, 37, 38, 39,
- * 41, 47, 51, 52, 53 and 57; every other GPU row is unimplemented. The six collisions (32, 33, 42, 48, 62 and 63) name a
+ * 41, 45, 47, 51, 52, 53 and 57; every other GPU row is unimplemented. The six collisions (32, 33, 42, 48, 62 and 63) name a
  * different instruction per variant and are unimplemented on the GPU. The
  * GPU-only rows carry their documented rules (JagDox table); shared rows carry
  * the rules of the existing switch. */
@@ -192,7 +192,7 @@ typedef struct jw_risc_op {
     X(42, "SAT32S", JW_RISC_HANDLER_SHARED, "LOADP", JW_RISC_HANDLER_UNIMPLEMENTED, FLAG_UNCHANGED, R1_POINTER, IMM_NONE) \
     X(43, "LOAD (R14+n)", JW_RISC_HANDLER_SHARED, "LOAD (R14+n)", JW_RISC_HANDLER_UNIMPLEMENTED, FLAG_UNCHANGED, R1_OFFSET, IMM_NONE) \
     X(44, "LOAD (R15+n)", JW_RISC_HANDLER_SHARED, "LOAD (R15+n)", JW_RISC_HANDLER_UNIMPLEMENTED, FLAG_UNCHANGED, R1_OFFSET, IMM_NONE) \
-    X(45, "STOREB", JW_RISC_HANDLER_SHARED, "STOREB", JW_RISC_HANDLER_UNIMPLEMENTED, FLAG_UNCHANGED, R1_SOURCE, IMM_NONE) \
+    X(45, "STOREB", JW_RISC_HANDLER_SHARED, "STOREB", JW_RISC_HANDLER_SHARED, FLAG_UNCHANGED, R1_SOURCE, IMM_NONE) \
     X(46, "STOREW", JW_RISC_HANDLER_SHARED, "STOREW", JW_RISC_HANDLER_UNIMPLEMENTED, FLAG_UNCHANGED, R1_SOURCE, IMM_NONE) \
     X(47, "STORE", JW_RISC_HANDLER_SHARED, "STORE", JW_RISC_HANDLER_SHARED, FLAG_UNCHANGED, R1_SOURCE, IMM_NONE) \
     X(48, "MIRROR", JW_RISC_HANDLER_SHARED, "STOREP", JW_RISC_HANDLER_UNIMPLEMENTED, FLAG_UNCHANGED, R1_POINTER, IMM_NONE) \
