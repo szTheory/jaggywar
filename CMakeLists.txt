@@ -77,6 +77,11 @@ if(JW_BUILD_LIBRETRO)
   if(BUILD_TESTING)
     add_executable(jw-test-libretro tests/test_libretro.c)
     target_include_directories(jw-test-libretro PRIVATE src/libretro)
+    if(JW_LIBRETRO_CARTRIDGE_HANDOFF)
+      # The test binary loads the handoff core, whose refusal text also names
+      # JWH, so its expected literal must be built the same way.
+      target_compile_definitions(jw-test-libretro PRIVATE JW_LIBRETRO_CARTRIDGE_HANDOFF)
+    endif()
     target_link_libraries(jw-test-libretro PRIVATE ${CMAKE_DL_LIBS})
     jw_c_target(jw-test-libretro)
     add_test(NAME jw_libretro_gameplay COMMAND jw-test-libretro

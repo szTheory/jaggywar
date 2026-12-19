@@ -60,9 +60,15 @@ typedef struct consumer {
 } consumer;
 
 /* The locked frontend messages, compared byte for byte. U+2014 EM DASH is
- * e2 80 94 in each. */
+ * e2 80 94 in each. The refusal text is build-aware, matching the core this
+ * binary loads: the handoff build also admits JWH cartridge images. */
+#ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+static const char refusal_text[] =
+    "Jaggywar: content refused \xe2\x80\x94 this core accepts JGD or JWH images only";
+#else
 static const char refusal_text[] =
     "Jaggywar: content refused \xe2\x80\x94 this core accepts JGD images only";
+#endif
 static const char fault_text[] =
     "Jaggywar: guest fault \xe2\x80\x94 the emulated machine stopped";
 
