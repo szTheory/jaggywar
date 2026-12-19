@@ -292,8 +292,9 @@ static int gpu_fault_sweep(void)
         if (opcode == 0u || opcode == 2u || opcode == 3u || opcode == 4u ||
             opcode == 6u || opcode == 7u || opcode == 11u || opcode == 13u ||
             opcode == 25u || opcode == 30u || opcode == 31u || opcode == 34u ||
-            opcode == 35u || opcode == 38u || opcode == 41u || opcode == 47u ||
-            opcode == 51u || opcode == 52u || opcode == 53u || opcode == 57u)
+            opcode == 35u || opcode == 36u || opcode == 38u || opcode == 41u ||
+            opcode == 47u || opcode == 51u || opcode == 52u || opcode == 53u ||
+            opcode == 57u)
             continue;
         if (opcode_faults_in_step((uint16_t)(opcode << 10 | 2u))) return 1;
     }
@@ -309,6 +310,26 @@ static int unused_field_faults(void)
         opcode_faults_in_step(0xcc22u) ||    /* MOVE PC with reg1 = 1 */
         opcode_faults_in_step(0xe420u) ||    /* NOP with reg1 = 1 */
         opcode_faults_in_step(0xe401u);      /* NOP with reg2 = 1 */
+}
+
+/* MOVETA R1,R2 (TRM p.104) writes R2 of the other register bank and leaves
+ * bank 0 unchanged. The literal word is checked directly because the row
+ * harness reads bank 0. */
+static int moveta_moves_to_bank1(void)
+{
+    jw_machine *machine = gpu_machine();
+    CHECK(machine);
+    machine->gpu.r[1] = 0x12345678u;
+    machine->gpu.r[2] = 0xffffffffu;
+    machine->gpu.bank1[2] = 0;
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE, 0x9022u); /* MOVETA R1,R2 */
+    CHECK(jw_risc_step(machine, &machine->gpu) == 1);
+    CHECK(machine->gpu.bank1[2] == 0x12345678u);
+    CHECK(machine->gpu.r[2] == 0xffffffffu);
+    CHECK(machine->gpu.pc == JW_GPU_RAM_BASE + 2u);
+    CHECK(machine->state.fault == JW_FAULT_NONE);
+    jw_machine_destroy(machine);
+    return 0;
 }
 
 /* A taken JR executes its delay-slot instruction, then reaches +6. */
@@ -580,6 +601,21 @@ static int wrong_btst(void)
     return row_holds(&changed) ? 0 : wrong_expectation("btst");
 }
 
+/* MOVETA must write the other bank; the control expects bank 0 to change. */
+static int wrong_moveta(void)
+{
+    jw_machine *machine = gpu_machine();
+    int wrong;
+    CHECK(machine);
+    machine->gpu.r[1] = 0x12345678u;
+    machine->gpu.r[2] = 0xffffffffu;
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE, 0x9022u); /* MOVETA R1,R2 */
+    CHECK(jw_risc_step(machine, &machine->gpu) == 1);
+    wrong = machine->gpu.r[2] == 0x12345678u;
+    jw_machine_destroy(machine);
+    return wrong ? 0 : wrong_expectation("moveta");
+}
+
 /* The XOR row's expected result is wrong; the correct step rejects it. */
 static int wrong_xor(void)
 {
@@ -598,6 +634,7 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--wrong-addqt")) return wrong_addqt();
     if (argc == 2 && !strcmp(argv[1], "--wrong-btst")) return wrong_btst();
     if (argc == 2 && !strcmp(argv[1], "--wrong-xor")) return wrong_xor();
+    if (argc == 2 && !strcmp(argv[1], "--wrong-moveta")) return wrong_moveta();
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-fault")) return expect_wrong_fault();
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-subset")) return expect_wrong_subset();
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-delay-slot")) return expect_wrong_delay_slot();
@@ -605,6 +642,7 @@ int main(int argc, char **argv)
     if (argc != 1) return 2;
 
     return non_subset_opcode_faults_end_to_end() || gpu_subset_rows() ||
+        moveta_moves_to_bank1() ||
         gpu_fault_sweep() || unused_field_faults() ||
         taken_jr_runs_slot() || never_jr_runs_slot() ||
         taken_jump_runs_slot() || never_jump_runs_slot() ||
