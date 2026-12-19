@@ -753,8 +753,9 @@ static int gpu_budgets_agree(void)
 
 /* Reset restores the GPU to a zeroed, tagged instance, and both the reset
  * replay and a second load reach the same machine as a separately loaded and run
- * fresh machine. The reference is loaded and run once and never reset, so each
- * comparison is against a different machine, not the one under test. */
+ * fresh machine. The reference is loaded and run once and never reset or reloaded
+ * after loading, so each comparison is against a different machine, not the one
+ * under test. */
 static int gpu_reset_replay(void)
 {
     static guest g;
@@ -776,7 +777,8 @@ static int gpu_reset_replay(void)
     CHECK(run_to_waiting(machine, JW_MAX_WORK_STEPS));
     CHECK(ram_long(machine, 0x2004, &value) && value == 0x0cu);
     CHECK(same_machine(machine, fresh));
-    /* A second load without reset reaches the same machine again. */
+    /* A second load (which resets as part of loading) reaches the same machine
+     * again. */
     CHECK(load(machine, &g));
     CHECK(run_to_waiting(machine, JW_MAX_WORK_STEPS));
     CHECK(same_machine(machine, fresh));
