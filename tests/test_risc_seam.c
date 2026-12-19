@@ -15,6 +15,8 @@ static void poke_risc(jw_risc *p, uint32_t address, uint16_t word)
     *slot = address & 2u ? (*slot & 0xffff0000u) | word : (*slot & 0xffffu) | (uint32_t)word << 16;
 }
 
+static int gpu_faults(uint16_t word);
+
 /* ADD r1,r2 (0x0022): r[2] = 4 + 3 = 7, flags clear, PC advances by 2. The same
  * literal word must decode and execute alike on both instances. */
 static int shared_add_agrees(void)
@@ -76,29 +78,35 @@ static int gpu_ram_boundary(void)
 /* An out-of-range D_MTXA must not index local RAM. A wrapped address can land
  * back inside the window, so the MMULT bound checks the element index: mtxc 3
  * (width 3, stride 1) and mtxa 0xfffffffc make the first element 0x3fffffff,
- * and the step faults with the unwrapped address before reading RAM. */
-static int gpu_mmult_refuses_out_of_range_mtxa(void)
+ * and the step faults with the unwrapped address before reading RAM. MMULT is
+ * outside the GPU subset, so the bound is pinned on the DSP and the GPU refuses
+ * opcode 54 by table. */
+static int mmult_refuses_out_of_range_mtxa(void)
 {
     static jw_machine expected;
     const uint32_t word = 0xd822; /* MMULT R1, R2 */
     jw_machine *machine = vector_machine();
     CHECK(machine);
 
-    machine->gpu.mtxc = 3;
-    machine->gpu.mtxa = UINT32_C(0xfffffffc);
-    machine->gpu.data_org = 0x00040004;
-    machine->gpu.pc = JW_GPU_RAM_BASE;
-    poke_risc(&machine->gpu, JW_GPU_RAM_BASE, (uint16_t)word);
+    machine->dsp.mtxc = 3;
+    machine->dsp.mtxa = UINT32_C(0xfffffffc);
+    machine->dsp.data_org = 0x00050005;
+    machine->dsp.pc = JW_DSP_RAM_BASE;
+    poke_risc(&machine->dsp, JW_DSP_RAM_BASE, (uint16_t)word);
     expected = *machine;
     expected.state.fault = JW_FAULT_ADDRESS;
-    expected.state.fault_processor = JW_PROCESSOR_GPU;
-    expected.state.fault_pc = JW_GPU_RAM_BASE;
+    expected.state.fault_processor = JW_PROCESSOR_DSP;
+    expected.state.fault_pc = JW_DSP_RAM_BASE;
     /* The record is the formed address; 4 * 0x3fffffff wraps below the base. */
-    expected.state.fault_address = JW_GPU_RAM_BASE + UINT32_C(0xfffffffc);
+    expected.state.fault_address = JW_DSP_RAM_BASE + UINT32_C(0xfffffffc);
     expected.state.fault_opcode = word;
     expected.state.fault_opcode_valid = 1;
-    CHECK(jw_risc_step(machine, &machine->gpu) == 0);
+    CHECK(jw_risc_step(machine, &machine->dsp) == 0);
     CHECK(same_machine(machine, &expected));
+
+    /* The GPU refuses opcode 54 by table, at the instruction PC, changing
+     * nothing but the fault record. */
+    CHECK(gpu_faults((uint16_t)word) == 0);
 
     jw_machine_destroy(machine);
     return 0;
@@ -132,6 +140,36 @@ static int is_collision(uint32_t opcode)
 {
     return opcode == 32u || opcode == 33u || opcode == 42u ||
         opcode == 48u || opcode == 62u || opcode == 63u;
+}
+
+/* The locked GPU subset: exactly these opcodes execute on the GPU. The list is
+ * literal, not derived from the decoder, so the check is independent of it. */
+static int is_gpu_subset(uint32_t opcode)
+{
+    static const uint32_t subset[] = {
+        0, 2, 4, 6, 30, 31, 34, 35, 38, 41, 47, 51, 52, 53, 57
+    };
+    for (unsigned i = 0; i < COUNT(subset); ++i)
+        if (subset[i] == opcode) return 1;
+    return 0;
+}
+
+/* The GPU implements exactly the literal subset; every other row faults. */
+static int gpu_subset_is_exact(void)
+{
+    for (uint32_t opcode = 0; opcode < 64u; ++opcode)
+        CHECK(jw_risc_op_handler(JW_RISC_GPU, opcode) ==
+              (is_gpu_subset(opcode) ? JW_RISC_HANDLER_SHARED : JW_RISC_HANDLER_UNIMPLEMENTED));
+    return 0;
+}
+
+/* The DSP column did not move: every row is still shared. The six collision
+ * names and handlers are pinned by collision_rows(). */
+static int dsp_table_unchanged(void)
+{
+    for (uint32_t opcode = 0; opcode < 64u; ++opcode)
+        CHECK(jw_risc_op_handler(JW_RISC_DSP, opcode) == JW_RISC_HANDLER_SHARED);
+    return 0;
 }
 
 /* Both variants name the six collisions, and the names differ. */
@@ -194,6 +232,9 @@ static int table_invariants(void)
         } else {
             CHECK(strcmp(d, g) == 0);
             CHECK(df == gf && dr == gr && di == gi);
+            /* The handler column is the subset statement, so only a subset
+             * opcode is required to be shared on both variants. */
+            if (is_gpu_subset(opcode)) CHECK(dh == gh);
         }
     }
     return 0;
@@ -516,9 +557,10 @@ int main(int argc, char **argv)
     if (argc != 1) return 2;
 
     if (shared_add_agrees() || gpu_ram_boundary() ||
-        gpu_mmult_refuses_out_of_range_mtxa() || reset_zeroes_gpu()) return 1;
-    if (collision_rows() || table_invariants() || rule_columns() ||
-        shared_rows_agree() || idempotent_step()) return 1;
+        mmult_refuses_out_of_range_mtxa() || reset_zeroes_gpu()) return 1;
+    if (collision_rows() || table_invariants() || gpu_subset_is_exact() ||
+        dsp_table_unchanged() || rule_columns() || shared_rows_agree() ||
+        idempotent_step()) return 1;
 
     /* The DSP's five rows execute exactly as before; opcode 62 faults. */
     if (dsp_executes_row(0x8022, 5, 0, 0, 4, 0) ||
