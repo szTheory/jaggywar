@@ -1511,7 +1511,12 @@ to 0xF00058 (BG) and a 32-bit write of zero to 0xF02114 (G_CTRL) and 0xF1A114
 diagnostic profile fault, and no background color or GPU behavior is modeled; on
 profiles 1 to 4 no DSP behavior is either. Profile 5 accepts the BG and G_CTRL
 writes in the same way, and its D_CTRL is described under
-[Profile 5 DSP](#profile-5-dsp). These are software mappings; no RAM mirroring, physical capacity,
+[Profile 5 DSP](#profile-5-dsp). The palette at `0xF00400`–`0xF007FE` is
+writable on every profile: a 16-bit write stores one entry, and a 32-bit write
+at an even address at or below `0xF007FC` stores the high word at the base
+entry and the low word at the next entry, wrapping from the last entry to the
+first. A byte write, an odd address and a 32-bit write that would run past the
+last word are refused. These are software mappings; no RAM mirroring, physical capacity,
 retail reset or cycle accuracy is claimed.
 A failed instruction commits no PC/register/RAM write. Its fault record persists
 until reset/load. Earlier completed work remains; actual_steps, retired count,

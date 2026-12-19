@@ -38,6 +38,9 @@ static const row accepted[] = {
  * MOVE.L sets N and Z from the longword and clears V and C. */
 static const row accepted_palette[] = {
     {"move.l #$12345678,$F00400", {0x23fc, 0x1234, 0x5678, 0x00f0, 0x0400}, 5, 0, UINT32_C(0xf00400), 0x2700},
+    /* The second word at the last entry wraps to entry zero, the mirror the
+     * write branch implements. */
+    {"move.l #$12345678,$F005FE", {0x23fc, 0x1234, 0x5678, 0x00f0, 0x05fe}, 5, 0, UINT32_C(0xf005fe), 0x2700},
 };
 
 static const row refused[] = {
@@ -74,6 +77,7 @@ static const row refused[] = {
  * address and the low word at the next entry. */
 static struct { uint32_t address; uint16_t word[2]; } palette_writes[] = {
     {UINT32_C(0xf00400), {0x1234, 0x5678}},
+    {UINT32_C(0xf005fe), {0x1234, 0x5678}},
 };
 
 static void put_be32(uint8_t *out, uint32_t value)
@@ -250,5 +254,11 @@ int main(int argc, char **argv)
     }
     for (i = 0; i < sizeof(accepted) / sizeof(accepted[0]); ++i)
         failed |= !check(&accepted[i], 1, 0);
+    /* Profile 1's diagnostic decoder accepts the immediate long form but not
+     * LEA or postincrement, so the measured move_step path runs only on
+     * profiles 2 to 4. The palette itself is present on every profile, so the
+     * immediate long rows pin its acceptance on profile 1 too. */
+    for (i = 0; i < sizeof(accepted_palette) / sizeof(accepted_palette[0]); ++i)
+        failed |= !check(&accepted_palette[i], 1, 1);
     return failed;
 }
