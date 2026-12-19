@@ -188,9 +188,10 @@ static void poke_gpu(jw_risc *gpu, uint32_t address, uint16_t word)
 /* Pack a program's words into `p`'s local RAM from `base`, high half first. */
 static void poke_words(jw_risc *p, uint32_t base, const uint16_t *words, size_t count)
 {
+    const uint32_t ram_base = p->variant == JW_RISC_GPU ? JW_GPU_RAM_BASE : JW_DSP_RAM_BASE;
     for (size_t i = 0; i < count; ++i) {
         const uint32_t address = base + 2u * (uint32_t)i;
-        uint32_t *slot = &p->ram[(address - base) / 4u];
+        uint32_t *slot = &p->ram[(address - ram_base) / 4u];
         *slot = address & 2u ? (*slot & 0xffff0000u) | words[i]
                              : (*slot & 0xffffu) | (uint32_t)words[i] << 16;
     }
