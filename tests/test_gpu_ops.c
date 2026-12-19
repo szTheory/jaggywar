@@ -348,10 +348,12 @@ static int moveta_moves_to_bank1(void)
     machine->gpu.r[1] = 0x12345678u;
     machine->gpu.r[2] = 0xffffffffu;
     machine->gpu.bank1[2] = 0;
+    machine->gpu.flags = 0x5u;
     poke_gpu(&machine->gpu, JW_GPU_RAM_BASE, 0x9022u); /* MOVETA R1,R2 */
     CHECK(jw_risc_step(machine, &machine->gpu) == 1);
     CHECK(machine->gpu.bank1[2] == 0x12345678u);
     CHECK(machine->gpu.r[2] == 0xffffffffu);
+    CHECK(machine->gpu.flags == 0x5u);
     CHECK(machine->gpu.pc == JW_GPU_RAM_BASE + 2u);
     CHECK(machine->state.fault == JW_FAULT_NONE);
     jw_machine_destroy(machine);
@@ -366,10 +368,12 @@ static int movefa_moves_from_bank1(void)
     CHECK(machine);
     machine->gpu.bank1[1] = 0x12345678u;
     machine->gpu.r[2] = 0xffffffffu;
+    machine->gpu.flags = 0x5u;
     poke_gpu(&machine->gpu, JW_GPU_RAM_BASE, 0x9422u); /* MOVEFA R1,R2 */
     CHECK(jw_risc_step(machine, &machine->gpu) == 1);
     CHECK(machine->gpu.r[2] == 0x12345678u);
     CHECK(machine->gpu.bank1[1] == 0x12345678u);
+    CHECK(machine->gpu.flags == 0x5u);
     CHECK(machine->gpu.pc == JW_GPU_RAM_BASE + 2u);
     CHECK(machine->state.fault == JW_FAULT_NONE);
     jw_machine_destroy(machine);
