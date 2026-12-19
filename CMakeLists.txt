@@ -1112,6 +1112,32 @@ endif()
   add_test(NAME jw_dsp_ops_controls COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_BINARY_DIR}/DspOpsControls.cmake")
   set_tests_properties(jw_dsp_ops_controls PROPERTIES TIMEOUT 30)
   list(APPEND JW_REQUIRED_TESTS jw_dsp_ops_controls)
+  # The libretro message policy: the two fixed strings, the once-only predicate
+  # and the extended-versus-legacy choice, proven on every host without the
+  # Linux-only core module. The helper is header-only, so nothing is linked.
+  add_executable(jw-test-libretro-message tests/test_libretro_message.c)
+  target_include_directories(jw-test-libretro-message PRIVATE src/libretro)
+  jw_c_target(jw-test-libretro-message)
+  add_test(NAME jw_libretro_message COMMAND jw-test-libretro-message)
+  set_tests_properties(jw_libretro_message PROPERTIES TIMEOUT 30)
+  list(APPEND JW_REQUIRED_TESTS jw_libretro_message)
+  set(JW_LIBRETRO_MESSAGE_CONTROL_SCRIPT "cmake_minimum_required(VERSION 3.20)\n")
+  foreach(control IN ITEMS "--wrong-refusal-text|refusal-text" "--wrong-duplicate|duplicate"
+      "--wrong-fallback|fallback" "--wrong-em-dash|em-dash")
+    string(REPLACE "|" ";" control_parts "${control}")
+    list(GET control_parts 0 control_mode)
+    list(GET control_parts 1 control_marker)
+    string(APPEND JW_LIBRETRO_MESSAGE_CONTROL_SCRIPT "execute_process(COMMAND \"$<TARGET_FILE:jw-test-libretro-message>\" ${control_mode}
+  RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 30)
+if(NOT result STREQUAL \"1\" OR NOT error MATCHES \"wrong_expectation: ${control_marker}\")
+  message(FATAL_ERROR \"Control ${control_mode} was not rejected: \${result}: \${output}\${error}\")
+endif()
+")
+  endforeach()
+  file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/LibretroMessageControls.cmake" CONTENT "${JW_LIBRETRO_MESSAGE_CONTROL_SCRIPT}")
+  add_test(NAME jw_libretro_message_controls COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_BINARY_DIR}/LibretroMessageControls.cmake")
+  set_tests_properties(jw_libretro_message_controls PROPERTIES TIMEOUT 30)
+  list(APPEND JW_REQUIRED_TESTS jw_libretro_message_controls)
   # The shared RISC seam: one opcode on both instances, the GPU RAM boundary and
   # the reset contract, through the internal step.
   add_executable(jw-test-risc-seam tests/test_risc_seam.c)
