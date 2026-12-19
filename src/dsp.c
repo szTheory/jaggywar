@@ -871,10 +871,11 @@ bad_address:
 int jw_risc_run(jw_machine *machine, jw_risc *p)
 {
     const jw_risc_variant *v = risc_variant_for(p->variant);
-    /* A GPU start needs a fresh G_PC; the DSP has no such condition. The
-     * check is here, not in the step, so jw_risc_step stays a single
-     * instruction for the seam tests. */
-    if (v->requires_pc_write && !p->pc_set)
+    /* A GPU start needs a fresh G_PC; the DSP has no such condition. Gate on
+     * GO so the fault stays attached to a start: a stopped instance runs
+     * nothing and faults nothing. The check is here, not in the step, so
+     * jw_risc_step stays a single instruction for the seam tests. */
+    if (p->go && v->requires_pc_write && !p->pc_set)
         return risc_fault(machine, v, p, JW_FAULT_STATUS, v->pc_address, 0, 0);
     for (unsigned n = 0; n < v->instructions_per_step && p->go; ++n)
         if (!jw_risc_step(machine, p)) return 0;

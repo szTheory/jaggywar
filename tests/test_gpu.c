@@ -554,6 +554,10 @@ static int immediate_self_stop(void)
     CHECK(machine->gpu.go == 0);
     CHECK(machine->gpu.pc == 0);
     CHECK(machine->gpu.pc_set == 0);
+    /* Running the stopped GPU before GO is set is not a start: it does
+     * nothing and faults nothing. */
+    CHECK(jw_risc_run(machine, &machine->gpu) == 1);
+    CHECK(machine->state.fault == JW_FAULT_NONE);
     /* A later start without a fresh G_PC faults at the program counter. */
     machine->gpu.go = 1;
     CHECK(jw_risc_run(machine, &machine->gpu) == 0);
