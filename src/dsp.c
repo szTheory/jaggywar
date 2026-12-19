@@ -141,8 +141,8 @@ typedef struct jw_risc_op {
  * single list. The handler column is the subset statement: a shared row
  * executes through the one switch below, and any other id faults as that
  * variant before an operand is read. The GPU implements exactly 0, 2, 3, 4, 6,
- * 7, 11, 13, 25, 30, 31, 34, 35, 36, 38, 41, 47, 51, 52, 53 and 57; every other
- * GPU row is unimplemented. The six collisions (32, 33, 42, 48, 62 and 63) name a
+ * 7, 11, 13, 25, 30, 31, 34, 35, 36, 38, 39, 41, 47, 51, 52, 53 and 57; every
+ * other GPU row is unimplemented. The six collisions (32, 33, 42, 48, 62 and 63) name a
  * different instruction per variant and are unimplemented on the GPU. The
  * GPU-only rows carry their documented rules (JagDox table); shared rows carry
  * the rules of the existing switch. */
@@ -186,7 +186,7 @@ typedef struct jw_risc_op {
     X(36, "MOVETA", JW_RISC_HANDLER_SHARED, "MOVETA", JW_RISC_HANDLER_SHARED, FLAG_UNCHANGED, R1_SOURCE, IMM_NONE) \
     X(37, "MOVEFA", JW_RISC_HANDLER_SHARED, "MOVEFA", JW_RISC_HANDLER_UNIMPLEMENTED, FLAG_UNCHANGED, R1_SOURCE, IMM_NONE) \
     X(38, "MOVEI", JW_RISC_HANDLER_SHARED, "MOVEI", JW_RISC_HANDLER_SHARED, FLAG_UNCHANGED, R1_ZERO, IMM_TWO_WORDS_LOW_FIRST) \
-    X(39, "LOADB", JW_RISC_HANDLER_SHARED, "LOADB", JW_RISC_HANDLER_UNIMPLEMENTED, FLAG_UNCHANGED, R1_SOURCE, IMM_NONE) \
+    X(39, "LOADB", JW_RISC_HANDLER_SHARED, "LOADB", JW_RISC_HANDLER_SHARED, FLAG_UNCHANGED, R1_SOURCE, IMM_NONE) \
     X(40, "LOADW", JW_RISC_HANDLER_SHARED, "LOADW", JW_RISC_HANDLER_UNIMPLEMENTED, FLAG_UNCHANGED, R1_SOURCE, IMM_NONE) \
     X(41, "LOAD", JW_RISC_HANDLER_SHARED, "LOAD", JW_RISC_HANDLER_SHARED, FLAG_UNCHANGED, R1_SOURCE, IMM_NONE) \
     X(42, "SAT32S", JW_RISC_HANDLER_SHARED, "LOADP", JW_RISC_HANDLER_UNIMPLEMENTED, FLAG_UNCHANGED, R1_POINTER, IMM_NONE) \
