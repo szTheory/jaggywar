@@ -228,6 +228,8 @@ static const row gpu_rows[] = {
     {0x5c22, 1, 3, ALL_FLAGS, 1, C, 2, 0, 0},
     /* RORQ #1,R2 (TRM p.106): rotate right; C is the old bit 31. */
     {0x7422, 1, 3, ALL_FLAGS, 0x80000001u, N, 2, 0, 0},
+    /* NEG R2 (TRM p.105): 0 - Rd; C is Rd != 0. */
+    {0x2002, 0, 5, ALL_FLAGS, 0xfffffffbu, N | C, 2, 0, 0},
 };
 
 static int gpu_subset_rows(void)
@@ -304,12 +306,13 @@ static int gpu_fault_sweep(void)
 {
     for (uint32_t opcode = 0; opcode < 64u; ++opcode) {
         if (opcode == 0u || opcode == 2u || opcode == 3u || opcode == 4u ||
-            opcode == 6u || opcode == 7u || opcode == 9u || opcode == 10u ||
-            opcode == 11u || opcode == 13u || opcode == 23u || opcode == 24u ||
-            opcode == 25u || opcode == 29u || opcode == 30u || opcode == 31u ||
-            opcode == 34u || opcode == 35u || opcode == 36u || opcode == 37u ||
-            opcode == 38u || opcode == 39u || opcode == 41u || opcode == 47u ||
-            opcode == 51u || opcode == 52u || opcode == 53u || opcode == 57u)
+            opcode == 6u || opcode == 7u || opcode == 8u || opcode == 9u ||
+            opcode == 10u || opcode == 11u || opcode == 13u || opcode == 23u ||
+            opcode == 24u || opcode == 25u || opcode == 29u || opcode == 30u ||
+            opcode == 31u || opcode == 34u || opcode == 35u || opcode == 36u ||
+            opcode == 37u || opcode == 38u || opcode == 39u || opcode == 41u ||
+            opcode == 47u || opcode == 51u || opcode == 52u || opcode == 53u ||
+            opcode == 57u)
             continue;
         if (opcode_faults_in_step((uint16_t)(opcode << 10 | 2u))) return 1;
     }
@@ -712,6 +715,15 @@ static int wrong_rorq(void)
     return row_holds(&changed) ? 0 : wrong_expectation("rorq");
 }
 
+/* The NEG row's expected result is wrong; the correct step rejects it. */
+static int wrong_neg(void)
+{
+    row changed;
+    if (!find_row(0x2002u, &changed)) return 0;
+    changed.result = 5;
+    return row_holds(&changed) ? 0 : wrong_expectation("neg");
+}
+
 /* MOVEFA must read the other bank; the control expects bank 0 to be the
  * source and bank 1 unchanged. */
 static int wrong_movefa(void)
@@ -746,6 +758,7 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--wrong-and")) return wrong_and();
     if (argc == 2 && !strcmp(argv[1], "--wrong-sh")) return wrong_sh();
     if (argc == 2 && !strcmp(argv[1], "--wrong-rorq")) return wrong_rorq();
+    if (argc == 2 && !strcmp(argv[1], "--wrong-neg")) return wrong_neg();
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-fault")) return expect_wrong_fault();
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-subset")) return expect_wrong_subset();
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-delay-slot")) return expect_wrong_delay_slot();
