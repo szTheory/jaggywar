@@ -9,7 +9,7 @@
  * usage: jw-test-cpu-breadth [--expect-wrong | --wrong-form | --wrong-divs | --wrong-tas | --wrong-shift |
  *                             --wrong-immediate-ea | --wrong-jsr-pc | --wrong-cmpw |
  *                             --wrong-movem-d16 | --wrong-movem-store | --wrong-bcc-word |
- *                             --wrong-move-post-disp | --wrong-add-post |
+ *                             --wrong-move-post-disp | --wrong-add-post | --wrong-subb-d16 |
  *                             --drop-form | --partial-commit]
  *        jw-test-cpu-breadth --audit [--source-dir DIR] [--build-dir DIR]
  *                            [--drop-flag | --duplicate-row | --hide-vector | --drop-digest |
@@ -1590,6 +1590,19 @@ static const row rows[] = {
      .words = {0xd159}, .sr = 0x2700, .sr_after = 0x270a, .pc_after = 0x1002,
      .regs = {{D0, 0x11227fff}}, .ram = {{0x1900, 2, 0x0001}},
      .ram_after = {{0x1900, 2, 0x8000}}, .regs_after = {{A1, 0x1902}}},
+    /* SUB.B d16(An),Dn, PRM section 4 SUB: the displacement word forms A4+4,
+     * the source byte is read there and subtracted from D0's low byte. The
+     * borrow sets X and C, N comes from the result and only the low byte of D0
+     * changes. */
+    {.name = "sub.b d16(A4),D0: 0x44-0x50 borrows and writes 0xf4", .diagnostic = OPCODE,
+     .words = {0x902c, 0x0004}, .sr = 0x2700, .sr_after = 0x2719, .pc_after = 0x1004,
+     .ram = {{0x1c04, 1, 0x50}}, .regs_after = {{D0, 0x112233f4}}},
+    {.name = "sub.b d16(A4),D0: 0x44-0x44 sets Z and clears the borrow", .diagnostic = OPCODE,
+     .words = {0x902c, 0x0004}, .sr = 0x2700, .sr_after = 0x2704, .pc_after = 0x1004,
+     .ram = {{0x1c04, 1, 0x44}}, .regs_after = {{D0, 0x11223300}}},
+    {.name = "sub.b d16(A4),D0: 0x80-0x01 overflows into 0x7f", .diagnostic = OPCODE,
+     .words = {0x902c, 0x0004}, .sr = 0x2700, .sr_after = 0x2702, .pc_after = 0x1004,
+     .regs = {{D0, 0x11223380}}, .ram = {{0x1c04, 1, 0x01}}, .regs_after = {{D0, 0x1122337f}}},
     /* BPL.W and BMI.W, PRM section 4 Bcc: the 16-bit displacement follows the
      * opcode word (the byte form has a non-zero low byte). N is the only
      * condition used, the flags are unchanged, and a not-taken branch resumes
@@ -2162,6 +2175,44 @@ static int wrong_add_post(jw_machine *m, jw_machine *before)
     return 1;
 }
 
+/* The SUB.B d16(A4),D0 row against two wrong expectations. An implementation
+ * that treats the displacement source as plain (An) consumes no extension word
+ * (PC 0x1002) and reads at A4 itself (0x1c00, zero), so D0 is unchanged and no
+ * flag is set. An implementation that subtracts the extension word 0x0004
+ * instead of the byte at A4+4 writes 0x40 and sets no flag. The correct
+ * expectation must hold on profiles 2 and 3 first, and neither wrong one may. */
+static int wrong_subb_d16(jw_machine *m, jw_machine *before)
+{
+    const row *found = NULL;
+    row checked;
+    size_t j;
+    for (j = 0; j < sizeof(rows)/sizeof(rows[0]); ++j)
+        if (rows[j].words[0] == 0x902c) { found = &rows[j]; break; }
+    if (!found) return 2;
+    checked = *found;
+    for (uint32_t profile = 2; profile <= 3; ++profile)
+        if (run_row(m, before, &checked, profile)) return 2;
+    /* (An) misread: no extension word consumed, the byte is read at A4
+     * (0x1c00, zero), so the low byte stays 0x44 and no flag is set. */
+    checked.pc_after = 0x1002;
+    checked.sr_after = 0x2700;
+    checked.regs_after[0].reg = D0;
+    checked.regs_after[0].value = 0x11223344;
+    memset(checked.ram_after, 0, sizeof(checked.ram_after));
+    if (!run_row(m, before, &checked, 2) || !run_row(m, before, &checked, 3)) return 0;
+    /* Extension-word misread: the extension word 0x0004 is subtracted instead
+     * of the byte at A4+4, so the low byte becomes 0x40 and no flag is set. */
+    checked = *found;
+    checked.pc_after = 0x1004;
+    checked.sr_after = 0x2700;
+    checked.regs_after[0].reg = D0;
+    checked.regs_after[0].value = 0x11223340;
+    memset(checked.ram_after, 0, sizeof(checked.ram_after));
+    if (!run_row(m, before, &checked, 2) || !run_row(m, before, &checked, 3)) return 0;
+    fprintf(stderr, "wrong_expectation: subb-d16\n");
+    return 1;
+}
+
 
 /* ---- Final evidence audit (--audit) ------------------------------------ */
 
@@ -2692,12 +2743,13 @@ int main(int argc, char **argv)
     int wrong_bcc_word_flag = argc == 2 && !strcmp(argv[1], "--wrong-bcc-word");
     int wrong_move_post_disp_flag = argc == 2 && !strcmp(argv[1], "--wrong-move-post-disp");
     int wrong_add_post_flag = argc == 2 && !strcmp(argv[1], "--wrong-add-post");
+    int wrong_subb_d16_flag = argc == 2 && !strcmp(argv[1], "--wrong-subb-d16");
     int drop_form = argc == 2 && !strcmp(argv[1], "--drop-form");
     int dropped = -1;
     if (argc >= 2 && !strcmp(argv[1], "--audit")) return audit(argc, argv);
     CHECK(argc == 1 || expect_wrong || wrong_form || wrong_divs || wrong_tas || wrong_shift || drop_form || partial ||
           wrong_immediate || wrong_jsr || wrong_cmpw_flag || wrong_movem || wrong_movem_store_flag ||
-          wrong_bcc_word_flag || wrong_move_post_disp_flag || wrong_add_post_flag);
+          wrong_bcc_word_flag || wrong_move_post_disp_flag || wrong_add_post_flag || wrong_subb_d16_flag);
     other = malloc(sizeof(*other)); /* after the audit dispatch, which allocates its own */
     CHECK(other && jw_machine_create(&config, &m) == JW_OK);
     if (partial) return partial_commit(m, other);
@@ -2709,6 +2761,7 @@ int main(int argc, char **argv)
     if (wrong_bcc_word_flag) return wrong_bcc_word(m, other);
     if (wrong_move_post_disp_flag) return wrong_move_post_disp(m, other);
     if (wrong_add_post_flag) return wrong_add_post(m, other);
+    if (wrong_subb_d16_flag) return wrong_subb_d16(m, other);
     for (i = 0; i < sizeof(rows)/sizeof(rows[0]) && first_addx < 0; ++i)
         if (!strncmp(rows[i].name, "addx", 4)) first_addx = (int)i;
     CHECK(first_addx >= 0);

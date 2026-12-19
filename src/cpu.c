@@ -312,7 +312,7 @@ static const struct { uint16_t opcode; uint8_t modes; } register_forms[] = {
     {0xd040,1<<EA_DN|1<<EA_DISP},                                   /* ADD.W */
     {0xd080,1<<EA_DN|1<<EA_AN|1<<EA_IND|1<<EA_DISP},               /* ADD.L */
     {0xd1c0,1<<EA_DN|1<<EA_AN},                                    /* ADDA.L */
-    {0x9000,1<<EA_DN},                                             /* SUB.B */
+    {0x9000,1<<EA_DN|1<<EA_DISP},                                  /* SUB.B */
     {0x9040,1<<EA_POST},                                           /* SUB.W */
     {0x9080,1<<EA_DN|1<<EA_AN},                                    /* SUB.L */
     {0x91c0,1<<EA_DN|1<<EA_AN},                                    /* SUBA.L */

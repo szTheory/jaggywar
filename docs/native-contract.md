@@ -1135,7 +1135,7 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `bmis`
 - `cmpmb`: (An)+,(An)+
 - `tstl`: Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.w; abs.l
-- `subb`: Dn,Dn
+- `subb`: Dn,Dn; d16(An),Dn
 - `addb`: Dn,Dn
 - `addaw`: #imm,An
 - `andiw`: #imm,Dn; #imm,(An); #imm,(An)+; #imm,-(An); #imm,d16(An); #imm,d8(An,Xn); #imm,abs.W; #imm,abs.L

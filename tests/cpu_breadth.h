@@ -553,6 +553,7 @@ static const breadth_form breadth_forms[] = {
     {"addw Dn,(An)+", 0xf1f8, 0xd158, 1, "PRM ADD; hand vector", FORM_VECTOR},
     {"bplw", 0xffff, 0x6a00, 2, "PRM Bcc; 16-bit displacement hand vector", FORM_VECTOR},
     {"bmiw", 0xffff, 0x6b00, 2, "PRM Bcc; 16-bit displacement hand vector", FORM_VECTOR},
+    {"subb d16(An),Dn", 0xf1f8, 0x9028, 2, "PRM SUB; hand vector", FORM_VECTOR},
 };
 #define BREADTH_FORMS ((unsigned)(sizeof(breadth_forms)/sizeof(breadth_forms[0])))
 
