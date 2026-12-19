@@ -5,6 +5,7 @@
  * to a DSP register faults as the GPU instead of mutating DSP state. */
 
 #include "machine_internal.h"
+#include "machine_compare.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -270,9 +271,161 @@ static int cpu_read_faults(uint32_t address)
     return 0;
 }
 
+/* A loaded profile-5 machine whose 68000 branches to itself. */
+static jw_machine *loaded_machine(void)
+{
+    static guest g;
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    memset(&g, 0, sizeof(g));
+    emit(&g, 0x60fe); /* BRA.S itself */
+    return machine && load(machine, &g) ? machine : NULL;
+}
+
+/* A machine whose GPU is running a JR-to-itself spin at 0xf03000. */
+static jw_machine *running_gpu_machine(void)
+{
+    jw_machine *machine = loaded_machine();
+    if (!machine) return NULL;
+    machine->gpu.data_org = 0x00040004u;
+    machine->gpu.pc = JW_GPU_RAM_BASE;
+    machine->gpu.pc_set = 1;
+    machine->gpu.go = 1;
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE, 0xd7e0u);       /* JR to itself */
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE + 2u, 0xe400u);  /* delay slot */
+    return machine;
+}
+
+static jw_status step(jw_machine *machine, uint32_t steps)
+{
+    jw_advance_result result;
+    return jw_machine_advance(machine, steps, &no_input, &result);
+}
+
+/* The 68000 instruction used to probe a register: address in A1, data in D0. */
+#define PROBE_WRITE_LONG 0x2280u /* MOVE.L D0,(A1) */
+#define PROBE_WRITE_WORD 0x3280u /* MOVE.W D0,(A1) */
+#define PROBE_READ_LONG 0x2011u  /* MOVE.L (A1),D0 */
+
+/* The probe faults at `address` and changes nothing but the fault record. The
+ * record is cleared again for the next probe. */
+static int refused(jw_machine *machine, uint16_t op, uint32_t address, uint32_t value)
+{
+    static jw_machine before;
+    put_be(machine->ram + 0x2000, 2, op);
+    machine->state.pc = 0x2000;
+    machine->state.a[1] = address;
+    machine->state.d[0] = value;
+    before = *machine;
+    if (step(machine, 1) != JW_GUEST_FAULT || machine->state.fault != JW_FAULT_ADDRESS ||
+        machine->state.fault_address != address ||
+        machine->state.fault_processor != JW_PROCESSOR_68000)
+        return 0;
+    before.state.fault = machine->state.fault;
+    before.state.fault_pc = machine->state.fault_pc;
+    before.state.fault_address = machine->state.fault_address;
+    before.state.fault_opcode = machine->state.fault_opcode;
+    before.state.fault_opcode_valid = machine->state.fault_opcode_valid;
+    before.state.fault_processor = machine->state.fault_processor;
+    if (!same_machine(machine, &before)) return 0;
+    machine->state.fault = 0;
+    return 1;
+}
+
+/* Every GPU register write the 68000 makes while the GPU runs faults and
+ * changes no GPU field. */
+static int running_refusals(void)
+{
+    jw_machine *machine = running_gpu_machine();
+    uint32_t first = 0, second = 0;
+    CHECK(machine);
+    CHECK(refused(machine, PROBE_WRITE_LONG, JW_GPU_CTRL_ADDRESS, 0));
+    CHECK(refused(machine, PROBE_WRITE_LONG, JW_GPU_CTRL_ADDRESS, 1));
+    CHECK(refused(machine, PROBE_WRITE_LONG, JW_GPU_CTRL_ADDRESS, 2));
+    CHECK(refused(machine, PROBE_WRITE_LONG, JW_GPU_END_ADDRESS, 0x00040004u));
+    CHECK(refused(machine, PROBE_WRITE_LONG, JW_GPU_PC_ADDRESS, JW_GPU_RAM_BASE));
+    CHECK(refused(machine, PROBE_WRITE_LONG, JW_GPU_FLAGS_ADDRESS, 0));
+    /* G_CTRL reads VERSION 2 plus GO, and re-reading changes nothing. */
+    CHECK(jw_devices_read(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, &first) == 1);
+    CHECK(jw_devices_read(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, &second) == 1);
+    CHECK(first == 0x2001u && second == first && machine->gpu.go == 1);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* While the GPU is stopped, every write, width and read outside the accepted
+ * set faults and changes nothing. */
+static int stopped_refusals(void)
+{
+    jw_machine *machine = loaded_machine();
+    CHECK(machine);
+    CHECK(refused(machine, PROBE_WRITE_WORD, JW_GPU_CTRL_ADDRESS, 0));
+    CHECK(refused(machine, PROBE_WRITE_WORD, JW_GPU_FLAGS_ADDRESS, 0));
+    CHECK(refused(machine, PROBE_WRITE_LONG, JW_GPU_FLAGS_ADDRESS, 1));
+    CHECK(refused(machine, PROBE_WRITE_LONG, JW_GPU_FLAGS_ADDRESS, 0x4000));
+    CHECK(refused(machine, PROBE_WRITE_LONG, JW_GPU_CTRL_ADDRESS, 2));
+    CHECK(refused(machine, PROBE_READ_LONG, JW_GPU_FLAGS_ADDRESS, 0));
+    CHECK(refused(machine, PROBE_READ_LONG, JW_GPU_PC_ADDRESS, 0));
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* A start needs a fresh G_PC and a G_END with BIG_INSTR in both halves. */
+static int start_faults(void)
+{
+    {
+        jw_machine *machine = running_gpu_machine();
+        CHECK(machine);
+        machine->gpu.pc_set = 0;
+        CHECK(step(machine, 1) == JW_GUEST_FAULT);
+        CHECK(machine->state.fault == JW_FAULT_STATUS);
+        CHECK(machine->state.fault_address == JW_GPU_PC_ADDRESS);
+        CHECK(machine->state.fault_processor == JW_PROCESSOR_GPU);
+        jw_machine_destroy(machine);
+    }
+    {
+        jw_machine *machine = running_gpu_machine();
+        CHECK(machine);
+        machine->gpu.data_org = 0;
+        CHECK(step(machine, 1) == JW_GUEST_FAULT);
+        CHECK(machine->state.fault == JW_FAULT_STATUS);
+        CHECK(machine->state.fault_address == JW_GPU_END_ADDRESS);
+        CHECK(machine->state.fault_processor == JW_PROCESSOR_GPU);
+        jw_machine_destroy(machine);
+    }
+    return 0;
+}
+
+/* A GPU store of 0 to G_CTRL is the only stop: it clears GO, the PC and the
+ * fresh-PC flag, so a later start without a new G_PC faults. */
+static int immediate_self_stop(void)
+{
+    jw_machine *machine = loaded_machine();
+    CHECK(machine);
+    machine->gpu.data_org = 0x00040004u;
+    machine->gpu.pc = JW_GPU_RAM_BASE;
+    machine->gpu.pc_set = 1;
+    machine->gpu.go = 1;
+    machine->gpu.r[5] = JW_GPU_CTRL_ADDRESS;
+    machine->gpu.r[6] = 0;
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE, 0xbca6u); /* STORE R6,(R5) */
+    CHECK(jw_risc_run(machine, &machine->gpu) == 1);
+    CHECK(machine->gpu.go == 0);
+    CHECK(machine->gpu.pc == 0);
+    CHECK(machine->gpu.pc_set == 0);
+    /* A later start without a fresh G_PC faults at the program counter. */
+    machine->gpu.go = 1;
+    CHECK(jw_risc_run(machine, &machine->gpu) == 0);
+    CHECK(machine->state.fault == JW_FAULT_STATUS);
+    CHECK(machine->state.fault_address == JW_GPU_PC_ADDRESS);
+    CHECK(machine->state.fault_processor == JW_PROCESSOR_GPU);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
 int main(void)
 {
     return end_to_end_program() || g_ctrl_read() || cross_processor_refusal() ||
         local_ram_view() || cpu_read_faults(JW_GPU_RAM_BASE) ||
-        cpu_read_faults(JW_GPU_PC_ADDRESS);
+        cpu_read_faults(JW_GPU_PC_ADDRESS) || running_refusals() ||
+        stopped_refusals() || start_faults() || immediate_self_stop();
 }
