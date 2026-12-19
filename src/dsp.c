@@ -57,7 +57,7 @@ typedef struct jw_risc_variant {
     uint32_t flags_result_mask;
     uint32_t flags_imask_bit, flags_regpage_bit;
     uint32_t flags_enable_bit, flags_latch_clear_bit;
-    uint32_t flags_int_ena_first, flags_int_clr_first, flags_dmaen_bit;
+    uint32_t flags_int_ena_first, flags_int_clr_first;
     uint32_t flags_accepted_mask;
     uint32_t condition_mask;
     uint64_t illegal_in_slot;
@@ -74,7 +74,7 @@ static const jw_risc_variant jw_risc_dsp_variant = {
     UINT32_C(1024),
     JW_DSP_END_ADDRESS, JW_DSP_INSTRUCTIONS_PER_STEP,
     0x7u, 3u, 14u, 5u, 10u,
-    4u, 9u, 15u,
+    4u, 9u,
     JW_DSP_FLAGS_MASK,
     JW_DSP_CONDITIONS,
     JW_RISC_ILLEGAL_IN_SLOT,
@@ -86,8 +86,11 @@ static const jw_risc_variant jw_risc_gpu_variant = {
     /* The GPU's whole local RAM is its low 4K. */
     UINT32_C(1024),
     JW_GPU_END_ADDRESS, JW_GPU_INSTRUCTIONS_PER_STEP,
-    0x7u, 3u, 14u, 5u, 10u,
-    4u, 9u, 15u,
+    0x7u, 3u, 14u,
+    /* The DSP-only enable and latch-clear bits are unused on the GPU; the
+     * writer's GPU branch reads INT_ENA0-4 and INT_CLR0-4 instead. */
+    0u, 0u,
+    4u, 9u,
     /* The GPU layout names INT_ENA0-4 (4-8), INT_CLR0-4 (9-13) and DMAEN (15). */
     UINT32_C(0x7fff),
     JW_DSP_CONDITIONS,
@@ -102,14 +105,10 @@ static const jw_risc_variant *risc_variant_for(uint32_t variant)
     return variant == JW_RISC_GPU ? &jw_risc_gpu_variant : &jw_risc_dsp_variant;
 }
 
-/* The declarative columns of the per-variant opcode table. Shared rows keep
- * executing through the one switch below; these name the rule each row
- * carries so the table states the difference instead of hiding it in code. */
-enum {
-    FLAG_RESULT, FLAG_Z_ONLY, FLAG_UNCHANGED,
-    R1_SOURCE, R1_QUICK_1_32, R1_SIGNED_5, R1_ZERO, R1_SUBOP_0_1, R1_POINTER, R1_OFFSET,
-    IMM_NONE, IMM_TWO_WORDS_LOW_FIRST, IMM_SIGNED_5, IMM_QUICK_1_32
-};
+/* The declarative columns of the per-variant opcode table live in
+ * machine_internal.h. Shared rows keep executing through the one switch below;
+ * these name the rule each row carries so the table states the difference
+ * instead of hiding it in code. */
 
 typedef struct jw_risc_op {
     const char *name;
@@ -220,6 +219,18 @@ const char *jw_risc_op_name(uint32_t variant, uint32_t opcode)
 uint32_t jw_risc_op_handler(uint32_t variant, uint32_t opcode)
 {
     return risc_op_for(variant, opcode)->handler;
+}
+
+/* The declarative rule a row carries. The emulator does not branch on these
+ * yet; the seam test reads them so the table cannot drift silently. */
+uint32_t jw_risc_op_rule(uint32_t variant, uint32_t opcode, uint32_t column)
+{
+    const jw_risc_op *row = risc_op_for(variant, opcode);
+    switch (column) {
+    case JW_RISC_RULE_REG1: return row->reg1_rule;
+    case JW_RISC_RULE_IMMEDIATE: return row->immediate_rule;
+    default: return row->flags_rule;
+    }
 }
 
 static int risc_fault(jw_machine *machine, const jw_risc_variant *v, const jw_risc *p,

@@ -45,8 +45,21 @@ enum {
  * instruction. The GPU's six own rows fault as unimplemented until Phase 43. */
 #define JW_RISC_HANDLER_SHARED UINT32_C(0)
 #define JW_RISC_HANDLER_UNIMPLEMENTED UINT32_C(1)
+/* The declarative rule columns of the per-variant opcode table. Shared rows
+ * still execute through the one switch; these name the rule each row carries
+ * so the table states the variant difference instead of hiding it in code.
+ * Phase 43 consumes the GPU rows' columns when it gives them semantics. */
+enum {
+    FLAG_RESULT, FLAG_Z_ONLY, FLAG_UNCHANGED,
+    R1_SOURCE, R1_QUICK_1_32, R1_SIGNED_5, R1_ZERO, R1_SUBOP_0_1, R1_POINTER, R1_OFFSET,
+    IMM_NONE, IMM_TWO_WORDS_LOW_FIRST, IMM_SIGNED_5, IMM_QUICK_1_32
+};
+/* The column selector for jw_risc_op_rule. */
+enum { JW_RISC_RULE_FLAGS, JW_RISC_RULE_REG1, JW_RISC_RULE_IMMEDIATE };
 /* GPU registers and local RAM (TRM rev. 8 "Memory Map"): the register block
- * mirrors the DSP's at 0xf02100, and local RAM is 1024 longs from 0xf03000. */
+ * mirrors the DSP's at 0xf02100, and local RAM is 1024 longs from 0xf03000.
+ * REG_BASE, PC_ADDRESS and CTRL_ADDRESS are Phase 42 placeholders until the
+ * 68000-side GPU register route exists; END_ADDRESS is the descriptor's. */
 #define JW_GPU_REG_BASE UINT32_C(0xf02100)
 #define JW_GPU_END_ADDRESS UINT32_C(0xf0210c)
 #define JW_GPU_PC_ADDRESS UINT32_C(0xf02110)
@@ -129,11 +142,12 @@ struct jw_machine {
 /* One work step of one RISC instance. Returns 0 after recording a guest fault. */
 int jw_risc_run(jw_machine *machine, jw_risc *p);
 int jw_risc_step(jw_machine *machine, jw_risc *p);
-/* The resolved row of the per-variant 64-row opcode table. The name and handler
- * accessors are the seam the differential test reads; jw_risc_write_flags
+/* The resolved row of the per-variant 64-row opcode table. The name, handler
+ * and rule accessors are the seam the differential test reads; jw_risc_write_flags
  * applies the flags bits named by the instance's variant. */
 const char *jw_risc_op_name(uint32_t variant, uint32_t opcode);
 uint32_t jw_risc_op_handler(uint32_t variant, uint32_t opcode);
+uint32_t jw_risc_op_rule(uint32_t variant, uint32_t opcode, uint32_t column);
 void jw_risc_write_flags(jw_risc *p, uint32_t value);
 int jw_devices_active(const jw_machine *machine);
 int jw_devices_tick(jw_machine *machine, jw_advance_result *out);

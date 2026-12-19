@@ -162,8 +162,8 @@ static int collision_rows(void)
     return 0;
 }
 
-/* Every opcode has a row in both tables; the six differ in name and handler
- * and every other row agrees. This is the table-drift check. */
+/* The declarative rule columns of every row are in range, and every shared row
+ * carries the same rules in both tables. This is the rule-column drift check. */
 static int table_invariants(void)
 {
     for (uint32_t opcode = 0; opcode < 64u; ++opcode) {
@@ -171,14 +171,57 @@ static int table_invariants(void)
         const char *g = jw_risc_op_name(JW_RISC_GPU, opcode);
         const uint32_t dh = jw_risc_op_handler(JW_RISC_DSP, opcode);
         const uint32_t gh = jw_risc_op_handler(JW_RISC_GPU, opcode);
+        const uint32_t df = jw_risc_op_rule(JW_RISC_DSP, opcode, JW_RISC_RULE_FLAGS);
+        const uint32_t gf = jw_risc_op_rule(JW_RISC_GPU, opcode, JW_RISC_RULE_FLAGS);
+        const uint32_t dr = jw_risc_op_rule(JW_RISC_DSP, opcode, JW_RISC_RULE_REG1);
+        const uint32_t gr = jw_risc_op_rule(JW_RISC_GPU, opcode, JW_RISC_RULE_REG1);
+        const uint32_t di = jw_risc_op_rule(JW_RISC_DSP, opcode, JW_RISC_RULE_IMMEDIATE);
+        const uint32_t gi = jw_risc_op_rule(JW_RISC_GPU, opcode, JW_RISC_RULE_IMMEDIATE);
         CHECK(d && g);
+        CHECK(df >= FLAG_RESULT && df <= FLAG_UNCHANGED);
+        CHECK(gf >= FLAG_RESULT && gf <= FLAG_UNCHANGED);
+        CHECK(dr >= R1_SOURCE && dr <= R1_OFFSET);
+        CHECK(gr >= R1_SOURCE && gr <= R1_OFFSET);
+        CHECK(di >= IMM_NONE && di <= IMM_QUICK_1_32);
+        CHECK(gi >= IMM_NONE && gi <= IMM_QUICK_1_32);
         if (is_collision(opcode)) {
             CHECK(strcmp(d, g) != 0);
             CHECK(dh != gh);
         } else {
             CHECK(strcmp(d, g) == 0);
             CHECK(dh == gh);
+            CHECK(df == gf && dr == gr && di == gi);
         }
+    }
+    return 0;
+}
+
+/* The exact rule columns of the six collision rows, and of a representative
+ * shared row from each rule family. */
+static int rule_columns(void)
+{
+    static const struct {
+        uint32_t opcode, variant, flags, reg1, imm;
+    } rows[] = {
+        {0, JW_RISC_DSP, FLAG_RESULT, R1_SOURCE, IMM_NONE},
+        {2, JW_RISC_DSP, FLAG_RESULT, R1_QUICK_1_32, IMM_QUICK_1_32},
+        {31, JW_RISC_DSP, FLAG_RESULT, R1_SIGNED_5, IMM_SIGNED_5},
+        {38, JW_RISC_DSP, FLAG_UNCHANGED, R1_ZERO, IMM_TWO_WORDS_LOW_FIRST},
+        {54, JW_RISC_DSP, FLAG_RESULT, R1_SOURCE, IMM_NONE},
+        {32, JW_RISC_GPU, FLAG_Z_ONLY, R1_ZERO, IMM_NONE},
+        {33, JW_RISC_GPU, FLAG_Z_ONLY, R1_ZERO, IMM_NONE},
+        {42, JW_RISC_GPU, FLAG_UNCHANGED, R1_POINTER, IMM_NONE},
+        {48, JW_RISC_GPU, FLAG_UNCHANGED, R1_POINTER, IMM_NONE},
+        {62, JW_RISC_GPU, FLAG_Z_ONLY, R1_ZERO, IMM_NONE},
+        {63, JW_RISC_GPU, FLAG_UNCHANGED, R1_SUBOP_0_1, IMM_NONE},
+    };
+    for (unsigned i = 0; i < COUNT(rows); ++i) {
+        CHECK(jw_risc_op_rule(rows[i].variant, rows[i].opcode, JW_RISC_RULE_FLAGS) ==
+              rows[i].flags);
+        CHECK(jw_risc_op_rule(rows[i].variant, rows[i].opcode, JW_RISC_RULE_REG1) ==
+              rows[i].reg1);
+        CHECK(jw_risc_op_rule(rows[i].variant, rows[i].opcode, JW_RISC_RULE_IMMEDIATE) ==
+              rows[i].imm);
     }
     return 0;
 }
@@ -452,7 +495,8 @@ int main(int argc, char **argv)
 
     if (shared_add_agrees() || gpu_ram_boundary() ||
         gpu_mmult_refuses_out_of_range_mtxa() || reset_zeroes_gpu()) return 1;
-    if (collision_rows() || table_invariants() || shared_rows_agree() || idempotent_step()) return 1;
+    if (collision_rows() || table_invariants() || rule_columns() ||
+        shared_rows_agree() || idempotent_step()) return 1;
 
     /* The DSP's five rows execute exactly as before; opcode 62 faults. */
     if (dsp_executes_row(0x8022, 5, 0, 0, 4, 0) ||
