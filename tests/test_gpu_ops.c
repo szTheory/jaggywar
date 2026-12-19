@@ -208,6 +208,8 @@ static const row gpu_rows[] = {
     {0x1c22, 1, 10, ALL_FLAGS, 9, ALL_FLAGS, 2, 0, 0},
     /* SHRQ #1,R2 (TRM p.107): logical right; C is the old bit 0. */
     {0x6422, 1, 3, ALL_FLAGS, 1, C, 2, 0, 0},
+    /* ADDQT #1,R2 (TRM p.101): as ADDQ, flags unchanged. */
+    {0x0c22, 1, 10, ALL_FLAGS, 11, ALL_FLAGS, 2, 0, 0},
 };
 
 static int gpu_subset_rows(void)
@@ -283,11 +285,11 @@ static int non_subset_opcode_faults_end_to_end(void)
 static int gpu_fault_sweep(void)
 {
     for (uint32_t opcode = 0; opcode < 64u; ++opcode) {
-        if (opcode == 0u || opcode == 2u || opcode == 4u || opcode == 6u ||
-            opcode == 7u || opcode == 25u || opcode == 30u || opcode == 31u ||
-            opcode == 34u || opcode == 35u || opcode == 38u || opcode == 41u ||
-            opcode == 47u || opcode == 51u || opcode == 52u || opcode == 53u ||
-            opcode == 57u)
+        if (opcode == 0u || opcode == 2u || opcode == 3u || opcode == 4u ||
+            opcode == 6u || opcode == 7u || opcode == 25u || opcode == 30u ||
+            opcode == 31u || opcode == 34u || opcode == 35u || opcode == 38u ||
+            opcode == 41u || opcode == 47u || opcode == 51u || opcode == 52u ||
+            opcode == 53u || opcode == 57u)
             continue;
         if (opcode_faults_in_step((uint16_t)(opcode << 10 | 2u))) return 1;
     }
@@ -530,10 +532,19 @@ static int expect_wrong_jump(void)
     return wrong ? 0 : wrong_expectation("jump");
 }
 
+/* Copy the literal row for `word` into `out`; 0 when the row is absent. */
+static int find_row(uint16_t word, row *out)
+{
+    for (unsigned i = 0; i < COUNT(gpu_rows); ++i)
+        if (gpu_rows[i].word == word) { *out = gpu_rows[i]; return 1; }
+    return 0;
+}
+
 /* The SUBQT row's expected result is off by one; the correct step rejects it. */
 static int wrong_subqt(void)
 {
-    row changed = gpu_rows[COUNT(gpu_rows) - 2];
+    row changed;
+    if (!find_row(0x1c22u, &changed)) return 0;
     ++changed.result;
     return row_holds(&changed) ? 0 : wrong_expectation("subqt");
 }
@@ -541,9 +552,19 @@ static int wrong_subqt(void)
 /* The SHRQ row's expected flags are wrong; the correct step rejects it. */
 static int wrong_shrq(void)
 {
-    row changed = gpu_rows[COUNT(gpu_rows) - 1];
+    row changed;
+    if (!find_row(0x6422u, &changed)) return 0;
     changed.flags = 0;
     return row_holds(&changed) ? 0 : wrong_expectation("shrq");
+}
+
+/* The ADDQT row's expected result is off by one; the correct step rejects it. */
+static int wrong_addqt(void)
+{
+    row changed;
+    if (!find_row(0x0c22u, &changed)) return 0;
+    ++changed.result;
+    return row_holds(&changed) ? 0 : wrong_expectation("addqt");
 }
 
 int main(int argc, char **argv)
@@ -552,6 +573,7 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--wrong-word")) return wrong_word();
     if (argc == 2 && !strcmp(argv[1], "--wrong-subqt")) return wrong_subqt();
     if (argc == 2 && !strcmp(argv[1], "--wrong-shrq")) return wrong_shrq();
+    if (argc == 2 && !strcmp(argv[1], "--wrong-addqt")) return wrong_addqt();
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-fault")) return expect_wrong_fault();
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-subset")) return expect_wrong_subset();
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-delay-slot")) return expect_wrong_delay_slot();
