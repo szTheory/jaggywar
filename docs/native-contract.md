@@ -790,10 +790,14 @@ register block mirrors the DSP's at `0xF02100`.
 
 The shared rules — delay slots, the atomic jump, `MOVEI`, `MMULT` and `IMULTN`
 sequences, and the 40-bit accumulator — stay in one implementation. Per-variant
-behavior lives in two 64-row opcode tables and a static variant descriptor.
-Bank selection, the delay-slot refusal set (opcode numbers 18, 38, 51, 52, 53
-and 54), the immediate rules and the condition mask are read from those tables,
-not assumed from the DSP.
+behavior is carried by two 64-row opcode tables and a static variant descriptor.
+The static descriptor supplies the local-RAM window, the delay-slot refusal set
+(opcode numbers 18, 38, 51, 52, 53 and 54), the condition mask, the flag layout
+and the fault processor. Bank selection is shared instance state, not a table
+lookup: `p->imask || !p->regpage ? p->r : p->bank1`. The opcode tables carry
+declarative flag, register-field and immediate-rule columns; the shared rows
+still execute through the one switch, and the GPU's six rule columns are not
+consumed until Phase 43.
 
 Six opcode numbers name a different instruction on each variant:
 
