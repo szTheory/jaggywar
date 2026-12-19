@@ -193,6 +193,64 @@ static int g_ctrl_measured_stop(void)
     return 0;
 }
 
+/* Write `written` to G_CTRL on a fresh profile-5 machine and check the live GO
+ * gate and the composed read-back. A fresh machine per case keeps a GO-set
+ * write from making a later write fault. */
+static int ctrl_write_read(uint32_t written, uint32_t expected_go, uint32_t expected_read)
+{
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    uint32_t value = 0;
+    CHECK(machine);
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    CHECK(jw_devices_writable(machine, JW_GPU_CTRL_ADDRESS, 4, written) == 1);
+    jw_devices_write(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, written);
+    CHECK(machine->gpu.go == expected_go);
+    CHECK(jw_devices_read(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, &value) == 1);
+    CHECK(value == expected_read);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* Every documented control bit is stored and readable, high bits and VERSION
+ * writes are dropped, and a GO-set write still starts the GPU. */
+static int g_ctrl_control_bits(void)
+{
+    jw_machine *machine;
+    uint32_t value = 0;
+    /* Bits 1-4 and 6-11 are stored and read back with VERSION 2. */
+    CHECK(ctrl_write_read(0x00000fdeu, 0, 0x00002fdeu) == 0);
+    /* Undocumented high bits are accepted, not refused, and dropped. */
+    machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    CHECK(machine);
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    CHECK(jw_devices_writable(machine, JW_GPU_CTRL_ADDRESS, 4, 0xdeadbeefu) == 1);
+    jw_machine_destroy(machine);
+    CHECK(ctrl_write_read(0xdeadbeecu, 0, 0x00002eccu) == 0);
+    /* A VERSION write is accepted and does not change the read-back. */
+    CHECK(ctrl_write_read(0x00001000u, 0, 0x00002000u) == 0);
+    /* The unused bit 5 is discarded. */
+    CHECK(ctrl_write_read(0x00000020u, 0, 0x00002000u) == 0);
+    /* The stop is clearing GPUGO; there is no separate STOP bit. */
+    CHECK(ctrl_write_read(0, 0, 0x00002000u) == 0);
+    /* A repeated idle write keeps the same stored bits and read-back. */
+    machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    CHECK(machine);
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    CHECK(jw_devices_writable(machine, JW_GPU_CTRL_ADDRESS, 4, 0x00000008u) == 1);
+    jw_devices_write(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, 0x00000008u);
+    CHECK(jw_devices_read(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, &value) == 1);
+    CHECK(value == 0x00002008u);
+    CHECK(jw_devices_writable(machine, JW_GPU_CTRL_ADDRESS, 4, 0x00000008u) == 1);
+    jw_devices_write(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, 0x00000008u);
+    CHECK(jw_devices_read(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, &value) == 1);
+    CHECK(value == 0x00002008u && machine->gpu.go == 0);
+    jw_machine_destroy(machine);
+    /* GO-set writes still start the GPU, exactly as before. */
+    CHECK(ctrl_write_read(0x00000009u, 1, 0x00002009u) == 0);
+    CHECK(ctrl_write_read(1u, 1, 0x00002001u) == 0);
+    return 0;
+}
+
 /* Place `word` in the GPU instance's own local RAM at `address`. BIG_INSTR makes
  * the lower address the high half. */
 static void poke_gpu(jw_risc *gpu, uint32_t address, uint16_t word)
@@ -977,7 +1035,7 @@ int main(int argc, char **argv)
         return expect_wrong_isolation();
     if (argc != 1) return 2;
     return end_to_end_program() || g_ctrl_read() || g_ctrl_measured_stop() ||
-        cross_processor_refusal() ||
+        g_ctrl_control_bits() || cross_processor_refusal() ||
         gpu_matrix_register_refusal() ||
         local_ram_view() || cpu_read_faults(JW_GPU_RAM_BASE) ||
         cpu_read_faults(JW_GPU_PC_ADDRESS) || gpu_flags_store() ||
