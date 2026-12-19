@@ -102,13 +102,13 @@ reads and writes main DRAM and, with a handoff, reads the cartridge. Profile 5,
 with or without a handoff, also runs the GPU through its documented register
 route: the guest loads a program into GPU local RAM, sets `G_END`, a zero
 `G_FLAGS` and a fresh `G_PC`, starts it with `G_CTRL` and reads its results from
-main RAM. The GPU executes the shared RISC instruction set, except the rows that
-need the DSP-only matrix and divide registers: `MMULT` faults on the GPU, and
-`DIV` stays in its integer mode with no remainder read, until Phase 43. The
-GPU's register route covers the control registers and local RAM; the matrix,
-modulo and divide registers are refused from the GPU for now. Cases the
-manuals leave open follow [written choices](native-contract.md#open-cases-and-how-they-are-settled)
-or fault. A DSP program can also take the
+main RAM. The GPU runs exactly 15 instructions: `MOVEI`, `MOVEQ`, `MOVE`,
+`ADD`/`ADDQ`, `SUB`/`SUBQ`, `CMP`/`CMPQ`, `JR`/`JUMP` with their conditions and
+delay slot, `LOAD` and `STORE` long, `NOP`, `MOVE PC` and the stop store. Every
+other opcode faults `JW_FAULT_UNSUPPORTED_OPCODE` as the GPU. The GPU's register
+route covers the control registers and local RAM; the matrix, modulo and divide
+registers are refused from the GPU. Cases the manuals leave open follow
+[written choices](native-contract.md#policy-and-open-cases) or fault. A DSP program can also take the
 [sound interrupt](native-contract.md#sound-interrupt) and produce the serial
 audio itself. Profile 5 plays `0xF1A14C` on the left and `0xF1A148` on the
 right, a reading of the manuals that is not checked on hardware. Profile 5 serial
@@ -117,7 +117,9 @@ profiles 1 to 4 keep the software rate. See the
 [profile 5 serial clock](av-diagnostic.md#profile-5-serial-clock).
 
 **Not supported:** the six GPU-only opcodes (`SAT8`, `SAT16`, `LOADP`, `STOREP`,
-`SAT24`, `PACK`/`UNPACK`), GPU interrupts, GPU single-step, blitter behavior, DSP interrupt sources other than
+`SAT24`, `PACK`/`UNPACK`), every other GPU opcode not in the 15-instruction
+subset, the GPU matrix and divide register route, GPU interrupts, GPU
+single-step, blitter behavior, external-RAM execution, DSP interrupt sources other than
 the sound interrupt, DSP timers, the DSP wave table ROM, DSP timing, interrupt arbitration or bus stalls, background color outside the profile-5 BGEN fill, and
 physical audio or video accuracy. Profile 5's one-value STOP fill does not model the general
 background generator. Its programmed VI values and field rollover are software
