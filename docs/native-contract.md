@@ -889,7 +889,7 @@ policy.
 
 | Register | Manual access | This emulator |
 |---|---|---|
-| `G_FLAGS` `0xF02100` | control register read and write | Emulator policy: the GPU loads `flags \| IMASK \| REGPAGE`; a GPU store accepts only Z, C, N, IMASK and REGPAGE (`0x400f`), so INT_ENA0–4, INT_CLR0–4 and DMAEN fault. The 68000 may write 0 while the GPU is stopped, which clears the flags, IMASK and REGPAGE; a 68000 read faults. |
+| `G_FLAGS` `0xF02100` | control register read and write | Emulator policy: the GPU loads `flags \| IMASK \| REGPAGE`; a GPU store accepts only Z, C, N, IMASK and REGPAGE (`0x400f`), so INT_ENA0–4, INT_CLR0–4 and DMAEN fault. A store can clear IMASK but not set it. The 68000 may write 0 while the GPU is stopped, which clears the flags, IMASK and REGPAGE; a 68000 read faults. |
 | `G_END` `0xF0210C` | write only | Emulator policy: any value is accepted while the GPU is stopped and it is checked when the GPU fetches; `BIG_INSTR` must be set in both halves. |
 | `G_PC` `0xF02110` | read and write | Emulator policy: writable while the GPU is stopped only; a read faults because the pipeline value is not modeled. |
 | `G_CTRL` `0xF02114` | read and write | Emulator policy: a read gives `0x00002000` plus `GPUGO` in bit 0; the 68000 may write 0 or 1 while the GPU is stopped and nothing while it runs; only the GPU's own store of 0 stops it. |
