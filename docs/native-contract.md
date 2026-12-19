@@ -844,7 +844,7 @@ the GPU bus land, against these criteria:
 6. The behavior table can no longer map one table to one file.
 
 Measured before the seam: `src/dsp.c` 625 lines, 71 `case` labels, 6 differing
-opcode numbers and 58 shared rows of 64. After the seam it is 839 lines with the
+opcode numbers and 58 shared rows of 64. After the seam it is 861 lines with the
 same 71 `case` labels. The seam added an estimated 120–180 lines of descriptor,
 table and dispatch and about 8.6 KB to `jw_machine` (a second 8.5 KB RISC
 instance) against about 2.6 MB. None of the six criteria is met.
