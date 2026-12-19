@@ -856,8 +856,8 @@ same 71 `case` labels. At Phase 43's close it is 892 lines with 74 `case` labels
 and one variant-conditional path outside the row lookup and dispatch (the
 variant-aware flags writer). The GPU adds no GPU-only handler code: the six
 GPU-only opcodes fault by table, and the GPU bus and register decode live in
-`src/devices.c`. Criterion 4 is now met, with 30 shared rows of 64 because the
-GPU subset shares only its 30 rows. The other five criteria stay unmet: the file
+`src/devices.c`. Criterion 4 is now met, with 31 shared rows of 64 because the
+GPU subset shares only its 31 rows. The other five criteria stay unmet: the file
 is below 900 lines, the switch has fewer than 85 `case` labels, one variant path
 is below three, the descriptor still expresses the fetch and decode shape, and
 one table still maps to one file. The shared switch is unchanged and no second
@@ -866,8 +866,8 @@ reconsiders the split if GPU-only handlers are added.
 
 ## Profile 5 GPU
 
-Profile 5 runs exactly 30 GPU instructions on the shared RISC core: `MOVEI`,
-`MOVEQ`, `MOVE`, `MOVETA`, `MOVEFA`, `ADD`/`ADDC`/`ADDQ`/`ADDQT`, `SUB`/`SUBQ`/`SUBQT`, `CMP`/`CMPQ`, `NEG`, `AND`, `BTST`, `OR`, `XOR`, `SH`, `SHLQ`, `SHRQ`, `RORQ`, `JR`/`JUMP` with their
+Profile 5 runs exactly 31 GPU instructions on the shared RISC core: `MOVEI`,
+`MOVEQ`, `MOVE`, `MOVETA`, `MOVEFA`, `ADD`/`ADDC`/`ADDQ`/`ADDQT`, `SUB`/`SUBQ`/`SUBQT`, `CMP`/`CMPQ`, `NEG`, `NOT`, `AND`, `BTST`, `OR`, `XOR`, `SH`, `SHLQ`, `SHRQ`, `RORQ`, `JR`/`JUMP` with their
 conditions and delay slot, `LOAD` and `STORE` long (a store of 0 to `G_CTRL` is
 the stop), `NOP` and `MOVE PC`. Every other opcode faults
 `JW_FAULT_UNSUPPORTED_OPCODE` as `JW_PROCESSOR_GPU` and changes nothing but the
@@ -917,7 +917,7 @@ register among them, faults.
 
 ### Instructions
 
-The GPU executes exactly these 30 rows through the one shared switch. The word
+The GPU executes exactly these 31 rows through the one shared switch. The word
 uses the DSP's 16-bit split: the opcode in bits 15–10, a first field in bits 9–5
 and a second field in bits 4–0. `Rs` and `Ra` are named by the first field, `Rd`
 by the second; `n` is the first field read as a number. Z and N come from the
@@ -935,6 +935,7 @@ by the second; `n` is the first field read as a number. Z and N come from the
 | 8 | `NEG Rd` | 0 - Rd | Z, N, C borrow | A4 policy: shared DSP handler; DSP table cites TRM 105, GPU page not re-read |
 | 9 | `AND Rs,Rd` | Rd and Rs | Z, N, C | A4 policy: shared DSP handler; DSP table cites TRM 101 and V10 91, GPU page not re-read |
 | 10 | `OR Rs,Rd` | Rd or Rs | Z, N, C | A4 policy: shared DSP handler; DSP table cites TRM 105 and V10 98, GPU page not re-read |
+| 12 | `NOT Rd` | complement of Rd | Z, N, C | A4 policy: shared DSP handler; DSP table cites TRM 105 and V10 98, GPU page not re-read |
 | 11 | `XOR Rs,Rd` | Rd xor Rs | Z, N, C | A4 policy: shared DSP handler; DSP table cites TRM 108 and V10 104, GPU page not re-read |
 | 13 | `BTST n,Rd` | tests bit n (0 to 31); Rd unchanged | Z (bit clear), N, C | A4 policy: shared DSP handler; DSP table cites TRM 101 and V10 92, GPU page not re-read |
 | 23 | `SH Rs,Rd` | logical shift by the signed count in Rs, positive to the right | Z, N, C (bit 0 going right, bit 31 going left) | A4 policy: shared DSP handler; DSP table cites TRM 106, GPU page not re-read |
@@ -960,8 +961,8 @@ by the second; `n` is the first field read as a number. Z and N come from the
 
 | Surface | This emulator |
 |---|---|
-| The other 34 opcode numbers | Fault `JW_FAULT_UNSUPPORTED_OPCODE` as `JW_PROCESSOR_GPU`; nothing else changes. |
-| GPU-only opcodes `SAT8`, `SAT16`, `SAT24`, `PACK`/`UNPACK`, `LOADP`, `STOREP` (32, 33, 42, 48, 62, 63) | Included in the 34; each faults as the GPU. |
+| The other 33 opcode numbers | Fault `JW_FAULT_UNSUPPORTED_OPCODE` as `JW_PROCESSOR_GPU`; nothing else changes. |
+| GPU-only opcodes `SAT8`, `SAT16`, `SAT24`, `PACK`/`UNPACK`, `LOADP`, `STOREP` (32, 33, 42, 48, 62, 63) | Included in the 33; each faults as the GPU. |
 | GPU interrupts | Not modeled; a `G_FLAGS` store of INT_ENA or INT_CLR faults. |
 | GPU single-step execution | Not executed; `SINGLE_STEP` and `SINGLE_GO` are stored and readable but execute nothing. |
 | Blitter execution | Not modeled. |
@@ -1012,7 +1013,7 @@ the instruction, and `fault_opcode` is its word when `fault_opcode_valid` is set
 | `MOVEI` data words outside local RAM | `JW_FAULT_ADDRESS` | the instruction | yes |
 | A load or store to an address not listed above, a cartridge store, or a misaligned or wrong-width access | `JW_FAULT_ADDRESS` | the data address | yes |
 | Refused `G_FLAGS` value, or a GPU-side nonzero `G_CTRL` store | `JW_FAULT_ADDRESS` | the register | yes |
-| An opcode outside the 30-row subset, a reserved condition, a nonzero unused field | `JW_FAULT_UNSUPPORTED_OPCODE` | the instruction | yes |
+| An opcode outside the 31-row subset, a reserved condition, a nonzero unused field | `JW_FAULT_UNSUPPORTED_OPCODE` | the instruction | yes |
 | `MOVEI`, `MOVE PC`, `JUMP` or `JR` in a delay slot | `JW_FAULT_UNSUPPORTED_OPCODE` | the instruction | yes |
 
 The call returns `JW_GUEST_FAULT`. The work step in which the fault occurs

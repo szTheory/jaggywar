@@ -1064,7 +1064,7 @@ endif()
   add_test(NAME jw_gpu_controls COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_BINARY_DIR}/GpuControls.cmake")
   set_tests_properties(jw_gpu_controls PROPERTIES TIMEOUT 30)
   list(APPEND JW_REQUIRED_TESTS jw_gpu_controls)
-  # The GPU instruction subset: literal-word rows for the 30 shared opcodes and
+  # The GPU instruction subset: literal-word rows for the 31 shared opcodes and
   # the exhaustive 64-opcode fault sweep.
   add_executable(jw-test-gpu-ops tests/test_gpu_ops.c)
   target_include_directories(jw-test-gpu-ops PRIVATE src)
@@ -1082,6 +1082,7 @@ endif()
       "--wrong-loadb|loadb" "--wrong-shlq|shlq" "--wrong-or|or"
       "--wrong-movefa|movefa" "--wrong-and|and" "--wrong-sh|sh"
       "--wrong-rorq|rorq" "--wrong-neg|neg" "--wrong-addc|addc"
+      "--wrong-not|not"
       "--expect-wrong-fault|fault" "--expect-wrong-subset|subset"
       "--expect-wrong-delay-slot|delay-slot" "--expect-wrong-jump|jump")
     string(REPLACE "|" ";" control_parts "${control}")
