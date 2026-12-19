@@ -73,6 +73,37 @@ static int gpu_ram_boundary(void)
     return 0;
 }
 
+/* An out-of-range D_MTXA must not index local RAM. A wrapped address can land
+ * back inside the window, so the MMULT bound checks the element index: mtxc 3
+ * (width 3, stride 1) and mtxa 0xfffffffc make the first element 0x3fffffff,
+ * and the step faults with the unwrapped address before reading RAM. */
+static int gpu_mmult_refuses_out_of_range_mtxa(void)
+{
+    static jw_machine expected;
+    const uint32_t word = 0xd822; /* MMULT R1, R2 */
+    jw_machine *machine = vector_machine();
+    CHECK(machine);
+
+    machine->gpu.mtxc = 3;
+    machine->gpu.mtxa = UINT32_C(0xfffffffc);
+    machine->gpu.data_org = 0x00040004;
+    machine->gpu.pc = JW_GPU_RAM_BASE;
+    poke_risc(&machine->gpu, JW_GPU_RAM_BASE, (uint16_t)word);
+    expected = *machine;
+    expected.state.fault = JW_FAULT_ADDRESS;
+    expected.state.fault_processor = JW_PROCESSOR_GPU;
+    expected.state.fault_pc = JW_GPU_RAM_BASE;
+    /* The record is the formed address; 4 * 0x3fffffff wraps below the base. */
+    expected.state.fault_address = JW_GPU_RAM_BASE + UINT32_C(0xfffffffc);
+    expected.state.fault_opcode = word;
+    expected.state.fault_opcode_valid = 1;
+    CHECK(jw_risc_step(machine, &machine->gpu) == 0);
+    CHECK(same_machine(machine, &expected));
+
+    jw_machine_destroy(machine);
+    return 0;
+}
+
 /* A dirtied GPU instance returns to all-zero except its variant tag: reset
  * memsets the whole instance, not only the tag. The DSP stays variant 0. */
 static int reset_zeroes_gpu(void)
@@ -419,7 +450,8 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--wrong-shared-row")) return wrong_shared_row();
     if (argc != 1) return 2;
 
-    if (shared_add_agrees() || gpu_ram_boundary() || reset_zeroes_gpu()) return 1;
+    if (shared_add_agrees() || gpu_ram_boundary() ||
+        gpu_mmult_refuses_out_of_range_mtxa() || reset_zeroes_gpu()) return 1;
     if (collision_rows() || table_invariants() || shared_rows_agree() || idempotent_step()) return 1;
 
     /* The DSP's five rows execute exactly as before; opcode 62 faults. */

@@ -51,6 +51,7 @@ enum {
 typedef struct jw_risc_variant {
     uint32_t fault_processor;
     uint32_t ram_base, ram_words;
+    uint32_t matrix_words;
     uint32_t end_address;
     uint32_t instructions_per_step;
     uint32_t flags_result_mask;
@@ -68,8 +69,10 @@ typedef struct jw_risc_variant {
     UINT64_C(1) << 52 | UINT64_C(1) << 53 | UINT64_C(1) << 54)
 
 static const jw_risc_variant jw_risc_dsp_variant = {
-    JW_PROCESSOR_DSP, JW_DSP_RAM_BASE, JW_DSP_RAM_WORDS, JW_DSP_END_ADDRESS,
-    JW_DSP_INSTRUCTIONS_PER_STEP,
+    JW_PROCESSOR_DSP, JW_DSP_RAM_BASE, JW_DSP_RAM_WORDS,
+    /* The matrix operands stay in the low 4K of local RAM (p.141). */
+    UINT32_C(1024),
+    JW_DSP_END_ADDRESS, JW_DSP_INSTRUCTIONS_PER_STEP,
     0x7u, 3u, 14u, 5u, 10u,
     4u, 9u, 15u,
     JW_DSP_FLAGS_MASK,
@@ -79,8 +82,10 @@ static const jw_risc_variant jw_risc_dsp_variant = {
 };
 
 static const jw_risc_variant jw_risc_gpu_variant = {
-    JW_PROCESSOR_GPU, JW_GPU_RAM_BASE, JW_GPU_RAM_WORDS, JW_GPU_END_ADDRESS,
-    JW_GPU_INSTRUCTIONS_PER_STEP,
+    JW_PROCESSOR_GPU, JW_GPU_RAM_BASE, JW_GPU_RAM_WORDS,
+    /* The GPU's whole local RAM is its low 4K. */
+    UINT32_C(1024),
+    JW_GPU_END_ADDRESS, JW_GPU_INSTRUCTIONS_PER_STEP,
     0x7u, 3u, 14u, 5u, 10u,
     4u, 9u, 15u,
     /* The GPU layout names INT_ENA0-4 (4-8), INT_CLR0-4 (9-13) and DMAEN (15). */
@@ -673,10 +678,16 @@ int jw_risc_step(jw_machine *machine, jw_risc *p)
         uint64_t sum = 0;
         if (p->slot || p->last_ls || width < 3u || reg1 + (width - 1u) / 2u > 31u)
             goto unsupported;
-        /* The matrix stays in the low 4K (p.141). */
+        /* The matrix stays in the low 4K (p.141). Bound the element index, not
+         * the formed address: a large D_MTXA can wrap the address back inside
+         * the window, and the second loop would then index local RAM out of
+         * bounds. The address is formed only for the fault record. */
         for (uint32_t k = 0; k < width; ++k) {
-            address = v->ram_base + 4u * (first + k * stride);
-            if (address >= v->ram_base + UINT32_C(0x1000)) goto bad_address;
+            const uint32_t element = first + k * stride;
+            if (element >= v->matrix_words) {
+                address = v->ram_base + 4u * element;
+                goto bad_address;
+            }
         }
         for (uint32_t k = 0; k < width; ++k) {
             term = product(p->bank1[reg1 + k / 2u] >> (k & 1u ? 16 : 0),
