@@ -106,7 +106,7 @@ static const jw_risc_variant jw_risc_gpu_variant = {
      * it from the manual. No GPU execution reaches it until then. */
     JW_RISC_ILLEGAL_IN_SLOT,
     0u,
-    JW_GPU_FLAGS_ADDRESS, JW_GPU_FLAGS_ADDRESS, JW_GPU_CTRL_ADDRESS, JW_GPU_PC_ADDRESS,
+    JW_GPU_REG_BASE, JW_GPU_FLAGS_ADDRESS, JW_GPU_CTRL_ADDRESS, JW_GPU_PC_ADDRESS,
     /* The GPU's G_FLAGS accepts Z/C/N, IMASK and REGPAGE only this phase; the
      * INT_ENA, INT_CLR and DMAEN bits fault until Phase 43. */
     UINT32_C(0x400f), 1u
