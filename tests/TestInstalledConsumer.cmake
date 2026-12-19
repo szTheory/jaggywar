@@ -564,4 +564,13 @@ execute_process(COMMAND "${client}" --dsp-expect 500501 RESULT_VARIABLE result E
 if(NOT result STREQUAL "1" OR NOT errors MATCHES "JW_CONSUMER_SEMANTIC_MISMATCH")
   message(FATAL_ERROR "installed boundary: wrong DSP sum accepted: ${result}\n${errors}")
 endif()
+# The GPU guest's result, then the same check against a wrong value.
+execute_process(COMMAND "${client}" --gpu-expect 12 RESULT_VARIABLE result ERROR_VARIABLE errors TIMEOUT 10)
+if(NOT result STREQUAL "0")
+  message(FATAL_ERROR "installed boundary: GPU result: ${result}\n${errors}")
+endif()
+execute_process(COMMAND "${client}" --gpu-expect 13 RESULT_VARIABLE result ERROR_VARIABLE errors TIMEOUT 10)
+if(NOT result STREQUAL "1" OR NOT errors MATCHES "JW_CONSUMER_SEMANTIC_MISMATCH")
+  message(FATAL_ERROR "installed boundary: wrong GPU result accepted: ${result}\n${errors}")
+endif()
 file(WRITE "${root}/qualification.cmake" "set(JW_INSTALLED_CLIENT [==[${client}]==])\nset(JW_INSTALLED_PREFIX [==[${prefix}]==])\nset(JW_INSTALLED_REPORT [==[${root}/report.json]==])\n")

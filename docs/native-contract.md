@@ -5,7 +5,7 @@ diagnostic fixture, two authored direct-load guest profiles at 160×120 and
 320×240, a development profile at 160×120 that adds guest-visible exceptions,
 and a time-base profile (profile 5) that adds exceptions, fixed synthetic raw video
 and the JERRY DSP. All execute the declared partial 68000, and profile 5 also runs
-the [DSP](#profile-5-dsp). None boots firmware. Selected OP video and
+the [DSP](#profile-5-dsp) and the [GPU](#profile-5-gpu). None boots firmware. Selected OP video and
 JERRY serial raw audio are available where queried. The diagnostic profile's NTSC-oriented
 name is a development target, not board, clock, raster or retail compatibility
 evidence. No stable ABI is selected. The project is licensed under Apache-2.0. The [support page](supported.md)
@@ -249,8 +249,8 @@ address fault in profile 4 as in the others, and the trace bit is refused.
   set is covered by the hand rows and the corpus slice instead.
 - The exceptions corpus slice described under [CPU evidence record](#cpu-evidence-record):
   1,600 compared cases, replayed with both stack pointers and the frame bytes
-  compared; the six earlier slices replay a second time on profile 4 and give profile
-  2's results for all 20,458 cases. The corpus is one emulator's behavior and the slice
+  compared; the seven profile-2 slices replay a second time on profile 4 and give profile
+  2's results for all 20,746 cases. The corpus is one emulator's behavior and the slice
   holds almost no executed RTE case, so the RTE evidence is mostly the privilege
   violation.
 - The [exceptions guest](development-guest.md#exceptions-guest), an original assembly
@@ -300,11 +300,17 @@ instruction set, described under [Profile 5 DSP](#profile-5-dsp).
 | VMODE `0xF00028` | 16-bit write only | `0` disables; `7` enables the fixed RGB16 mode; `0x87` enables the same mode with BGEN. Repeating the current enabled value preserves the beam. Changing between `7` and `0x87` requires disabling first. Other values and widths fault before commit. |
 | HP `0xF0002E`, VP `0xF0003E` | No guest read or write | Fixed encodings 79 and 239. Attempts to access them fault. |
 | VI `0xF0004E` | 16-bit write only while disabled | Accept odd values 1 through 239. Zero, even, out-of-range, wrong-width and enabled-timebase writes fault before commit. Zero is the private unset sentinel. |
+| Palette `0xF00400`–`0xF007FE` | 16-bit read/write; 32-bit write split into two word writes | A 32-bit write at an even address through `0xF007FC` stores the high word at the base and the low word at the next entry; byte, odd-address and past-the-last-word writes fault before commit. The 256 entries are mirrored through the range. |
 | INT1 `0xF000E0` | 16-bit read/write | Profile 5 accepts mask `0x0D0D`. Reads report pending VI (bit 0), object (bit 2) and PIT (bit 3), independent of their enable bits. Writes replace VI/object/PIT enables in bits 0/2/3 and acknowledge only VI/object/PIT with bits 8/10/11. Other widths and reserved bits fault before commit. Profiles 1–4 retain mask `0x0C0C`. |
 | INT2 `0xF000E2` | 16-bit write only | A word write sets the existing `priority_restored` bookkeeping flag; vector-64 entry clears it. Reads and other widths fault. This does not model physical interrupt arbitration or resume stalls. |
 | Display-window registers | No guest read or write | Fixed profile parameters; writes fault. HBB/HBE=144/16, HDB1/HDB2/HDE=32/32/128 output clocks; VBB/VBE=230/10 and VDB/VDE=16/224 half-lines. |
 | OLP `0xF00020` | 32-bit write, word swapped | With a handoff, while the CRY beam runs: any phrase-aligned address (TRM rev. 8 "OLP"); the list may be built afterwards. A line that then finds OLP outside RAM follows the [empty-line policy](#olp-outside-ram-on-the-handoff). Otherwise, with or without a handoff: only while video is disabled, a 16-byte aligned address with room for a 24-byte list. |
-| G_FLAGS `0xF02100` | 32-bit write of zero, with a handoff | Accepted and discarded; no GPU starts and no state is kept (TRM rev. 8 page 58). Nonzero values, other widths, reads, and writes without a handoff fault. |
+| G_FLAGS `0xF02100` | 32-bit write of zero, with or without a handoff, while the GPU is stopped | Accepted and discarded; clears the GPU flags. Nonzero values, other widths and 68000-side reads fault (TRM rev. 8 page 58). The GPU itself loads and stores this register; see [Profile 5 GPU](#profile-5-gpu). |
+| G_END `0xF0210C` | 32-bit write while the GPU is stopped | The GPU runs only with `BIG_INSTR` set in both halves; `0x00040004` sets it. Any value is accepted while stopped and checked when the GPU fetches. Reads and writes while running fault (TRM rev. 8 pages 60–61). |
+| G_PC `0xF02110` | 32-bit write while the GPU is stopped | Sets the program counter and marks it fresh; a start without a fresh `G_PC` faults. Reads fault because the pipeline value is not modeled. Writes while running fault (TRM rev. 8 page 60). |
+| G_CTRL `0xF02114` | 32-bit read/write | Bit 0 is `GPUGO`: a 68000 write of 1 starts the GPU; any 68000 write while running faults, because only the GPU clears `GPUGO`. A GPU store of 0 stops it at once and clears the PC, a pending jump and `last_ls`. A long read returns VERSION 2 in bits 12–15 plus the live GO bit in bit 0. Other control bits and other widths fault (TRM rev. 8 pages 60–61). |
+| GPU local RAM `0xF03000`–`0xF03FFF` | 16-bit read/write at `0xF03000`, even addresses only | One long of local RAM per two words: offset 0 is the high half and offset 2 the low half, the order `BIG_INSTR` fetches. A long read here is not the documented external view and faults. The GPU fetches its program and data here (TRM rev. 8 "External CPU Access"). |
+| GPU local RAM alias `0xF0B000`–`0xF0BFFF` | 32-bit write only on a long boundary | Writes the whole local-RAM long. Reads and other widths fault; the 16-bit view reads it back. |
 | D_FLAGS `0xF1A100`, D_END `0xF1A10C`, D_PC `0xF1A110`, D_CTRL `0xF1A114` | 32-bit, with or without a handoff | DSP registers; see [Profile 5 DSP](#profile-5-dsp). |
 | DSP local RAM `0xF1B000`–`0xF1CFFF` | 32-bit read and write on a long boundary, with or without a handoff, while the DSP is stopped or running | Stored and read back; cleared by reset and load. The [DSP](#profile-5-dsp) fetches its program and data here. `MOVE.L`, `MOVEA.L` and the forms that read their operand through the device bus, such as `TST.L (An)`, `ADD.L (An),Dn` and `CMP.L d16(An),Dn`, reach it. Read-modify-write forms such as `ADDQ.L` or `OR.L` to memory, `CLR.L`, `MOVEM.L` and stack accesses require RAM and fault there (TRM rev. 8 "Memory Map" page 98, "External CPU Access"). Other widths and unaligned addresses fault. |
 | SMODE `0xF1A154` | 32-bit write only, with or without a handoff | Besides `0` and `5`, accepts `5` with any of the RISING, FALLING and EVERYWORD interrupt enables (`0x0D`, `0x15`, `0x1D`, `0x25`, `0x2D`, `0x35`, `0x3D`). Transmission, cadence and restart are those of `5` (TRM rev. 8 and Software Reference "SMODE"). The enables latch the DSP [sound interrupt](#sound-interrupt); the 68000 gets no serial interrupt and the JERRY interrupt control register `0xF10020` faults. |
@@ -748,10 +754,11 @@ instruction cases.
 ### DSP faults
 
 A DSP fault is reported in the same record as a 68000 fault.
-`jw_state.fault_processor` is `JW_PROCESSOR_DSP`; every other fault reports
-`JW_PROCESSOR_68000`. `fault_pc` is the address of the DSP instruction, and
-`fault_opcode` is its word when `fault_opcode_valid` is set. For a refused
-interrupt entry, `fault_pc` is the instruction that would have run next.
+`jw_state.fault_processor` is `JW_PROCESSOR_DSP` for a DSP fault,
+`JW_PROCESSOR_GPU` for a GPU fault and `JW_PROCESSOR_68000` otherwise.
+`fault_pc` is the address of the instruction, and `fault_opcode` is its word
+when `fault_opcode_valid` is set. For a refused interrupt entry, `fault_pc` is
+the instruction that would have run next.
 
 | Cause | `fault` | `fault_address` | Opcode valid |
 |---|---|---|---|
@@ -778,6 +785,226 @@ fault persists until reset or load.
 
 `tests/test_dsp.c` and `tests/test_dsp_ops.c` cover this section. They are
 checked against the manuals and this model's own rules, not against hardware.
+
+### Shared RISC core (v0.15)
+
+The DSP interpreter is one `jw_risc` type with a `uint32_t variant` field:
+`JW_RISC_DSP` (0) and `JW_RISC_GPU` (1). One interpreter in `src/dsp.c` serves
+both instances, and `jw_machine` holds a second `jw_risc gpu` by value beside
+the DSP. The GPU instance owns 1024 longs of local RAM from `0xF03000`; its
+register route covers the control registers at `0xF02100` and local RAM. The
+matrix, modulo and divide registers are not decoded on the GPU.
+
+The shared rules — delay slots, the atomic jump, `MOVEI`, `MMULT` and `IMULTN`
+sequences, and the 40-bit accumulator — stay in one implementation. Per-variant
+behavior is carried by two 64-row opcode tables and a static variant descriptor.
+The static descriptor supplies the local-RAM window, the delay-slot refusal set
+(opcode numbers 18, 38, 51, 52, 53 and 54 for the DSP, and 38, 51, 52 and 53
+for the GPU), the condition mask, the flag layout and the fault processor. Bank
+selection is shared instance state, not a table lookup: `p->imask || !p->regpage
+? p->r : p->bank1`. The opcode tables carry declarative flag, register-field and
+immediate-rule columns; the shared rows execute through the one switch, and the
+GPU's handler column states which rows are shared.
+
+Six opcode numbers name a different instruction on each variant:
+
+| Opcode | DSP | GPU |
+|---|---|---|
+| 32 | `SUBQMOD` | `SAT8` |
+| 33 | `SAT16S` | `SAT16` |
+| 42 | `SAT32S` | `LOADP` |
+| 48 | `MIRROR` | `STOREP` |
+| 62 | none | `SAT24` |
+| 63 | `ADDQMOD` | `PACK`/`UNPACK` |
+
+The six GPU rows fault `JW_FAULT_UNSUPPORTED_OPCODE` with `JW_PROCESSOR_GPU` and
+change nothing else. The 68000-side GPU register route, the GPU start/stop policy
+and the GPU tick are described under [Profile 5 GPU](#profile-5-gpu).
+
+The flag writer is variant-aware. The GPU `G_FLAGS` layout stores Z, C and N in
+bits 0–2, IMASK in bit 3, INT_ENA0–4 in bits 4–8, INT_CLR0–4 in bits 9–13,
+REGPAGE in bit 14 and DMAEN in bit 15. The seam writer's accepted mask is
+`0x7fff`, so a DMAEN write (bit 15) is refused without changing a field; Phase
+42 surfaces that refusal as a fault on both sides; see
+[Profile 5 GPU](#profile-5-gpu).
+The DSP keeps its own accepted mask and its sound enable and latch-clear bits.
+
+#### Placement decision
+
+The shared core stays in `src/dsp.c`. Duplicating the interpreter would let two
+behavior tables drift, and the hard rules above are already shared. A
+`src/gpu.c` split remains a mechanical refactor if the variant logic outgrows
+the file.
+
+The split was revisited at Phase 43's close, after the GPU subset and its bus
+landed, against these criteria:
+
+1. GPU-only handlers plus the GPU bus and register decode exceed about 250 lines
+   in `src/dsp.c`.
+2. More than about three `variant`-conditional paths exist outside the single
+   row lookup and dispatch function.
+3. `src/dsp.c` exceeds about 900 lines or the shared switch exceeds about 85
+   `case` labels.
+4. Shared rows fall below about 50% of the 64 opcodes.
+5. The GPU needs a different fetch or decode shape that the descriptor cannot
+   express.
+6. The behavior table can no longer map one table to one file.
+
+Measured before the seam: `src/dsp.c` 625 lines, 71 `case` labels, 6 differing
+opcode numbers and 58 shared rows of 64. After the seam it was 861 lines with the
+same 71 `case` labels. At Phase 43's close it is 892 lines with 74 `case` labels
+and one variant-conditional path outside the row lookup and dispatch (the
+variant-aware flags writer). The GPU adds no GPU-only handler code: the six
+GPU-only opcodes fault by table, and the GPU bus and register decode live in
+`src/devices.c`. Criterion 4 is now met, with 15 shared rows of 64 because the
+GPU subset shares only its 15 rows. The other five criteria stay unmet: the file
+is below 900 lines, the switch has fewer than 85 `case` labels, one variant path
+is below three, the descriptor still expresses the fetch and decode shape, and
+one table still maps to one file. The shared switch is unchanged and no second
+interpreter exists, so the shared core stays in `src/dsp.c`. A later phase
+reconsiders the split if GPU-only handlers are added.
+
+## Profile 5 GPU
+
+Profile 5 runs exactly 15 GPU instructions on the shared RISC core: `MOVEI`,
+`MOVEQ`, `MOVE`, `ADD`/`ADDQ`, `SUB`/`SUBQ`, `CMP`/`CMPQ`, `JR`/`JUMP` with their
+conditions and delay slot, `LOAD` and `STORE` long (a store of 0 to `G_CTRL` is
+the stop), `NOP` and `MOVE PC`. Every other opcode faults
+`JW_FAULT_UNSUPPORTED_OPCODE` as `JW_PROCESSOR_GPU` and changes nothing but the
+fault record. A guest writes a program into GPU local RAM, sets `G_END`, a zero
+`G_FLAGS` and a fresh `G_PC`, then writes 1 to `G_CTRL`. The GPU runs before the DSP in the fixed tick and may
+stop itself by storing 0 to `G_CTRL`. Results are read from main RAM. This works
+with or without a cartridge handoff. Profiles 1 to 4 cannot start the GPU.
+Profiles 2 to 4 accept and discard a zero `G_CTRL` write as before; profile 1
+faults on it.
+
+The GPU manual pages were not re-read while this table was written. A row that
+depends on assumption A1, A2, A3 or A4 is labelled policy and names the
+assumption and its rationale; no GPU-specific manual page is claimed. A source
+row cites the DSP table's page because the shared handler is the same code.
+
+### Registers
+
+The GPU registers are written and read as 32-bit long words. The last column is
+what this model does; where it is narrower than the manual, that is emulator
+policy.
+
+| Register | Manual access | This emulator |
+|---|---|---|
+| `G_FLAGS` `0xF02100` | control register read and write | Emulator policy: the GPU loads `flags \| IMASK \| REGPAGE`; a GPU store accepts only Z, C, N, IMASK and REGPAGE (`0x400f`), so INT_ENA0–4, INT_CLR0–4 and DMAEN fault. A store can clear IMASK but not set it. The 68000 may write 0 while the GPU is stopped, which clears the flags, IMASK and REGPAGE; a 68000 read faults. |
+| `G_END` `0xF0210C` | write only | Emulator policy: any value is accepted while the GPU is stopped and it is checked when the GPU fetches; `BIG_INSTR` must be set in both halves. |
+| `G_PC` `0xF02110` | read and write | Emulator policy: writable while the GPU is stopped only; a read faults because the pipeline value is not modeled. |
+| `G_CTRL` `0xF02114` | read and write | Emulator policy: a read gives `0x00002000` plus `GPUGO` in bit 0; the 68000 may write 0 or 1 while the GPU is stopped and nothing while it runs; only the GPU's own store of 0 stops it. |
+| Local RAM `0xF03000`–`0xF03FFF` | local read and write memory | 16-bit reads and writes at even addresses; offset 0 is the high half and offset 2 the low half. A long access here faults. The GPU fetches its program and data here (TRM rev. 8 "External CPU Access"). |
+| Local-RAM alias `0xF0B000`–`0xF0BFFF` | — | Emulator policy: a 32-bit write-only view of the same local RAM. |
+
+A 68000 access the table does not allow faults the 68000 instruction and changes
+nothing but the fault record.
+
+### Memory the GPU reaches
+
+| Target | GPU loads and stores |
+|---|---|
+| Local RAM `0xF03000`–`0xF03FFF` | `LOAD` and `STORE` long; emulator policy ignores the low two address bits, so every width reads or writes the aligned long. |
+| Main DRAM `0x000000`–`0x1FFFFF` | Long reads and writes on a long boundary. No mirrors. |
+| Cartridge `0x800000`–`0x9FFFFF`, with a handoff | Long reads; a store faults. |
+| `G_FLAGS` | Long load and store. |
+| `G_CTRL` | Long store of 0, which stops the GPU. |
+| `G_MTXC` `0xF02104`, `G_MTXA` `0xF02108`, `G_HIDATA` `0xF02118`, `G_REMAIN` `0xF0211C`, and the DSP block | Refused: a load or store faults the GPU. |
+
+Everything else, the wave table ROM, TOM, the joystick ports and every other
+register among them, faults.
+
+### Instructions
+
+The GPU executes exactly these 15 rows through the one shared switch. The word
+uses the DSP's 16-bit split: the opcode in bits 15–10, a first field in bits 9–5
+and a second field in bits 4–0. `Rs` and `Ra` are named by the first field, `Rd`
+by the second; `n` is the first field read as a number. Z and N come from the
+32-bit result unless stated.
+
+| Opcode | Syntax | Effect | Flags | Basis |
+|---|---|---|---|---|
+| 0 | `ADD Rs,Rd` | Rd + Rs | Z, N, C carry | A4 policy: shared DSP handler; DSP table cites TRM 100, GPU page not re-read |
+| 2 | `ADDQ n,Rd` | Rd + n, n from 1 to 32 | Z, N, C carry | A4 policy: shared DSP handler; DSP table cites TRM 101, GPU page not re-read |
+| 4 | `SUB Rs,Rd` | Rd - Rs | Z, N, C borrow | A4 policy: shared DSP handler; DSP table cites TRM 107, GPU page not re-read |
+| 6 | `SUBQ n,Rd` | Rd - n, n from 1 to 32 | Z, N, C borrow | A4 policy: shared DSP handler; DSP table cites TRM 108, GPU page not re-read |
+| 30 | `CMP Rs,Rd` | Rd - Rs; Rd unchanged | Z, N, C borrow | A4 policy: shared DSP handler; DSP table cites TRM 102, GPU page not re-read |
+| 31 | `CMPQ n,Rd` | Rd - n, n from -16 to 15; Rd unchanged | Z, N, C borrow | A4 policy: shared DSP handler; DSP table cites TRM 102, GPU page not re-read |
+| 34 | `MOVE Rs,Rd` | Rs to Rd | unchanged | A4 policy: shared DSP handler; DSP table cites TRM 104, GPU page not re-read |
+| 35 | `MOVEQ n,Rd` | n from 0 to 31 | unchanged | A4 policy: shared DSP handler; DSP table cites TRM 104, GPU page not re-read |
+| 38 | `MOVEI #n,Rd` | the next two words, low word first | unchanged | A4 policy: shared DSP handler; DSP table cites TRM 104 and 110, GPU page not re-read |
+| 41 | `LOAD (Ra),Rd` | long at Ra | unchanged | A4 policy: shared DSP handler; DSP table cites TRM 103, GPU page not re-read |
+| 47 | `STORE Rd,(Ra)` | Rd to the long at Ra | unchanged | A4 policy: shared DSP handler; DSP table cites TRM 107, GPU page not re-read |
+| 51 | `MOVE PC,Rd` | address of this instruction | unchanged | A4 policy: shared DSP handler; DSP table cites TRM 104, GPU page not re-read |
+| 52 | `JUMP cc,(Ra)` | jump to the address in Ra | unchanged | A4 policy: shared DSP handler; DSP table cites TRM 39–41 and 103, GPU page not re-read |
+| 53 | `JR cc,offset` | relative jump | unchanged | A4 policy: shared DSP handler; DSP table cites TRM 39–41 and 103, GPU page not re-read |
+| 57 | `NOP` | nothing | unchanged | A4 policy: shared DSP handler; DSP table cites TRM 105, GPU page not re-read |
+
+### Not supported
+
+| Surface | This emulator |
+|---|---|
+| The other 49 opcode numbers | Fault `JW_FAULT_UNSUPPORTED_OPCODE` as `JW_PROCESSOR_GPU`; nothing else changes. |
+| GPU-only opcodes `SAT8`, `SAT16`, `SAT24`, `PACK`/`UNPACK`, `LOADP`, `STOREP` (32, 33, 42, 48, 62, 63) | Included in the 49; each faults as the GPU. |
+| GPU interrupts | Not modeled; a `G_FLAGS` store of INT_ENA or INT_CLR faults. |
+| GPU single-step | Not modeled. |
+| Blitter execution | Not modeled. |
+| External-RAM execution | Not modeled; the GPU fetches only its local RAM. |
+| Matrix and divide registers | Refused from the GPU; `MMULT` (54) and `DIV` (21) are outside the subset and fault by table. |
+
+### Policy and open cases
+
+The manuals leave these open or the model chooses a narrower contract. None is
+checked on hardware, and a program meant for hardware should not rely on any of
+them.
+
+| Case | This model |
+|---|---|
+| Reset values | Policy: registers, flags, local RAM and the control state are zero; the variant tag is set. |
+| `G_END` and BIG_INSTR | Policy: a start with `BIG_INSTR` missing from either half faults `JW_FAULT_STATUS` at `G_END`. |
+| PC and stop rules | Policy: a start without a fresh `G_PC` faults `JW_FAULT_STATUS` at `G_PC`; a stop is immediate, clears `GPUGO`, `G_PC` and the fresh-`G_PC` flag, and drops a pending jump. |
+| Accepted widths | Policy: registers are long words; local RAM is long-aligned at every width; main DRAM is long; the 32-bit alias is write-only. |
+| Local-RAM low bits and half order | Policy: the low two address bits are ignored; offset 0 is the high half and offset 2 the low half, the order `BIG_INSTR` fetches. |
+| Undefined flags | Not applicable: every opcode whose flags the manual leaves undefined is outside the subset and faults before it executes. |
+| `DMAEN` refusal | Policy: a `G_FLAGS` store of DMAEN (0x8000) or an INT_ENA/INT_CLR bit faults; the accepted mask is `0x400f`. |
+| 68000 access rules | Policy: the 68000 reads and writes local RAM, writes 0 to `G_FLAGS` and 0 or 1 to `G_CTRL` while stopped, and faults on any other access. |
+| Quick field 0 in `ADDQ`, `SUBQ` | Policy: 32. |
+| `CMPQ` with a negative field | A3 policy: the field is sign-extended and C is the unsigned borrow after sign extension (`n > Rd`), not a signed comparison; use N for the signed relation. The GPU page was not re-read. |
+| Delay-slot set | A2 policy: `MOVEI` (38), `MOVE PC` (51), `JUMP` (52) and `JR` (53) may not run in a delay slot; the MAC and `MMULT` entries of the manual's list are outside the subset and fault by table. The GPU page was not re-read. |
+| Condition set | A1 policy: the DSP's conditions — 0, 1, 2, 4, 5, 6, 8, 9, 10, 20, 21, 22, 24, 25, 26 and 31; every reserved code faults. The GPU page was not re-read. |
+| `NOP` fields | Policy: a nonzero unused field faults `JW_FAULT_UNSUPPORTED_OPCODE`. |
+| `MOVEI` extension fault | Policy: data words outside local RAM fault `JW_FAULT_ADDRESS` at the instruction, with the opcode valid. |
+| Matrix and divide refusal | Policy: the GPU cannot reach the matrix, modulo or divide registers; `MMULT` and `DIV` fault by table. |
+| Cartridge rules | Policy: with a handoff the GPU reads the cartridge; a store faults. |
+| Quantum and tick order | Policy: up to 9 GPU instructions per work step, after the 68000 action and before the DSP. |
+| Instruction basis | A4 policy: each instruction row's basis is the shared DSP handler and the DSP table's cited page; the GPU manual pages were not re-read while this table was written. |
+
+### GPU faults
+
+A GPU fault is reported in the same record as a 68000 or DSP fault, with
+`jw_state.fault_processor` set to `JW_PROCESSOR_GPU`. `fault_pc` is the address of
+the instruction, and `fault_opcode` is its word when `fault_opcode_valid` is set.
+
+| Cause | `fault` | `fault_address` | Opcode valid |
+|---|---|---|---|
+| BIG_INSTR missing from either half of `G_END` | `JW_FAULT_STATUS` | `0xF0210C` | no |
+| Start without a fresh `G_PC` | `JW_FAULT_STATUS` | `0xF02110` | no |
+| Program counter odd or outside local RAM | `JW_FAULT_ADDRESS` | the program counter | no |
+| `MOVEI` data words outside local RAM | `JW_FAULT_ADDRESS` | the instruction | yes |
+| A load or store to an address not listed above, a cartridge store, or a misaligned or wrong-width access | `JW_FAULT_ADDRESS` | the data address | yes |
+| Refused `G_FLAGS` value, or a nonzero `G_CTRL` store | `JW_FAULT_ADDRESS` | the register | yes |
+| An opcode outside the 15-row subset, a reserved condition, a nonzero unused field | `JW_FAULT_UNSUPPORTED_OPCODE` | the instruction | yes |
+| `MOVEI`, `MOVE PC`, `JUMP` or `JR` in a delay slot | `JW_FAULT_UNSUPPORTED_OPCODE` | the instruction | yes |
+
+The call returns `JW_GUEST_FAULT`. The work step in which the fault occurs
+counts, including its 68000 action, but the devices do not tick in it. Earlier
+GPU instructions keep their effects and the faulting one changes nothing. The
+fault persists until reset or load.
+
+There is no call to inspect GPU registers: a guest copies its results to main
+RAM, where `jw_machine_read_ram` can read them. `tests/test_gpu_ops.c`,
+`tests/test_gpu.c` and `tests/test_risc_seam.c` cover this section.
 
 ## Operation postconditions
 
@@ -852,7 +1079,7 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `addiw`: #imm,Dn
 - `addl`: (An),Dn; An,Dn; Dn,Dn; d16(An),Dn
 - `addql`: #imm,An; #imm,abs.l; #q,(An); #q,(An)+; #q,-(An); #q,d16(An); #q,d8(An,Xn); #q,abs.w; #imm,Dn
-- `addw`: Dn,Dn; d16(An),Dn
+- `addw`: Dn,Dn; d16(An),Dn; Dn,(An)+
 - `andil`: #imm,Dn; #imm,(An); #imm,(An)+; #imm,-(An); #imm,d16(An); #imm,d8(An,Xn); #imm,abs.W; #imm,abs.L
 - `andl`: Dn,Dn; d16(An),Dn; (An),Dn; (An)+,Dn; -(An),Dn; d8(An,Xn),Dn; abs.W,Dn; abs.L,Dn; d16(PC),Dn; d8(PC,Xn),Dn; #imm,Dn; Dn,(An); Dn,(An)+; Dn,-(An); Dn,d16(An); Dn,d8(An,Xn); Dn,abs.W; Dn,abs.L
 - `asrl`: #imm,Dn; Dn,Dn
@@ -880,8 +1107,8 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `moveal`: An,An; Dn,An; d16(An),An; d16(PC),An; d8(An,Xn),An; -(An),An; abs.w,An; abs.l,An; d8(PC,Xn),An; #imm,An; (An),An; (An)+,An
 - `moveaw`: #imm,An; Dn,An; An,An; (An),An; (An)+,An; -(An),An; d16(An),An; d8(An,Xn),An; abs.w,An; abs.l,An; d16(PC),An; d8(PC,Xn),An
 - `moveb`: d16(An),(An)+; Dn,d16(An); d8(PC,Xn),Dn; -(An),Dn; d16(An),Dn; Dn,abs.w; Dn,abs.l; #imm,(An); #imm,(An)+; #imm,-(An); #imm,d16(An); #imm,abs.w; #imm,abs.l; abs.w,Dn; abs.l,Dn; d16(PC),Dn; d8(An,Xn),Dn; (An)+,(An)+; Dn,Dn; (An),Dn; (An)+,Dn; #imm,Dn; Dn,(An); Dn,(An)+
-- `movel`: #imm,Dn; #imm,abs.l; (An)+,Dn; (An),Dn; An,(An)+; An,-(An); An,Dn; An,d16(An); Dn,(An); Dn,-(An); Dn,Dn; Dn,abs.l; Dn,d16(An); d16(An),Dn; d16(An),d16(An); (An)+,abs.w; #imm,d16(An); d16(An),-(An); Dn,abs.w; An,abs.w; An,abs.l; #imm,(An); #imm,-(An); #imm,abs.w; (An)+,(An)+; -(An),Dn; d8(An,Xn),Dn; abs.w,Dn; d8(PC,Xn),Dn; #imm,(An)+; An,(An); d16(PC),Dn; Dn,(An)+; abs.l,Dn
-- `moveml`: (An)+,list; list,-(An); d16(An),regs
+- `movel`: #imm,Dn; #imm,abs.l; (An)+,Dn; (An),Dn; An,(An)+; An,-(An); An,Dn; An,d16(An); Dn,(An); Dn,-(An); Dn,Dn; Dn,abs.l; Dn,d16(An); d16(An),Dn; d16(An),d16(An); (An)+,abs.w; #imm,d16(An); d16(An),-(An); Dn,abs.w; An,abs.w; An,abs.l; #imm,(An); #imm,-(An); #imm,abs.w; (An)+,(An)+; -(An),Dn; d8(An,Xn),Dn; abs.w,Dn; d8(PC,Xn),Dn; #imm,(An)+; An,(An); d16(PC),Dn; Dn,(An)+; abs.l,Dn; (An)+,d16(An)
+- `moveml`: (An)+,list; list,-(An); d16(An),regs; regs,d16(An)
 - `moveq`: #imm,Dn
 - `movew`: #imm,SR; Dn,(An)+; Dn,Dn; Dn,abs.l; d16(An),Dn; Dn,d16(An); (An)+,(An)+; -(An),(An)+; #imm,d16(An); Dn,abs.w; An,abs.w; An,abs.l; #imm,(An); #imm,(An)+; #imm,-(An); #imm,abs.w; An,Dn; -(An),Dn; d8(An,Xn),Dn; abs.w,Dn; d16(PC),Dn; d8(PC,Xn),Dn; (An),Dn; (An)+,Dn; #imm,Dn; Dn,(An); #imm,abs.l; abs.l,Dn; Dn,CCR; (An),CCR; (An)+,CCR; -(An),CCR; d16(An),CCR; d8(An,Xn),CCR; abs.W,CCR; abs.L,CCR; d16(PC),CCR; d8(PC,Xn),CCR; #imm,CCR
 - `muluw`: Dn,Dn; d16(An),Dn; #imm,Dn
@@ -901,7 +1128,7 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `cmpb`: (An)+,Dn; #imm,Dn
 - `subw`: (An)+,Dn
 - `cmpw`: #imm,Dn; Dn,Dn; An,Dn; d16(An),Dn
-- `movemw`: regs,-(An); d16(An),regs
+- `movemw`: regs,-(An); d16(An),regs; regs,d16(An)
 - `clrb`: d16(An); Dn; (An); (An)+; -(An); d8(An,Xn); abs.w; abs.l
 - `addqb`: #q,Dn; #q,(An); #q,(An)+; #q,-(An); #q,d16(An); #q,d8(An,Xn); #q,abs.w; #q,abs.l
 - `addqw`: #q,(An); #q,(An)+; #q,-(An); #q,d8(An,Xn); #q,abs.w; #q,abs.l; #q,d16(An); #q,An; #imm,Dn
@@ -910,7 +1137,7 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `bmis`
 - `cmpmb`: (An)+,(An)+
 - `tstl`: Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.w; abs.l
-- `subb`: Dn,Dn
+- `subb`: Dn,Dn; d16(An),Dn
 - `addb`: Dn,Dn
 - `addaw`: #imm,An
 - `andiw`: #imm,Dn; #imm,(An); #imm,(An)+; #imm,-(An); #imm,d16(An); #imm,d8(An,Xn); #imm,abs.W; #imm,abs.L
@@ -1001,6 +1228,8 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `roxrl`: #imm,Dn; Dn,Dn
 - `tas`: Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.W; abs.L
 - `trapv`
+- `bplw`
+- `bmiw`
 - `trap`: #n
 - `chkw`: Dn,Dn; (An),Dn; (An)+,Dn; -(An),Dn; d16(An),Dn; d8(An,Xn),Dn; abs.w,Dn; abs.l,Dn; d16(PC),Dn; d8(PC,Xn),Dn; #imm,Dn
 - `movesr`: SR,Dn; SR,(An); SR,(An)+; SR,-(An); SR,d16(An); SR,d8(An,Xn); SR,abs.w; SR,abs.l
@@ -1138,8 +1367,8 @@ files that belong to that pair are left out as addressing mode not listed. Every
 pair is one form and its compared count is pinned. Cases left out are raised
 address errors of the memory forms only: ASL.w 279, ASR.w 283, LSL.w 262, LSR.w
 288, ROL.w 291, ROR.w 297, ROXL.w 272 and ROXR.w 276; privilege, written status
-and divide by zero remove none. With the exceptions slice described
-below the slices together are 2,623,198 bytes (about 2.5 MiB). The cases are MAME-generated and MIT-licensed
+and divide by zero remove none. With the exceptions and MOVEM slices described
+below the slices together are 2,672,932 bytes (about 2.55 MiB). The cases are MAME-generated and MIT-licensed
 (`tests/SingleStepTests-MIT.txt`) like the other slices.
 
 The sixth addition is `tests/data/m68000-exceptions-1.bin` (SHA-256
@@ -1174,6 +1403,19 @@ upstream has none) and no plain illegal-word frame beyond the line families.
 Its TRAPV cases in particular are sampling only, because the upstream says its
 TRAPV cases are not verified; the manual-derived vectors stay the primary
 evidence for TRAPV.
+
+The seventh addition is `tests/data/m68000-movem.bin` (SHA-256
+`919f8ed4c321a286d9302f9d85c034a00ffa2b671e3927c3485fc3395b11d909`) from the
+same upstream commit, written with `--set movem`. It holds two families, 288
+compared cases in all: `MOVEM.w` with 145 cases of the `regs,d16(An)` word store
+and `MOVEM.l+` with 143 cases of the long store. `MOVEM.l+` reads the `MOVEM.l`
+source file again and leaves out the pairs the first slice already lists (the
+postincrement load and the predecrement store), so no case is counted twice. The
+cases left out are raised address errors only (155 `MOVEM.w` and 167 `MOVEM.l+`)
+plus 2,200 and 2,190 cases of pairs that belong to other forms (addressing mode
+not listed); privilege, written status and divide by zero remove none. The cases
+are MAME-generated and MIT-licensed (`tests/SingleStepTests-MIT.txt`) like the
+other slices.
 
 The shifts and rotates follow the manual's operation diagrams. A register count
 is the value of the count register modulo 64, an immediate count field of 0 means
@@ -1235,7 +1477,7 @@ The exceptions slice replays on profile 4 and keeps the initial status register,
 so S and the stack pointer in use come from the case. The slices that replay on
 profile 2 are replayed a second time on profile 4 with the same forced supervisor
 mode and the same pinned counts: their cases hold no exception, so profile 4 must
-give the result profile 2 gives, and it does for all 20,458 compared cases (the
+give the result profile 2 gives, and it does for all 20,746 compared cases (the
 second pass compares both stack pointers as well). Instruction bytes and RAM are used as recorded. It runs through a flat 24-bit memory that exists only in a test build
 and is not in the shipped library. To regenerate the slice, download the listed
 files into a new directory outside the repository and run
@@ -1248,6 +1490,7 @@ python3 -I tools/make_m68000_slice.py --set ea CORPUS_DIRECTORY tests/data/m6800
 python3 -I tools/make_m68000_slice.py --set unary CORPUS_DIRECTORY tests/data/m68000-breadth-4.bin
 python3 -I tools/make_m68000_slice.py --set shifts CORPUS_DIRECTORY tests/data/m68000-breadth-5.bin
 python3 -I tools/make_m68000_slice.py --set exceptions CORPUS_DIRECTORY tests/data/m68000-exceptions-1.bin
+python3 -I tools/make_m68000_slice.py --set movem CORPUS_DIRECTORY tests/data/m68000-movem.bin
 ```
 
 The script lists the files a set needs with `--list-sources SET`.
@@ -1268,7 +1511,12 @@ to 0xF00058 (BG) and a 32-bit write of zero to 0xF02114 (G_CTRL) and 0xF1A114
 diagnostic profile fault, and no background color or GPU behavior is modeled; on
 profiles 1 to 4 no DSP behavior is either. Profile 5 accepts the BG and G_CTRL
 writes in the same way, and its D_CTRL is described under
-[Profile 5 DSP](#profile-5-dsp). These are software mappings; no RAM mirroring, physical capacity,
+[Profile 5 DSP](#profile-5-dsp). The palette at `0xF00400`–`0xF007FE` is
+writable on every profile: a 16-bit write stores one entry, and a 32-bit write
+at an even address at or below `0xF007FC` stores the high word at the base
+entry and the low word at the next entry, wrapping from the last entry to the
+first. A byte write, an odd address and a 32-bit write that would run past the
+last word are refused. These are software mappings; no RAM mirroring, physical capacity,
 retail reset or cycle accuracy is claimed.
 A failed instruction commits no PC/register/RAM write. Its fault record persists
 until reset/load. Earlier completed work remains; actual_steps, retired count,
@@ -1315,9 +1563,11 @@ selection, by reason.
 | `m68000-breadth-4.bin` | 284,946 | `e05a932bc605e07dddc2bd48fa6ab0168a43def2dc1505d585fdd434b96fc82c` | 12 | 2,400 | 40, 0, 5,096, 0, 0 |
 | `m68000-breadth-5.bin` | 548,852 | `2c46ac6a3d2e877962747845c3e2f8f095724620bdc4ac94978a7b3f5bf3cf56` | 24 | 4,800 | 3,734, 0, 2,248, 0, 0 |
 | `m68000-exceptions-1.bin` | 211,753 | `166a838cb731782a59e378f8469f2dc2a565439b45b80eaf8b2fa3733d4f2349` | 16 | 1,600 | 3,733, 0, 3,013, 18,023, 0 |
+| `m68000-movem.bin` | 49,734 | `919f8ed4c321a286d9302f9d85c034a00ffa2b671e3927c3485fc3395b11d909` | 2 | 288 | 4,390, 0, 322, 0, 0 |
 
-The seven slices are 2,623,198 bytes in all. The exceptions slice replays on
-profile 4 only. The rights note is the same for every slice: the SingleStepTests
+The eight slices are 2,672,932 bytes in all. The exceptions slice replays on
+profile 4 only; the MOVEM slice replays on profile 2 and again on profile 4. The
+rights note is the same for every slice: the SingleStepTests
 MIT notice shipped as `tests/SingleStepTests-MIT.txt` covers the vendored data.
 
 - The corpus is generated by MAME. It is one emulator's behavior, not a second

@@ -1841,7 +1841,7 @@ static int register_accesses(void)
             CHECK(access_faults(narrow[w], registers[r], 1));
         for (unsigned read = 0; read < 2; ++read) {
             jw_machine *machine = vector_machine();
-            jw_dsp before;
+            jw_risc before;
             CHECK(machine);
             machine->dsp.go = 0;
             before = machine->dsp;
@@ -1999,7 +1999,7 @@ static int state_finished(const jw_machine *machine)
     return 1;
 }
 
-static int bank1_filled(const jw_dsp *d)
+static int bank1_filled(const jw_risc *d)
 {
     for (unsigned i = 0; i < 32; ++i)
         if (d->bank1[i]) return 1;
@@ -2007,7 +2007,7 @@ static int bank1_filled(const jw_dsp *d)
 }
 
 /* Every part of the added state holds something. */
-static int added_state_set(const jw_dsp *d)
+static int added_state_set(const jw_risc *d)
 {
     return bank1_filled(d) && d->regpage && d->acc_hi && d->mtxc && d->mtxa && d->mod &&
         d->divctrl && d->remain && d->last_ls;
@@ -2049,7 +2049,7 @@ static int split_calls(void)
 static int cleared_state(int reload)
 {
     static guest g;
-    static const jw_dsp zero;
+    static const jw_risc zero;
     jw_machine *fresh = create(), *machine = create();
     int found = 0;
     CHECK(fresh && machine);

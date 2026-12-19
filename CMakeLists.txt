@@ -30,7 +30,7 @@ else()
   set(JW_UNAVAILABLE_FILE_ROUTE_TESTS)
   list(APPEND JW_REQUIRED_TESTS ${JW_FILE_ROUTE_TESTS})
 endif()
-list(APPEND JW_REQUIRED_TESTS jw_timed_guest_rebuild jw_timed_guest jw_catch_guest_rebuild jw_catch_game jw_catch_limits jw_colorcard_guest_rebuild jw_colorcard_guest jw_game_replay jw_bitmap320_guest_rebuild jw_bitmap320_guest jw_exceptions_guest_rebuild jw_exceptions_guest jw_wrap_guest_controls jw_cpu_corpus jw_cpu_corpus_controls jw_cpu_pairs jw_cpu_breadth jw_cpu_breadth_audit jw_opcode_classes jw_opcode_classes_controls jw_compiled_devices jw_compiled_guest jw_compiled_guest_controls jw_compiled_image jw_gitattributes jw_support_docs jw_cpu_support_set jw_exceptions jw_exceptions_controls jw_exceptions_identity jw_exceptions_identity_control)
+list(APPEND JW_REQUIRED_TESTS jw_timed_guest_rebuild jw_timed_guest jw_catch_guest_rebuild jw_catch_game jw_catch_limits jw_colorcard_guest_rebuild jw_colorcard_guest jw_game_replay jw_bitmap320_guest_rebuild jw_bitmap320_guest jw_exceptions_guest_rebuild jw_exceptions_guest jw_wrap_guest_controls jw_cpu_corpus jw_cpu_corpus_controls jw_cpu_pairs jw_cpu_breadth jw_cpu_breadth_audit jw_opcode_classes jw_opcode_classes_controls jw_compiled_devices jw_compiled_devices_controls jw_compiled_guest jw_compiled_guest_controls jw_compiled_image jw_gitattributes jw_support_docs jw_cpu_support_set jw_exceptions jw_exceptions_controls jw_exceptions_identity jw_exceptions_identity_control)
 
 function(jw_c_target target)
   set_target_properties(${target} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
@@ -550,7 +550,7 @@ endif()
   jw_c_target(jw-test-m68000)
   # Corpus slices in table order (tests/m68000_pins.h): each file name with the
   # SHA-256 of its committed bytes. Slices are additive and immutable.
-  set(JW_CPU_SLICE_FILES m68000-slice.bin m68000-breadth-1.bin m68000-breadth-2.bin m68000-breadth-3.bin m68000-breadth-4.bin m68000-breadth-5.bin m68000-exceptions-1.bin)
+  set(JW_CPU_SLICE_FILES m68000-slice.bin m68000-breadth-1.bin m68000-breadth-2.bin m68000-breadth-3.bin m68000-breadth-4.bin m68000-breadth-5.bin m68000-exceptions-1.bin m68000-movem.bin)
   set(JW_CPU_SLICE_DIGESTS
     ceed8abf62bb5d4cc68058e2145e1250d7f0f4f2efc6687a3154eb7032596d01
     64d4024b373e9c9cadeb1cb6b3d4009d88e908722cf6ef0fe86343cf449a83f7
@@ -558,7 +558,8 @@ endif()
     cfd51263e8c9a0c6f3c25e1b4bdeb4dc7e8f9a80b5496f7ca142bc14e57a5e2e
     e05a932bc605e07dddc2bd48fa6ab0168a43def2dc1505d585fdd434b96fc82c
     2c46ac6a3d2e877962747845c3e2f8f095724620bdc4ac94978a7b3f5bf3cf56
-    166a838cb731782a59e378f8469f2dc2a565439b45b80eaf8b2fa3733d4f2349)
+    166a838cb731782a59e378f8469f2dc2a565439b45b80eaf8b2fa3733d4f2349
+    919f8ed4c321a286d9302f9d85c034a00ffa2b671e3927c3485fc3395b11d909)
   # Slices checked structurally but not replayed; a later plan lists a slice here
   # in the task that adds it and removes it in the task that lands its decoder.
   set(JW_CPU_STRUCTURE_ONLY_SLICES "")
@@ -608,8 +609,9 @@ rejected(--wrong-family \"unknown or repeated family\" ${index})
 rejected(--misclassify class_mismatch ${index})
 ")
   endforeach()
-  # The breadth form rows are matched by the pairs of slices 1 to 5; the pairs of the
-  # exceptions slice are matched by the exception rows in the breadth audit.
+  # The breadth form rows are matched by the pairs of slices 1 to 5 and the MOVEM
+  # slice (7); the pairs of the exceptions slice are matched by the exception rows
+  # in the breadth audit.
   set(jw_breadth_slice_last 5)
   # The profile 4 pass over the profile 2 slices has its own deliberately wrong expectation.
   string(APPEND jw_slice_control_calls "rejected(--p4-wrong-pass wrong_expectation 0)\n")
@@ -619,6 +621,10 @@ rejected(--misclassify class_mismatch ${index})
       string(APPEND jw_drop_form_calls "rejected(--drop-form form_mismatch ${index})\n")
     endforeach()
   endif()
+  # The MOVEM slice also replays on profile 2 and its pairs are matched by breadth
+  # form rows, so it gets the same --drop-form control. Slice 6 is profile 4 and is
+  # not eligible.
+  string(APPEND jw_drop_form_calls "rejected(--drop-form form_mismatch 7)\n")
   file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/CpuCorpusControls.cmake" CONTENT "cmake_minimum_required(VERSION 3.20)
 # One control on one slice: the optional third argument aims it with --slice.
 function(rejected flag marker)
@@ -661,6 +667,11 @@ breadth_rejected(--wrong-immediate-ea wrong_expectation)
 breadth_rejected(--wrong-jsr-pc wrong_expectation)
 breadth_rejected(--wrong-cmpw wrong_expectation)
 breadth_rejected(--wrong-movem-d16 wrong_expectation)
+breadth_rejected(--wrong-movem-store wrong_expectation)
+breadth_rejected(--wrong-bcc-word wrong_expectation)
+breadth_rejected(--wrong-move-post-disp wrong_expectation)
+breadth_rejected(--wrong-add-post wrong_expectation)
+breadth_rejected(--wrong-subb-d16 wrong_expectation)
 breadth_rejected(--partial-commit not_atomic)
 breadth_rejected(--drop-form form_uncovered)
 ")
@@ -1018,6 +1029,63 @@ endif()
   add_test(NAME jw_dsp_controls COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_BINARY_DIR}/DspControls.cmake")
   set_tests_properties(jw_dsp_controls PROPERTIES TIMEOUT 30)
   list(APPEND JW_REQUIRED_TESTS jw_dsp_controls)
+  # The profile-5 GPU end-to-end route through the public API.
+  add_executable(jw-test-gpu tests/test_gpu.c)
+  target_include_directories(jw-test-gpu PRIVATE src)
+  target_link_libraries(jw-test-gpu PRIVATE jaggywar)
+  jw_c_target(jw-test-gpu)
+  add_test(NAME jw_gpu COMMAND jw-test-gpu)
+  set_tests_properties(jw_gpu PROPERTIES TIMEOUT 30)
+  list(APPEND JW_REQUIRED_TESTS jw_gpu)
+  # Each control runs a GPU check against a wrong expectation and must exit 1
+  # with its marker.
+  set(JW_GPU_CONTROL_SCRIPT "cmake_minimum_required(VERSION 3.20)\n")
+  foreach(control IN ITEMS "--expect-wrong-result|result" "--expect-wrong-start-policy|start-policy"
+      "--expect-wrong-fault|fault" "--expect-wrong-half-order|half-order"
+      "--expect-wrong-order|order" "--expect-wrong-isolation|isolation")
+    string(REPLACE "|" ";" control_parts "${control}")
+    list(GET control_parts 0 control_mode)
+    list(GET control_parts 1 control_marker)
+    string(APPEND JW_GPU_CONTROL_SCRIPT "execute_process(COMMAND \"$<TARGET_FILE:jw-test-gpu>\" ${control_mode}
+  RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 30)
+if(NOT result STREQUAL \"1\" OR NOT error MATCHES \"wrong_expectation: ${control_marker}\")
+  message(FATAL_ERROR \"Control ${control_mode} was not rejected: \${result}: \${output}\${error}\")
+endif()
+")
+  endforeach()
+  file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/GpuControls.cmake" CONTENT "${JW_GPU_CONTROL_SCRIPT}")
+  add_test(NAME jw_gpu_controls COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_BINARY_DIR}/GpuControls.cmake")
+  set_tests_properties(jw_gpu_controls PROPERTIES TIMEOUT 30)
+  list(APPEND JW_REQUIRED_TESTS jw_gpu_controls)
+  # The GPU instruction subset: literal-word rows for the 15 shared opcodes and
+  # the exhaustive 64-opcode fault sweep.
+  add_executable(jw-test-gpu-ops tests/test_gpu_ops.c)
+  target_include_directories(jw-test-gpu-ops PRIVATE src)
+  target_link_libraries(jw-test-gpu-ops PRIVATE jaggywar)
+  jw_c_target(jw-test-gpu-ops)
+  add_test(NAME jw_gpu_ops COMMAND jw-test-gpu-ops)
+  set_tests_properties(jw_gpu_ops PROPERTIES TIMEOUT 30)
+  list(APPEND JW_REQUIRED_TESTS jw_gpu_ops)
+  # Each control runs a GPU-subset check against a wrong expectation and must
+  # exit 1 with its marker.
+  set(JW_GPU_OPS_CONTROL_SCRIPT "cmake_minimum_required(VERSION 3.20)\n")
+  foreach(control IN ITEMS "--expect-wrong-result|result" "--wrong-word|word"
+      "--expect-wrong-fault|fault" "--expect-wrong-subset|subset"
+      "--expect-wrong-delay-slot|delay-slot" "--expect-wrong-jump|jump")
+    string(REPLACE "|" ";" control_parts "${control}")
+    list(GET control_parts 0 control_mode)
+    list(GET control_parts 1 control_marker)
+    string(APPEND JW_GPU_OPS_CONTROL_SCRIPT "execute_process(COMMAND \"$<TARGET_FILE:jw-test-gpu-ops>\" ${control_mode}
+  RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 30)
+if(NOT result STREQUAL \"1\" OR NOT error MATCHES \"wrong_expectation: ${control_marker}\")
+  message(FATAL_ERROR \"Control ${control_mode} was not rejected: \${result}: \${output}\${error}\")
+endif()
+")
+  endforeach()
+  file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/GpuOpsControls.cmake" CONTENT "${JW_GPU_OPS_CONTROL_SCRIPT}")
+  add_test(NAME jw_gpu_ops_controls COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_BINARY_DIR}/GpuOpsControls.cmake")
+  set_tests_properties(jw_gpu_ops_controls PROPERTIES TIMEOUT 30)
+  list(APPEND JW_REQUIRED_TESTS jw_gpu_ops_controls)
   # Literal-word instruction vectors, with their own controls.
   add_executable(jw-test-dsp-ops tests/test_dsp_ops.c)
   target_include_directories(jw-test-dsp-ops PRIVATE src)
@@ -1042,6 +1110,35 @@ endif()
   add_test(NAME jw_dsp_ops_controls COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_BINARY_DIR}/DspOpsControls.cmake")
   set_tests_properties(jw_dsp_ops_controls PROPERTIES TIMEOUT 30)
   list(APPEND JW_REQUIRED_TESTS jw_dsp_ops_controls)
+  # The shared RISC seam: one opcode on both instances, the GPU RAM boundary and
+  # the reset contract, through the internal step.
+  add_executable(jw-test-risc-seam tests/test_risc_seam.c)
+  target_include_directories(jw-test-risc-seam PRIVATE src)
+  target_link_libraries(jw-test-risc-seam PRIVATE jaggywar)
+  jw_c_target(jw-test-risc-seam)
+  add_test(NAME jw_risc_seam COMMAND jw-test-risc-seam)
+  set_tests_properties(jw_risc_seam PROPERTIES TIMEOUT 30)
+  list(APPEND JW_REQUIRED_TESTS jw_risc_seam)
+  # Each control runs a seam check against a wrong expectation and must exit 1
+  # with its marker.
+  set(JW_RISC_SEAM_CONTROL_SCRIPT "cmake_minimum_required(VERSION 3.20)\n")
+  foreach(control IN ITEMS "--expect-same-name|same-name" "--expect-gpu-executes|gpu-executes"
+      "--expect-dsp-executes-62|dsp-executes-62" "--expect-gpu-inherits|gpu-inherits"
+      "--wrong-shared-row|shared-row")
+    string(REPLACE "|" ";" control_parts "${control}")
+    list(GET control_parts 0 control_mode)
+    list(GET control_parts 1 control_marker)
+    string(APPEND JW_RISC_SEAM_CONTROL_SCRIPT "execute_process(COMMAND \"$<TARGET_FILE:jw-test-risc-seam>\" ${control_mode}
+  RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 30)
+if(NOT result STREQUAL \"1\" OR NOT error MATCHES \"wrong_expectation: ${control_marker}\")
+  message(FATAL_ERROR \"Control ${control_mode} was not rejected: \${result}: \${output}\${error}\")
+endif()
+")
+  endforeach()
+  file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/RiscSeamControls.cmake" CONTENT "${JW_RISC_SEAM_CONTROL_SCRIPT}")
+  add_test(NAME jw_risc_seam_controls COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_BINARY_DIR}/RiscSeamControls.cmake")
+  set_tests_properties(jw_risc_seam_controls PROPERTIES TIMEOUT 30)
+  list(APPEND JW_REQUIRED_TESTS jw_risc_seam_controls)
   add_executable(jw-test-tom-cry tests/test_tom_cry.c)
   target_include_directories(jw-test-tom-cry PRIVATE src)
   target_link_libraries(jw-test-tom-cry PRIVATE jaggywar)
@@ -1237,6 +1334,16 @@ endif()
   jw_c_target(jw-test-compiled-devices)
   add_test(NAME jw_compiled_devices COMMAND jw-test-compiled-devices)
   set_tests_properties(jw_compiled_devices PROPERTIES TIMEOUT 10)
+  file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/CompiledDevicesControls.cmake" CONTENT [=[
+cmake_minimum_required(VERSION 3.20)
+execute_process(COMMAND "$<TARGET_FILE:jw-test-compiled-devices>" --wrong-palette-long
+  RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 15)
+if(NOT result STREQUAL "1" OR NOT error MATCHES "wrong_expectation: palette-long")
+  message(FATAL_ERROR "Compiled-device control --wrong-palette-long was not rejected: ${result}: ${output}${error}")
+endif()
+]=])
+  add_test(NAME jw_compiled_devices_controls COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_BINARY_DIR}/CompiledDevicesControls.cmake")
+  set_tests_properties(jw_compiled_devices_controls PROPERTIES TIMEOUT 20)
   add_executable(jw-test-cpu tests/test_cpu.c)
   target_include_directories(jw-test-cpu PRIVATE src)
   target_link_libraries(jw-test-cpu PRIVATE jaggywar)

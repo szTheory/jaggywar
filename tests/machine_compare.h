@@ -57,6 +57,7 @@ static int same_machine(const jw_machine *a, const jw_machine *b)
         !memcmp(a->devices.periods, b->devices.periods, sizeof(a->devices.periods)) &&
         !memcmp(&a->devices.eeprom, &b->devices.eeprom, sizeof(a->devices.eeprom)) &&
         !memcmp(&a->dsp, &b->dsp, sizeof(a->dsp)) &&
+        !memcmp(&a->gpu, &b->gpu, sizeof(a->gpu)) &&
         !memcmp(a->eeprom_cells, b->eeprom_cells, sizeof(a->eeprom_cells)) &&
         !memcmp(a->ram, b->ram, sizeof(a->ram)) &&
         !memcmp(a->payload, b->payload, sizeof(a->payload));

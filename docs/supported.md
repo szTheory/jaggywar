@@ -98,9 +98,18 @@ forms; logic and bit operations; shifts and rotates; multiply,
 multiply-accumulate, matrix multiply (MMULT), divide and saturation; moves,
 including between the two register banks, MOVEI and MOVE PC; MTOI, NORMI and
 MIRROR; every byte, word and long load and store form; jumps and NOP. The DSP
-reads and writes main DRAM and, with a handoff, reads the cartridge. Cases the
-manuals leave open follow [written choices](native-contract.md#open-cases-and-how-they-are-settled)
-or fault. A DSP program can also take the
+reads and writes main DRAM and, with a handoff, reads the cartridge. Profile 5,
+with or without a handoff, also runs the GPU through its documented register
+route: the guest loads a program into GPU local RAM, sets `G_END`, a zero
+`G_FLAGS` and a fresh `G_PC`, starts it with `G_CTRL` and reads its results from
+main RAM. The GPU runs exactly 15 instructions: `MOVEI`, `MOVEQ`, `MOVE`,
+`ADD`/`ADDQ`, `SUB`/`SUBQ`, `CMP`/`CMPQ`, `JR`/`JUMP` with their conditions and
+delay slot, `LOAD` and `STORE` long (a store of 0 to `G_CTRL` is the stop),
+`NOP` and `MOVE PC`. Every other opcode faults `JW_FAULT_UNSUPPORTED_OPCODE`
+as the GPU. The GPU's register
+route covers the control registers and local RAM; the matrix, modulo and divide
+registers are refused from the GPU. Cases the manuals leave open follow
+[written choices](native-contract.md#policy-and-open-cases) or fault. A DSP program can also take the
 [sound interrupt](native-contract.md#sound-interrupt) and produce the serial
 audio itself. Profile 5 plays `0xF1A14C` on the left and `0xF1A148` on the
 right, a reading of the manuals that is not checked on hardware. Profile 5 serial
@@ -108,7 +117,10 @@ audio follows the NTSC system clock of 26,590,906 Hz, a secondary-source value;
 profiles 1 to 4 keep the software rate. See the
 [profile 5 serial clock](av-diagnostic.md#profile-5-serial-clock).
 
-**Not supported:** GPU and blitter behavior, DSP interrupt sources other than
+**Not supported:** the six GPU-only opcodes (`SAT8`, `SAT16`, `LOADP`, `STOREP`,
+`SAT24`, `PACK`/`UNPACK`), every other GPU opcode not in the 15-instruction
+subset, the GPU matrix and divide register route, GPU interrupts, GPU
+single-step, blitter behavior, external-RAM execution, DSP interrupt sources other than
 the sound interrupt, DSP timers, the DSP wave table ROM, DSP timing, interrupt arbitration or bus stalls, background color outside the profile-5 BGEN fill, and
 physical audio or video accuracy. Profile 5's one-value STOP fill does not model the general
 background generator. Its programmed VI values and field rollover are software
@@ -119,16 +131,16 @@ clock checks, not physical raster qualification; see the [profile-5 contract](na
 The CPU is partial.
 
 <!-- jw:cpu-summary:begin -->
-The partial CPU decoder accepts 29,556 of the 65,536 opcode words on profiles 2 and 3 (29,553 legal and 3 privileged), 2,733 on profile 1 and 30,117 on profile 4 (30,043 legal and 74 privileged), which is 561 more than profiles 2 and 3.
-The Programmer's Reference Manual defines 16,259 further legal or privileged words for the plain MC68000 that profiles 2 and 3 do not accept; they are unimplemented and fault there, and profile 4 implements 561 of them.
+The partial CPU decoder accepts 29,766 of the 65,536 opcode words on profiles 2 and 3 (29,763 legal and 3 privileged), 2,733 on profile 1 and 30,327 on profile 4 (30,253 legal and 74 privileged), which is 561 more than profiles 2 and 3.
+The Programmer's Reference Manual defines 16,049 further legal or privileged words for the plain MC68000 that profiles 2 and 3 do not accept; they are unimplemented and fault there, and profile 4 implements 561 of them.
 The other 19,721 words are illegal (11,529), line-A (4,096) or line-F (4,096) and fault too on profiles 1 to 3.
 On profiles 1 to 3 every word that is not accepted faults with `JW_FAULT_UNSUPPORTED_OPCODE` and changes nothing but the fault record.
 
 On profile 4 the 11,529 illegal words raise vector 4, the 4,096 line-A words vector 10 and the 4,096 line-F words vector 11, and in user mode each of the 75 privileged words raises vector 8.
-The 15,698 legal or privileged words it does not accept in supervisor mode, RESET among them, still fault with `JW_FAULT_UNSUPPORTED_OPCODE` and change nothing but the fault record.
+The 15,488 legal or privileged words it does not accept in supervisor mode, RESET among them, still fault with `JW_FAULT_UNSUPPORTED_OPCODE` and change nothing but the fault record.
 The 561 words it adds are covered by 35 form rows of `tests/cpu_exceptions.h` besides 7 rows for the exception classes, and each added word matches exactly one form row.
 
-The accepted set is covered by 834 form rows: 85 pairs of `tests/cpu_pairs.h` and 749 further rows, of which 506 carry a pinned corpus case and 451 a hand-derived vector.
+The accepted set is covered by 841 form rows: 85 pairs of `tests/cpu_pairs.h` and 756 further rows, of which 508 carry a pinned corpus case and 458 a hand-derived vector.
 Every accepted word matches a row, every row matches an accepted word, and the classification is the manual-derived table described under Opcode classification in the native contract.
 
 Not-implemented instructions, meaning manual instruction names with at least one legal or privileged word that is not accepted (an instruction listed here may still be partly implemented): ADD, ADDA, ADDI, ANDI to SR, Bcc, CHK, CMP, CMPA, CMPI, CMPM, DBcc, DIVU, EORI to SR, JSR, MOVE, MOVE USP, MOVE from SR, MOVE to SR, MOVEM, MULU, NEG, ORI to SR, PEA, RESET, SUB, SUBA, SUBI, SUBQ, TRAP.

@@ -31,6 +31,18 @@ static const row accepted[] = {
     {"move.l #0,D_CTRL", L(UINT32_C(0xf1a114), UINT32_C(0)), 0x2704},
 };
 
+/* The palette is present on every profile, so the diagnostic-profile refusal
+ * that applies to the development-only devices above does not apply here. A
+ * 32-bit write to the 16-bit palette is two word writes at the measured base
+ * address: the high word to the first entry and the low word to the second.
+ * MOVE.L sets N and Z from the longword and clears V and C. */
+static const row accepted_palette[] = {
+    {"move.l #$12345678,$F00400", {0x23fc, 0x1234, 0x5678, 0x00f0, 0x0400}, 5, 0, UINT32_C(0xf00400), 0x2700},
+    /* The second word at the last entry wraps to entry zero, the mirror the
+     * write branch implements. */
+    {"move.l #$12345678,$F005FE", {0x23fc, 0x1234, 0x5678, 0x00f0, 0x05fe}, 5, 0, UINT32_C(0xf005fe), 0x2700},
+};
+
 static const row refused[] = {
     {"move.l #0,BG", L(UINT32_C(0xf00058), UINT32_C(0)), 0},
     {"move.w #0,G_CTRL", W(UINT32_C(0xf02114), 0), 0},
@@ -39,6 +51,14 @@ static const row refused[] = {
     {"move.l #1,D_CTRL", L(UINT32_C(0xf1a114), UINT32_C(1)), 0},
     {"move.l #$80000000,G_CTRL", L(UINT32_C(0xf02114), UINT32_C(0x80000000)), 0},
     {"move.l #$80000000,D_CTRL", L(UINT32_C(0xf1a114), UINT32_C(0x80000000)), 0},
+    /* A byte write to the palette stays refused: the device is word-wide and
+     * the measured long form is the only wider access it accepts. */
+    {"move.b #0,$F00400", {0x13fc, 0x0000, 0x00f0, 0x0400}, 4, 0, UINT32_C(0xf00400), 0},
+    /* The long form needs an even base word with room for the second word: a
+     * write at the last word would run past the palette and an odd address is
+     * not a word cycle, so both fault before any entry changes. */
+    {"move.l #0,$F007FE", L(UINT32_C(0xf007fe), UINT32_C(0)), 0},
+    {"move.l #0,$F00401", L(UINT32_C(0xf00401), UINT32_C(0)), 0},
     {"move.w #0,$F00056", W(UINT32_C(0xf00056), 0), 0},
     {"move.w #0,$F0005A", W(UINT32_C(0xf0005a), 0), 0},
     {"move.l #0,$F02110", L(UINT32_C(0xf02110), UINT32_C(0)), 0},
@@ -51,6 +71,13 @@ static const row refused[] = {
     {"move.w BG,D0", {0x3039, 0x00f0, 0x0058}, 3, 0, UINT32_C(0xf00058), 0},
     {"move.l G_CTRL,D0", {0x2039, 0x00f0, 0x2114}, 3, 0, UINT32_C(0xf02114), 0},
     {"move.l D_CTRL,D0", {0x2039, 0x00f1, 0xa114}, 3, 0, UINT32_C(0xf1a114), 0},
+};
+
+/* The palette words an accepted long write stores: the high word at the base
+ * address and the low word at the next entry. */
+static struct { uint32_t address; uint16_t word[2]; } palette_writes[] = {
+    {UINT32_C(0xf00400), {0x1234, 0x5678}},
+    {UINT32_C(0xf005fe), {0x1234, 0x5678}},
 };
 
 static void put_be32(uint8_t *out, uint32_t value)
@@ -94,6 +121,7 @@ static int check(const row *r, uint32_t profile, int accept)
     jw_advance_result result;
     jw_machine *machine = prepare(r, profile), *expected = malloc(sizeof(*expected));
     jw_status status;
+    size_t i;
     int ok = 0;
     if (!machine || !expected) goto done;
     memcpy(expected, machine, sizeof(*expected));
@@ -104,6 +132,13 @@ static int check(const row *r, uint32_t profile, int accept)
         ++expected->state.total_steps;
         ++expected->state.retired_instructions;
         ++expected->state.virtual_ticks;
+        for (i = 0; i < sizeof(palette_writes) / sizeof(palette_writes[0]); ++i) {
+            if (palette_writes[i].address != r->address) continue;
+            expected->devices.palette[((r->address - UINT32_C(0xf00400)) & 0x1ff) / 2] =
+                palette_writes[i].word[0];
+            expected->devices.palette[((r->address + 2 - UINT32_C(0xf00400)) & 0x1ff) / 2] =
+                palette_writes[i].word[1];
+        }
         ok = status == JW_OK && result.actual_steps == 1 && same_machine(expected, machine);
     } else {
         expected->state.fault = JW_FAULT_ADDRESS;
@@ -126,18 +161,104 @@ done:
     return ok;
 }
 
-int main(void)
+/* The measured stop 4 reached the palette through the shared move_step path,
+ * not the MOVE.L #imm,abs.l special case. The setup writes a long to RAM and
+ * loads A0 with its address and A1 with the palette base; the measured
+ * MOVE.L (A0)+,(A1)+ then post-increments both registers by four. `high` and
+ * `low` are the two palette words the write must leave, so a wrong expectation
+ * (the negative control) fails. */
+static int check_move_step_palette(uint32_t profile, uint16_t high, uint16_t low)
+{
+    static const uint16_t program[] = {
+        0x23fc, 0x1234, 0x5678, 0x0000, 0x1800, /* move.l #$12345678,$1800 */
+        0x41f9, 0x0000, 0x1800,                 /* lea $1800,A0 */
+        0x43f9, 0x00f0, 0x0400,                 /* lea $F00400,A1 */
+        0x22d8,                                 /* move.l (A0)+,(A1)+ */
+    };
+    uint8_t image[32 + sizeof(program)] = {'J', 'G', 'D', '1', 0, 1, 0, 32};
+    jw_config config = {JW_API_VERSION, profile};
+    jw_input input = {{0, 0}};
+    jw_advance_result result;
+    jw_machine *machine = NULL, *expected = NULL;
+    size_t i;
+    int ok = 0;
+    put_be32(image + 8, profile);
+    put_be32(image + 12, ORIGIN);
+    put_be32(image + 16, ORIGIN);
+    put_be32(image + 20, UINT32_C(0x200000));
+    put_be32(image + 24, (uint32_t)sizeof(program));
+    for (i = 0; i < sizeof(program) / sizeof(program[0]); ++i) {
+        image[32 + 2 * i] = (uint8_t)(program[i] >> 8);
+        image[33 + 2 * i] = (uint8_t)program[i];
+    }
+    if (jw_machine_create(&config, &machine) != JW_OK ||
+        jw_machine_load(machine, image, 32 + sizeof(program)) != JW_OK ||
+        jw_machine_advance(machine, 3, &input, &result) != JW_OK ||
+        result.actual_steps != 3)
+        goto done;
+    expected = malloc(sizeof(*expected));
+    if (!expected) goto done;
+    memcpy(expected, machine, sizeof(*expected));
+    expected->state.pc = ORIGIN + (uint32_t)sizeof(program);
+    expected->state.sr = 0x2700;
+    expected->state.a[0] = UINT32_C(0x1804);
+    expected->state.a[1] = UINT32_C(0xf00404);
+    expected->devices.palette[0] = high;
+    expected->devices.palette[1] = low;
+    ++expected->state.total_steps;
+    ++expected->state.retired_instructions;
+    ++expected->state.virtual_ticks;
+    ok = jw_machine_advance(machine, 1, &input, &result) == JW_OK &&
+         result.actual_steps == 1 && same_machine(expected, machine);
+    if (!ok)
+        fprintf(stderr, "profile %u: move.l (A0)+,(A1)+ was not accepted (fault %d at $%06X, pc $%06X, sr $%04X)\n",
+                (unsigned)profile, machine ? (int)machine->state.fault : -1,
+                machine ? (unsigned)machine->state.fault_address : 0u,
+                machine ? (unsigned)machine->state.pc : 0u,
+                machine ? (unsigned)machine->state.sr : 0u);
+done:
+    jw_machine_destroy(machine);
+    free(expected);
+    return ok;
+}
+
+int main(int argc, char **argv)
 {
     uint32_t profile;
     size_t i;
     int failed = 0;
+    if (argc == 2 && !strcmp(argv[1], "--wrong-palette-long")) {
+        /* The accepted long palette write against a wrong expectation: an
+         * implementation that stores only the low word loses the high word at
+         * the first entry. The correct expectation must hold on profiles 2 and
+         * 3 first, and the wrong one must not. */
+        const row *found = &accepted_palette[0];
+        if (!check(found, 2, 1) || !check(found, 3, 1)) return 2;
+        if (!check_move_step_palette(2, 0x1234, 0x5678) ||
+            !check_move_step_palette(3, 0x1234, 0x5678)) return 2;
+        palette_writes[0].word[0] = 0;
+        if (check(found, 2, 1) || check(found, 3, 1)) return 0;
+        if (check_move_step_palette(2, 0, 0x5678) ||
+            check_move_step_palette(3, 0, 0x5678)) return 0;
+        fprintf(stderr, "wrong_expectation: palette-long\n");
+        return 1;
+    }
     for (profile = 2; profile <= 4; ++profile) {
         for (i = 0; i < sizeof(accepted) / sizeof(accepted[0]); ++i)
             failed |= !check(&accepted[i], profile, 1);
+        for (i = 0; i < sizeof(accepted_palette) / sizeof(accepted_palette[0]); ++i)
+            failed |= !check(&accepted_palette[i], profile, 1);
+        failed |= !check_move_step_palette(profile, 0x1234, 0x5678);
         for (i = 0; i < sizeof(refused) / sizeof(refused[0]); ++i)
             failed |= !check(&refused[i], profile, 0);
     }
     for (i = 0; i < sizeof(accepted) / sizeof(accepted[0]); ++i)
         failed |= !check(&accepted[i], 1, 0);
+    /* Profile 1's diagnostic decoder accepts the immediate long form but not
+     * LEA or postincrement, so the measured move_step path runs only on
+     * profiles 2 to 4. The palette itself is present on every profile, so the
+     * immediate long rows pin its acceptance on profile 1 too. */
+    for (i = 0; i < sizeof(accepted_palette) / sizeof(accepted_palette[0]); ++i)
+        failed |= !check(&accepted_palette[i], 1, 1);
     return failed;
 }

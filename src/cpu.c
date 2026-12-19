@@ -146,7 +146,7 @@ static const struct { uint8_t size, source, destination, a7; } moves[] = {
     {4,EA_AN,EA_IND,1}, {4,EA_AN,EA_POST,1}, {4,EA_AN,EA_PRE,1}, {4,EA_AN,EA_DISP,1},
     {4,EA_IND,EA_AN,1}, {4,EA_POST,EA_AN,1}, {4,EA_DISP,EA_AN,1}, {4,EA_INDEX,EA_AN,1}, {4,EA_PCDISP,EA_AN,1},
     {4,EA_DISP,EA_PRE,1}, {4,EA_DISP,EA_DISP,1},
-    {4,EA_POST,EA_POST,1},
+    {4,EA_POST,EA_POST,1}, {4,EA_POST,EA_DISP,1},
     {4,EA_DN,EA_AN,1}, {4,EA_AN,EA_AN,1},
     /* The other MOVEA sources (PRM section 4 "MOVEA"). */
     {4,EA_PRE,EA_AN,1}, {4,EA_ABSW,EA_AN,1}, {4,EA_ABSL,EA_AN,1}, {4,EA_PCINDEX,EA_AN,1},
@@ -284,6 +284,27 @@ static int movem_pop(const jw_machine *m, jw_state *s, uint32_t mask, uint32_t b
     if (postincrement) *address_register(s,base)=cursor;
     return 1;
 }
+/* MOVEM.W/L registers to d16(An). The mask runs from D0 (bit 0) to A7 (bit 15)
+ * at increasing addresses, the opposite of movem_push. The base register keeps
+ * its initial value: only the cursor advances, and it is not written back. A
+ * word transfer stores the low half of each register. Every transfer requires
+ * RAM. */
+static int movem_store(jw_state *s, uint32_t mask, uint32_t start, uint32_t size,
+                       uint32_t *address, jw_writes *writes)
+{
+    uint32_t cursor=start,i;
+    for (i=0;i<16;++i) {
+        uint32_t v;
+        if (!(mask&(1u<<i))) continue;
+        *address=cursor;
+        if (!mem_extent(cursor,size)) return -1;
+        v=i<8 ? s->d[i] : *address_register(s,i-8);
+        if (size==2) v&=0xffffu;
+        jw_writes_add(writes,cursor,size,v);
+        cursor+=size;
+    }
+    return 1;
+}
 /* <ea>,Rn forms. `opcode` is the line and operation mode; bit n of `modes`
  * accepts source mode n. */
 static const struct { uint16_t opcode; uint8_t modes; } register_forms[] = {
@@ -291,7 +312,7 @@ static const struct { uint16_t opcode; uint8_t modes; } register_forms[] = {
     {0xd040,1<<EA_DN|1<<EA_DISP},                                   /* ADD.W */
     {0xd080,1<<EA_DN|1<<EA_AN|1<<EA_IND|1<<EA_DISP},               /* ADD.L */
     {0xd1c0,1<<EA_DN|1<<EA_AN},                                    /* ADDA.L */
-    {0x9000,1<<EA_DN},                                             /* SUB.B */
+    {0x9000,1<<EA_DN|1<<EA_DISP},                                  /* SUB.B */
     {0x9040,1<<EA_POST},                                           /* SUB.W */
     {0x9080,1<<EA_DN|1<<EA_AN},                                    /* SUB.L */
     {0x91c0,1<<EA_DN|1<<EA_AN},                                    /* SUBA.L */
@@ -350,6 +371,18 @@ static int register_step(const jw_machine *m, jw_state *s, uint32_t op,
         v=mem_read(m,*address,width);
         s->pc+=width;
         *address_register(s,n)+=width==2 ? sign_extend_word(v) : v;
+        return 1;
+    }
+    /* ADD.W Dn,(An)+, PRM section 4 "ADD": the destination word is read
+     * through the bus, the source data register is added and the result is
+     * staged at the same address; An then steps by two. */
+    if (form==0xd140 && mode==EA_POST) {
+        const uint32_t mask=65535u;
+        *address=*address_register(s,r);
+        if (!jw_op_read(m,*address,2,&v,address)) return -1;
+        v=add_extend(s,s->d[n]&mask,v,mask);
+        if (!jw_op_write(writes,*address,2,v,address)) return -1;
+        *address_register(s,r)+=2;
         return 1;
     }
     /* The word forms and MULU/DIVU consume a word source. */
@@ -1005,6 +1038,17 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
                 movem_push(s,mask,r,(op&0x0040) ? 4u : 2u,address,writes);
         }
         if (moved<0) return -1;
+    } else if ((op&0xfff8)==0x48a8 || (op&0xfff8)==0x48e8) {
+        /* MOVEM.W/L regs,d16(An): the register list mask precedes the
+         * displacement and the base register keeps its value. Both extension
+         * words are read and validated before any write is staged. */
+        const uint32_t size=(op&0x0040) ? 4u : 2u;
+        uint32_t mask,start;
+        *address=pc+2;if (!mem_read_extent(m,*address,2)) return -1;
+        mask=mem_read(m,*address,2);
+        *address=pc+4;if (!mem_read_extent(m,*address,2)) return -1;
+        start=*address_register(s,r)+sign_extend_word(mem_read(m,*address,2));s->pc+=4;
+        if (movem_store(s,mask,start,size,address,writes)<0) return -1;
     } else if ((op&0xfff8)==0x4e90 || op==0x4eb9 || op==0x4eba) {
         /* JSR (An), abs.L and d16(PC): the target is taken before the push. */
         uint32_t target;
@@ -1033,9 +1077,11 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
     } else if (group==6) {
         uint32_t condition=(op>>8)&15,displacement=op&255;
         int taken, less = ((s->sr&8)!=0) != ((s->sr&2)!=0);
-        /* BPL and BMI have only their byte forms in this profile. */
-        if ((condition<2 || condition>7 || condition==6) && condition<12 &&
-            !((condition==10 || condition==11) && displacement)) return 0;
+        /* This arm returns 0 for conditions 0, 1, 6, 8 and 9: BRA and BNE
+         * fall through to the machine fallback, BSR is handled by the stack
+         * forms, and BVC and BVS stay unsupported. BPL and BMI accept both
+         * their byte and 16-bit displacement forms. */
+        if (condition<2 || condition==6 || condition==8 || condition==9) return 0;
         if (!displacement) {
             *address=pc+2;if (!mem_read_extent(m,*address,2)) return -1;
             displacement=mem_read(m,*address,2);

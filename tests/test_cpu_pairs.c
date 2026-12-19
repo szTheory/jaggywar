@@ -1321,7 +1321,6 @@ static const uint16_t unlisted[] = {
     0x4208, 0x4248, 0x4288, 0x423a, 0x427c, 0x42c0, /* CLR from modes outside data alterable */
     0x4890, 0x48d0,                  /* Unlisted MOVEM modes */
     0x4ea8, 0x4eb8,                 /* JSR d16(An) and abs.W */
-    0x6a00, 0x6b00,                 /* BPL.W, BMI.W */
     0x46c0, 0x40c0,                 /* other status-register moves */
     0xd1a0, 0x91a0,                 /* ADD.L and SUB.L Dn,-(An) */
     0xd150, 0xd1a8, 0xc180,         /* neighbours of ADDX, EXG and RTR */
@@ -1361,7 +1360,7 @@ static const failure failures[] = {
     {.name = "move.w #imm,-(A7) with an odd stack leaves A7", .words = {0x3f3c, 0x0001}, .regs = {{A7, 0x8001}},
      .fault = JW_FAULT_ADDRESS, .address = 0x7fff},
     {.name = "move.l #imm,-(A0) into an unmapped device", .words = {0x213c, 0x0000, 0x0001},
-     .regs = {{A0, 0xf00404}}, .fault = JW_FAULT_ADDRESS, .address = 0xf00400},
+     .regs = {{A0, 0xf00004}}, .fault = JW_FAULT_ADDRESS, .address = 0xf00000},
     {.name = "subq.w #1,(A0)+ on a device register leaves A0", .words = {0x5358}, .regs = {{A0, 0xf00400}},
      .fault = JW_FAULT_ADDRESS, .address = 0xf00400},
     {.name = "addq.w #1,abs.w to an odd address", .words = {0x5278, 0x1801},

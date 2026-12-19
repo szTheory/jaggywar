@@ -24,6 +24,10 @@ void jw_devices_reset(jw_machine *machine)
 {
     memset(&machine->devices,0,sizeof(machine->devices));
     memset(&machine->dsp,0,sizeof(machine->dsp));
+    /* The GPU instance is zeroed whole before it is tagged, so a reset machine
+     * and a freshly loaded one agree byte for byte. */
+    memset(&machine->gpu,0,sizeof(machine->gpu));
+    machine->gpu.variant = JW_RISC_GPU;
 }
 
 /* The opt-in handoff stores the TOM startup timing words. A longword on the
@@ -103,6 +107,23 @@ int jw_devices_read(const jw_machine *machine,const jw_state *candidate,uint32_t
     if(width==4 && address==JW_DSP_CTRL_ADDRESS && machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM) {
         *value=0x2000u|machine->dsp.latch<<7|machine->dsp.go;return 1;
     }
+    /* TRM rev. 8 pp.60-61 "GPU Control/Status Register": version 2 in bits
+     * 12-15 and the live GPUGO in bit 0. No other bit is modeled. */
+    if(width==4 && address==JW_GPU_CTRL_ADDRESS && machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM) {
+        *value=0x2000u|machine->gpu.go;return 1;
+    }
+    /* TRM rev. 8 "External CPU Access": the GPU local RAM is 16-bit read/write
+     * at 0xf03000. Offset 0 is the high half and offset 2 the low half, the
+     * order BIG_INSTR fetches in. A long read here is not the documented
+     * external view and stays refused. */
+    if(width==2 && !(address&1) && address>=JW_GPU_RAM_BASE &&
+       address-JW_GPU_RAM_BASE<4u*JW_GPU_RAM_WORDS &&
+       machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM) {
+        const uint32_t offset=address-JW_GPU_RAM_BASE;
+        const uint32_t word=machine->gpu.ram[offset/4u];
+        *value=(offset&2u) ? (word&0xffffu) : (word>>16);
+        return 1;
+    }
     /* A long read returns both JOYSTICK words in one value. Only the aligned
      * long is accepted; a long read at JOYBUTS stays refused. */
     if(width==4 && address==0xf14000) {
@@ -137,6 +158,23 @@ int jw_devices_writable(const jw_machine *machine,uint32_t address,uint32_t widt
             if(address==JW_DSP_FLAGS_ADDRESS) return idle && !value;
             if(address==JW_DSP_CTRL_ADDRESS) return idle && value<=1;
         }
+        /* The GPU's end, flags, program counter and control registers. The
+         * 68000 may set them only while the GPU is stopped; a 68000 G_CTRL
+         * write while running faults, because only the GPU clears GPUGO. */
+        if(width==4) {
+            const int idle=!machine->gpu.go;
+            if(address==JW_GPU_END_ADDRESS || address==JW_GPU_PC_ADDRESS) return idle;
+            if(address==JW_GPU_FLAGS_ADDRESS) return idle && !value;
+            if(address==JW_GPU_CTRL_ADDRESS) return idle && !(value & ~1u);
+        }
+        /* The GPU local RAM: the 32-bit write-only alias. A read, a narrower
+         * write and an unaligned write fall through to refusal. */
+        if(width==4 && !(address&3) && address>=JW_GPU_RAM_ALIAS &&
+           address-JW_GPU_RAM_ALIAS<4u*JW_GPU_RAM_WORDS) return 1;
+        /* The 16-bit external view at 0xf03000: even addresses only. The last
+         * word is 0xf03ffe; 0xf03fff and 0xf04000 are outside. */
+        if(width==2 && !(address&1) && address>=JW_GPU_RAM_BASE &&
+           address-JW_GPU_RAM_BASE<4u*JW_GPU_RAM_WORDS) return 1;
         if(machine->handoff) {
             if(address>=JW_TOM_TIMING_BASE && address<=JW_TOM_TIMING_LAST && !(address&1)) {
                 if(width==2) return timing_word_valid(&machine->devices,address,value);
@@ -147,10 +185,6 @@ int jw_devices_writable(const jw_machine *machine,uint32_t address,uint32_t widt
             if(width==2 && address==0xf00054) return value<=0x3ffu;
             if(width==4 && address==0xf0002a) return border_open && !(value&0xff00);
             if(width==4 && address==0xf00058) return !(value&0xffffu);
-            if(width==4 && address==0xf0210c) return 1;
-            /* TRM rev. 8 "GPU Flags Register": a zero long, discarded
-             * like the stop write to the control registers. */
-            if(width==4 && address==0xf02100) return !value;
         }
     }
     if(width==4 && (address==JW_LTXD_ADDRESS || address==JW_RTXD_ADDRESS)) {
@@ -183,6 +217,13 @@ int jw_devices_writable(const jw_machine *machine,uint32_t address,uint32_t widt
      * D_CTRL above. */
     if(width==4 && (address==0xf02114 || address==JW_DSP_CTRL_ADDRESS))
         return !value && jw_profile_lookup(machine->profile_id)->development;
+    /* The palette is a 16-bit device; a 32-bit write is two word cycles at the
+     * base address and the next entry, as the measured long write requires. A
+     * byte write and a long write that would run past the last word stay
+     * refused. The write branch mirrors these bounds so an unvalidated caller
+     * cannot split a long at $F007FE or an odd address and wrap its low word
+     * onto entry zero. */
+    if(width==4 && !(address&1) && address>=0xf00400 && address<=0xf007fc) return 1;
     if(width!=2) return 0;
     if(address==0xf00058) return jw_profile_lookup(machine->profile_id)->development;
     if(address==0xf00028) return value==0 || value==7;
@@ -217,7 +258,22 @@ void jw_devices_write(jw_machine *machine,jw_state *candidate,uint32_t address,u
         if(width==4) timing_word_write(&machine->devices,address+2,value&0xffffu);
     }
     else if(address==0xf00054) machine->devices.tom_heq=(uint16_t)value;
-    else if(address==0xf0210c) machine->devices.gpu_data_org=value;
+    else if(address==JW_GPU_END_ADDRESS) machine->gpu.data_org=value;
+    else if(address==JW_GPU_PC_ADDRESS) {
+        machine->gpu.pc=value;machine->gpu.pc_set=1;
+    }
+    else if(address==JW_GPU_FLAGS_ADDRESS) jw_risc_write_flags(&machine->gpu,0);
+    else if(address==JW_GPU_CTRL_ADDRESS) machine->gpu.go=value;
+    else if(width==2 && !(address&1) && address>=JW_GPU_RAM_BASE &&
+            address-JW_GPU_RAM_BASE<4u*JW_GPU_RAM_WORDS) {
+        const uint32_t offset=address-JW_GPU_RAM_BASE;
+        uint32_t *word=&machine->gpu.ram[offset/4u];
+        *word=(offset&2u) ? (*word&0xffff0000u)|(value&0xffffu)
+                          : (*word&0xffffu)|(value<<16);
+    }
+    else if(width==4 && !(address&3) && address>=JW_GPU_RAM_ALIAS &&
+            address-JW_GPU_RAM_ALIAS<4u*JW_GPU_RAM_WORDS)
+        machine->gpu.ram[(address-JW_GPU_RAM_ALIAS)/4u]=value;
     else if(address==JW_DSP_END_ADDRESS) machine->dsp.data_org=value;
     else if(address==JW_DSP_FLAGS_ADDRESS) /* Only zero: the latch stays. */
         machine->dsp.flags=machine->dsp.imask=machine->dsp.enable=machine->dsp.regpage=0;
@@ -225,8 +281,12 @@ void jw_devices_write(jw_machine *machine,jw_state *candidate,uint32_t address,u
     else if(address==JW_DSP_CTRL_ADDRESS) machine->dsp.go=value;
     else if(address>=JW_DSP_RAM_BASE && address-JW_DSP_RAM_BASE<4u*JW_DSP_RAM_WORDS)
         machine->dsp.ram[(address-JW_DSP_RAM_BASE)/4]=value;
-    else if(address>=0xf00400 && address<=0xf007fe)
-        machine->devices.palette[((address-0xf00400)&0x1ff)/2]=(uint16_t)value;
+    else if(address>=0xf00400 && address<=0xf007fe && !(address&1) &&
+            (width==2 || (width==4 && address<=0xf007fc))) {
+        const uint32_t index=((address-0xf00400)&0x1ff)/2;
+        machine->devices.palette[index]=(uint16_t)(width==4 ? value>>16 : value);
+        if(width==4) machine->devices.palette[(index+1)&0xff]=(uint16_t)value;
+    }
     else if(address==JW_LTXD_ADDRESS || address==JW_RTXD_ADDRESS) {
         uint32_t channel=address==JW_LTXD_ADDRESS ? 0u : 1u;
         machine->devices.tx[channel]=value&0xffffu;machine->devices.unconsumed[channel]=1;
@@ -356,10 +416,11 @@ static int render_field(jw_machine *machine,jw_advance_result *out)
 fail:
     s->fault=JW_FAULT_DEVICE;s->fault_pc=s->pc;s->fault_address=address;
     s->fault_opcode=s->fault_opcode_valid=0;
+    s->fault_processor=JW_PROCESSOR_68000;
     return 0;
 }
 int jw_devices_active(const jw_machine *machine)
-{ return machine->state.video_mode!=0 || machine->state.audio_mode!=0 || machine->dsp.go!=0; }
+{ return machine->state.video_mode!=0 || machine->state.audio_mode!=0 || machine->dsp.go!=0 || machine->gpu.go!=0; }
 static int16_t signed_word(uint32_t word)
 {
     int32_t value=word<32768 ? (int32_t)word : (int32_t)word-65536;
@@ -391,7 +452,8 @@ static int audio_tick(jw_machine *machine,jw_advance_result *out)
         const uint32_t denominator=system_clocked ? period : s->audio_divider+1;
         if(frame>=JW_MAX_AUDIO_FRAMES) {
             s->fault=JW_FAULT_DEVICE;s->fault_pc=s->pc;s->fault_address=0xf1a154;
-            s->fault_opcode=s->fault_opcode_valid=0;return 0;
+            s->fault_opcode=s->fault_opcode_valid=0;
+            s->fault_processor=JW_PROCESSOR_68000;return 0;
         }
         after-=period; /* The remainder carries into the next pair. */
         if(s->audio_mode&(JW_SMODE_FALLING|JW_SMODE_EVERYWORD)) machine->dsp.latch=1;

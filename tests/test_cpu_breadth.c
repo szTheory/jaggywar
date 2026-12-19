@@ -8,7 +8,9 @@
  *
  * usage: jw-test-cpu-breadth [--expect-wrong | --wrong-form | --wrong-divs | --wrong-tas | --wrong-shift |
  *                             --wrong-immediate-ea | --wrong-jsr-pc | --wrong-cmpw |
- *                             --wrong-movem-d16 | --drop-form | --partial-commit]
+ *                             --wrong-movem-d16 | --wrong-movem-store | --wrong-bcc-word |
+ *                             --wrong-move-post-disp | --wrong-add-post | --wrong-subb-d16 |
+ *                             --drop-form | --partial-commit]
  *        jw-test-cpu-breadth --audit [--source-dir DIR] [--build-dir DIR]
  *                            [--drop-flag | --duplicate-row | --hide-vector | --drop-digest |
  *                             --wrong-figure | --structure-only | --leave-pending |
@@ -1546,14 +1548,83 @@ static const row rows[] = {
     {.name = "movem.l 4(A0),D0: 0x12345678, A0 unchanged", .diagnostic = OPCODE,
      .words = {0x4ce8, 0x0004, 0x0001}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1006,
      .ram = {{0x1804, 4, 0x12345678}}, .regs_after = {{D0, 0x12345678}}},
+    /* MOVEM.W/L regs,d16(An), PRM section 4: the register list mask precedes
+     * the displacement, the mask runs D0 to A7 at increasing addresses, the base
+     * register keeps its value and the word form stores the low half of each
+     * register. */
+    {.name = "movem.w D0,4(A0): 0x3344 stored, A0 unchanged", .diagnostic = OPCODE,
+     .words = {0x48a8, 0x0001, 0x0004}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1006,
+     .ram_after = {{0x1804, 2, 0x3344}}},
+    /* A full word mask stores D0 through A7 at increasing addresses: the
+     * control-mode order and the 16-write bound. */
+    {.name = "movem.w full mask: D0 at 0x1800 through A7 at 0x181e", .diagnostic = OPCODE,
+     .words = {0x48a8, 0xffff, 0x0000}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1006,
+     .ram_after = {{0x1800, 2, 0x3344}, {0x1802, 2, 0x7788}, {0x1804, 2, 0xbbcc}, {0x1806, 2, 0x0003},
+                   {0x1808, 2, 0xff00}, {0x180a, 2, 0xfffe}, {0x180c, 2, 0x0000}, {0x180e, 2, 0x8000},
+                   {0x1810, 2, 0x1800}, {0x1812, 2, 0x1900}, {0x1814, 2, 0x1a00}, {0x1816, 2, 0x1b00},
+                   {0x1818, 2, 0x1c00}, {0x181a, 2, 0x1d00}, {0x181c, 2, 0x1e00}, {0x181e, 2, 0x8000}}},
+    /* A base register in the list stores its initial value and is not updated.
+     * The low three bits of the opcode name the base, so 0x48a9 is A1. */
+    {.name = "movem.w D0/A1,0(A1): A1 stores 0x1900 at 0x1902 and stays 0x1900", .diagnostic = OPCODE,
+     .words = {0x48a9, 0x0201, 0x0000}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1006,
+     .regs = {{A1, 0x1900}},
+     .ram_after = {{0x1900, 2, 0x3344}, {0x1902, 2, 0x1900}}},
+    /* A zero mask stages no write and retires. */
+    {.name = "movem.w empty mask: no write, PC 0x1006", .diagnostic = OPCODE,
+     .words = {0x48a8, 0x0000, 0x0000}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1006},
+    /* The long form stores all 32 bits and advances by 4 per register. */
+    {.name = "movem.l D0/A7,2(A0): 0x11223344 at 0x1802 and 0x00008000 at 0x1806", .diagnostic = OPCODE,
+     .words = {0x48e8, 0x8001, 0x0002}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1006,
+     .ram_after = {{0x1802, 4, 0x11223344}, {0x1806, 4, 0x00008000}}},
+    /* MOVE.L (A7)+,d16(A4), PRM section 4 MOVE: the source is read and A7
+     * steps by four, then the destination displacement word forms A4+4. The
+     * base register keeps its value and N comes from the longword. */
+    {.name = "move.l (A7)+,4(A4): longword to 0x1c04 and A7 advances", .diagnostic = OPCODE,
+     .words = {0x295f, 0x0004}, .sr = 0x271f, .sr_after = 0x2718, .pc_after = 0x1004,
+     .ram = {{0x8000, 4, 0x89abcdef}},
+     .ram_after = {{0x1c04, 4, 0x89abcdef}}, .regs_after = {{A7, 0x8004}}},
+    /* ADD.W Dn,(An)+, PRM section 4 ADD: the destination word is read, the
+     * source register is added and the result is staged at the same address;
+     * A1 then steps by two. N and V come from the word result. */
+    {.name = "add.w D0,(A1)+: 0x7fff+1 writes 0x8000 and A1 advances", .diagnostic = OPCODE,
+     .words = {0xd159}, .sr = 0x2700, .sr_after = 0x270a, .pc_after = 0x1002,
+     .regs = {{D0, 0x11227fff}}, .ram = {{0x1900, 2, 0x0001}},
+     .ram_after = {{0x1900, 2, 0x8000}}, .regs_after = {{A1, 0x1902}}},
+    /* SUB.B d16(An),Dn, PRM section 4 SUB: the displacement word forms A4+4,
+     * the source byte is read there and subtracted from D0's low byte. The
+     * borrow sets X and C, N comes from the result and only the low byte of D0
+     * changes. */
+    {.name = "sub.b d16(A4),D0: 0x44-0x50 borrows and writes 0xf4", .diagnostic = OPCODE,
+     .words = {0x902c, 0x0004}, .sr = 0x2700, .sr_after = 0x2719, .pc_after = 0x1004,
+     .ram = {{0x1c04, 1, 0x50}}, .regs_after = {{D0, 0x112233f4}}},
+    {.name = "sub.b d16(A4),D0: 0x44-0x44 sets Z and clears the borrow", .diagnostic = OPCODE,
+     .words = {0x902c, 0x0004}, .sr = 0x2700, .sr_after = 0x2704, .pc_after = 0x1004,
+     .ram = {{0x1c04, 1, 0x44}}, .regs_after = {{D0, 0x11223300}}},
+    {.name = "sub.b d16(A4),D0: 0x80-0x01 overflows into 0x7f", .diagnostic = OPCODE,
+     .words = {0x902c, 0x0004}, .sr = 0x2700, .sr_after = 0x2702, .pc_after = 0x1004,
+     .regs = {{D0, 0x11223380}}, .ram = {{0x1c04, 1, 0x01}}, .regs_after = {{D0, 0x1122337f}}},
+    /* BPL.W and BMI.W, PRM section 4 Bcc: the 16-bit displacement follows the
+     * opcode word (the byte form has a non-zero low byte). N is the only
+     * condition used, the flags are unchanged, and a not-taken branch resumes
+     * after the displacement word. */
+    {.name = "bmi.w taken: N set branches to 0x1012", .diagnostic = OPCODE,
+     .words = {0x6b00, 0x0010}, .sr = 0x2708, .sr_after = 0x2708, .pc_after = 0x1012},
+    {.name = "bmi.w not taken: N clear resumes at 0x1004", .diagnostic = OPCODE,
+     .words = {0x6b00, 0x0010}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1004},
+    {.name = "bpl.w taken: N clear branches to 0x1012", .diagnostic = OPCODE,
+     .words = {0x6a00, 0x0010}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1012},
+    {.name = "bpl.w not taken: N set resumes at 0x1004", .diagnostic = OPCODE,
+     .words = {0x6a00, 0x0010}, .sr = 0x2708, .sr_after = 0x2708, .pc_after = 0x1004},
 };
 
 /* Near misses that must fault in every profile: EXT accepts only the register
  * form, so the other effective-address codes of these opcodes stay refused (the
- * address-register code is invalid and the memory codes belong to MOVEM). */
+ * address-register code is invalid and the memory codes belong to MOVEM). The
+ * MOVEM displacement store forms are implemented; the remaining (An) forms
+ * stay refused. */
 static const uint16_t unlisted[] = {
     0x4888, 0x48c8,                 /* An codes of EXT.W and EXT.L */
-    0x48a8, 0x48e8, 0x48d0, 0x4890, /* MOVEM d16(An) and (An) forms */
+    0x48d0, 0x4890,                 /* MOVEM (An) forms */
     0x4e60, 0x4e74,                 /* MOVE USP, RTD: neighbours of RTR and LINK */
     0xc180, 0xd1a0, 0x91a8,         /* the unlisted ADDX, SUBX and EXG opmodes */
     0x027c, 0x007c, 0x0a7c, 0x0a3d, /* the SR immediates and an unlisted immediate form */
@@ -1571,6 +1642,12 @@ static const uint16_t unlisted[] = {
 
 /* A part-way failure commits nothing and reports the first failing address. */
 static const failure failures[] = {
+    /* The first word write is inside the arena and the second is not, so the
+     * whole store must commit nothing. */
+    {.name = "movem.w whose second write is outside RAM", .words = {0x48a8, 0x0003, 0x0000},
+     .regs = {{A0, 0x1ffffe}}, .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "movem.l whose second write is outside RAM", .words = {0x48e8, 0x0003, 0x0000},
+     .regs = {{A0, 0x1ffffc}}, .fault = JW_FAULT_ADDRESS, .address = 0x200000},
     {.name = "ext.w whose successor is outside RAM", .words = {0x4880}, .pc = 0x1ffffe,
      .fault = JW_FAULT_ADDRESS, .address = 0x200000},
     {.name = "ext.l whose successor is outside RAM", .words = {0x48c0}, .pc = 0x1ffffe,
@@ -1786,6 +1863,14 @@ static const failure failures[] = {
      .fault = JW_FAULT_ADDRESS, .address = 0x200000},
     {.name = "roxl.w D1,D0 whose successor is outside RAM", .words = {0xe370}, .pc = 0x1ffffe,
      .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    /* SUB.B d16(An),Dn reaches its source through the shared register_step
+     * displacement path: the extension word is fetched and the operand read
+     * before anything commits, so either failure faults at the instruction and
+     * changes nothing. */
+    {.name = "sub.b d16(A0),D0 whose extension word is outside RAM", .words = {0x9028}, .pc = 0x1ffffe,
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "sub.b d16(A4),D0 whose operand is outside RAM", .words = {0x902c, 0x0000},
+     .regs = {{A4, 0x200000}}, .fault = JW_FAULT_ADDRESS, .address = 0x200000},
 };
 
 /* True when `post` equals `before` apart from the fault record. */
@@ -1986,6 +2071,153 @@ static int wrong_movem_d16(jw_machine *m, jw_machine *before)
     checked.regs_after[2].value = 0x00001808;
     if (!run_row(m, before, &checked, 2) || !run_row(m, before, &checked, 3)) return 0;
     fprintf(stderr, "wrong_expectation: movem-d16\n");
+    return 1;
+}
+
+/* The MOVEM store rows against three planted-wrong expectations: the mask order
+ * reversed to the predecrement A7-to-D0 order, the displacement and mask read
+ * in the wrong order, and the base register updated by a postincrement store.
+ * Each wrong row is the actual output of the mistake it names. The correct
+ * expectations must hold on profiles 2 and 3 first, and every wrong one must
+ * not. */
+static int wrong_movem_store(jw_machine *m, jw_machine *before)
+{
+    const row *word = NULL, *full = NULL, *long_row = NULL;
+    row checked;
+    size_t j;
+    unsigned i;
+    for (j = 0; j < sizeof(rows)/sizeof(rows[0]); ++j) {
+        if (rows[j].words[0] == 0x48a8 && rows[j].words[1] == 0x0001 && rows[j].words[2] == 0x0004)
+            word = &rows[j];
+        if (rows[j].words[0] == 0x48a8 && rows[j].words[1] == 0xffff) full = &rows[j];
+        if (rows[j].words[0] == 0x48e8) long_row = &rows[j];
+    }
+    if (!word || !full || !long_row) return 2;
+    for (uint32_t profile = 2; profile <= 3; ++profile)
+        if (run_row(m, before, word, profile) || run_row(m, before, full, profile) ||
+            run_row(m, before, long_row, profile)) return 2;
+    /* Mask order reversed: 0x1800 holds A7's 0x8000 and 0x181e D0's 0x3344. */
+    checked = *full;
+    for (i = 0; i < 16; ++i) checked.ram_after[i].value = full->ram_after[15-i].value;
+    if (!run_row(m, before, &checked, 2) || !run_row(m, before, &checked, 3)) return 0;
+    /* Displacement and mask swapped: an implementation that reads the
+     * displacement first takes the mask word 0x0002 as displacement 2 and the
+     * displacement word 0x0004 as the mask D2, which stores 0xbbcc at 0x1802.
+     * The correct expectation stores D1's 0x7788 at 0x1804. */
+    checked = *word;
+    checked.words[1] = 0x0002; checked.words[2] = 0x0004;
+    checked.ram_after[0].address = 0x1802; checked.ram_after[0].value = 0xbbcc;
+    if (!run_row(m, before, &checked, 2) || !run_row(m, before, &checked, 3)) return 0;
+    checked.ram_after[0].address = 0x1804; checked.ram_after[0].value = 0x7788;
+    if (run_row(m, before, &checked, 2) || run_row(m, before, &checked, 3)) return 2;
+    /* Base updated by a postincrement store: A0 ends at 0x1820. */
+    checked = *full;
+    checked.regs_after[0].reg = A0;
+    checked.regs_after[0].value = 0x1820;
+    if (!run_row(m, before, &checked, 2) || !run_row(m, before, &checked, 3)) return 0;
+    fprintf(stderr, "wrong_expectation: movem-store\n");
+    return 1;
+}
+
+/* The BMI.W row against a wrong expectation: N is set, so the branch is taken
+ * to 0x1012 and a not-taken 0x1004 must not match. The correct expectation
+ * must hold on profiles 2 and 3 first, and the wrong one must not. */
+static int wrong_bcc_word(jw_machine *m, jw_machine *before)
+{
+    const row *found = NULL;
+    row checked;
+    size_t j;
+    for (j = 0; j < sizeof(rows)/sizeof(rows[0]); ++j)
+        if (rows[j].words[0] == 0x6b00) { found = &rows[j]; break; }
+    if (!found) return 2;
+    checked = *found;
+    for (uint32_t profile = 2; profile <= 3; ++profile)
+        if (run_row(m, before, &checked, profile)) return 2;
+    checked.pc_after = 0x1004;
+    if (!run_row(m, before, &checked, 2) || !run_row(m, before, &checked, 3)) return 0;
+    fprintf(stderr, "wrong_expectation: bcc-word\n");
+    return 1;
+}
+
+/* The MOVE.L (An)+,d16(An) row against a wrong expectation: an implementation
+ * that treats the displacement destination as plain (An) consumes no extension
+ * word (PC 0x1002) and stores at A4 itself (0x1c00). The correct expectation
+ * must hold on profiles 2 and 3 first, and the wrong one must not. */
+static int wrong_move_post_disp(jw_machine *m, jw_machine *before)
+{
+    const row *found = NULL;
+    row checked;
+    size_t j;
+    for (j = 0; j < sizeof(rows)/sizeof(rows[0]); ++j)
+        if (rows[j].words[0] == 0x295f) { found = &rows[j]; break; }
+    if (!found) return 2;
+    checked = *found;
+    for (uint32_t profile = 2; profile <= 3; ++profile)
+        if (run_row(m, before, &checked, profile)) return 2;
+    checked.pc_after = 0x1002;
+    checked.ram_after[0].address = 0x1c00;
+    if (!run_row(m, before, &checked, 2) || !run_row(m, before, &checked, 3)) return 0;
+    fprintf(stderr, "wrong_expectation: move-post-disp\n");
+    return 1;
+}
+
+/* The ADD.W Dn,(An)+ row against a wrong expectation: an implementation that
+ * treats the postincrement destination as plain (An) leaves A1 at 0x1900
+ * instead of 0x1902. The correct expectation must hold on profiles 2 and 3
+ * first, and the wrong one must not. */
+static int wrong_add_post(jw_machine *m, jw_machine *before)
+{
+    const row *found = NULL;
+    row checked;
+    size_t j;
+    for (j = 0; j < sizeof(rows)/sizeof(rows[0]); ++j)
+        if (rows[j].words[0] == 0xd159) { found = &rows[j]; break; }
+    if (!found) return 2;
+    checked = *found;
+    for (uint32_t profile = 2; profile <= 3; ++profile)
+        if (run_row(m, before, &checked, profile)) return 2;
+    checked.regs_after[0].reg = 0;
+    checked.regs_after[0].value = 0;
+    if (!run_row(m, before, &checked, 2) || !run_row(m, before, &checked, 3)) return 0;
+    fprintf(stderr, "wrong_expectation: add-post\n");
+    return 1;
+}
+
+/* The SUB.B d16(A4),D0 row against two wrong expectations. An implementation
+ * that treats the displacement source as plain (An) consumes no extension word
+ * (PC 0x1002) and reads at A4 itself (0x1c00, zero), so D0 is unchanged and no
+ * flag is set. An implementation that subtracts the extension word 0x0004
+ * instead of the byte at A4+4 writes 0x40 and sets no flag. The correct
+ * expectation must hold on profiles 2 and 3 first, and neither wrong one may. */
+static int wrong_subb_d16(jw_machine *m, jw_machine *before)
+{
+    const row *found = NULL;
+    row checked;
+    size_t j;
+    for (j = 0; j < sizeof(rows)/sizeof(rows[0]); ++j)
+        if (rows[j].words[0] == 0x902c) { found = &rows[j]; break; }
+    if (!found) return 2;
+    checked = *found;
+    for (uint32_t profile = 2; profile <= 3; ++profile)
+        if (run_row(m, before, &checked, profile)) return 2;
+    /* (An) misread: no extension word consumed, the byte is read at A4
+     * (0x1c00, zero), so the low byte stays 0x44 and no flag is set. */
+    checked.pc_after = 0x1002;
+    checked.sr_after = 0x2700;
+    checked.regs_after[0].reg = D0;
+    checked.regs_after[0].value = 0x11223344;
+    memset(checked.ram_after, 0, sizeof(checked.ram_after));
+    if (!run_row(m, before, &checked, 2) || !run_row(m, before, &checked, 3)) return 0;
+    /* Extension-word misread: the extension word 0x0004 is subtracted instead
+     * of the byte at A4+4, so the low byte becomes 0x40 and no flag is set. */
+    checked = *found;
+    checked.pc_after = 0x1004;
+    checked.sr_after = 0x2700;
+    checked.regs_after[0].reg = D0;
+    checked.regs_after[0].value = 0x11223340;
+    memset(checked.ram_after, 0, sizeof(checked.ram_after));
+    if (!run_row(m, before, &checked, 2) || !run_row(m, before, &checked, 3)) return 0;
+    fprintf(stderr, "wrong_expectation: subb-d16\n");
     return 1;
 }
 
@@ -2515,11 +2747,17 @@ int main(int argc, char **argv)
     int wrong_jsr = argc == 2 && !strcmp(argv[1], "--wrong-jsr-pc");
     int wrong_cmpw_flag = argc == 2 && !strcmp(argv[1], "--wrong-cmpw");
     int wrong_movem = argc == 2 && !strcmp(argv[1], "--wrong-movem-d16");
+    int wrong_movem_store_flag = argc == 2 && !strcmp(argv[1], "--wrong-movem-store");
+    int wrong_bcc_word_flag = argc == 2 && !strcmp(argv[1], "--wrong-bcc-word");
+    int wrong_move_post_disp_flag = argc == 2 && !strcmp(argv[1], "--wrong-move-post-disp");
+    int wrong_add_post_flag = argc == 2 && !strcmp(argv[1], "--wrong-add-post");
+    int wrong_subb_d16_flag = argc == 2 && !strcmp(argv[1], "--wrong-subb-d16");
     int drop_form = argc == 2 && !strcmp(argv[1], "--drop-form");
     int dropped = -1;
     if (argc >= 2 && !strcmp(argv[1], "--audit")) return audit(argc, argv);
     CHECK(argc == 1 || expect_wrong || wrong_form || wrong_divs || wrong_tas || wrong_shift || drop_form || partial ||
-          wrong_immediate || wrong_jsr || wrong_cmpw_flag || wrong_movem);
+          wrong_immediate || wrong_jsr || wrong_cmpw_flag || wrong_movem || wrong_movem_store_flag ||
+          wrong_bcc_word_flag || wrong_move_post_disp_flag || wrong_add_post_flag || wrong_subb_d16_flag);
     other = malloc(sizeof(*other)); /* after the audit dispatch, which allocates its own */
     CHECK(other && jw_machine_create(&config, &m) == JW_OK);
     if (partial) return partial_commit(m, other);
@@ -2527,6 +2765,11 @@ int main(int argc, char **argv)
     if (wrong_jsr) return wrong_jsr_pc(m, other);
     if (wrong_cmpw_flag) return wrong_cmpw(m, other);
     if (wrong_movem) return wrong_movem_d16(m, other);
+    if (wrong_movem_store_flag) return wrong_movem_store(m, other);
+    if (wrong_bcc_word_flag) return wrong_bcc_word(m, other);
+    if (wrong_move_post_disp_flag) return wrong_move_post_disp(m, other);
+    if (wrong_add_post_flag) return wrong_add_post(m, other);
+    if (wrong_subb_d16_flag) return wrong_subb_d16(m, other);
     for (i = 0; i < sizeof(rows)/sizeof(rows[0]) && first_addx < 0; ++i)
         if (!strncmp(rows[i].name, "addx", 4)) first_addx = (int)i;
     CHECK(first_addx >= 0);

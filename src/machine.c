@@ -431,6 +431,7 @@ static int cpu_step(jw_machine *machine, const jw_input *input, int *timer_resta
     return 1;
 fail:
     machine->state.fault = fault;
+    machine->state.fault_processor = JW_PROCESSOR_68000;
     machine->state.fault_pc = pc;
     machine->state.fault_address = address;
     machine->state.fault_opcode = op;
@@ -452,6 +453,7 @@ static int interrupt_enter(jw_machine *machine)
     writes.eeprom_used = 0;
     if (!jw_exception_enter(machine, &next, &writes, &raised, &address)) {
         machine->state.fault = JW_FAULT_EXCEPTION_DELIVERY;
+        machine->state.fault_processor = JW_PROCESSOR_68000;
         machine->state.fault_pc = machine->state.pc;
         machine->state.fault_address = address;
         machine->state.fault_opcode = machine->state.fault_opcode_valid = 0;
@@ -479,6 +481,7 @@ static int interrupt_step(jw_machine *machine)
 fail:
     s->fault = JW_FAULT_ADDRESS; s->fault_pc = s->pc; s->fault_address = address;
     s->fault_opcode = s->fault_opcode_valid = 0;
+    s->fault_processor = JW_PROCESSOR_68000;
     return 0;
 }
 jw_status jw_machine_advance(jw_machine *machine, uint32_t steps, const jw_input *input, jw_advance_result *out)
@@ -521,10 +524,17 @@ jw_status jw_machine_advance(jw_machine *machine, uint32_t steps, const jw_input
                 machine->state.pads[0] = input->pads[0]; machine->state.pads[1] = input->pads[1];
                 ++machine->state.total_steps; ++machine->state.virtual_ticks;
                 ++out->actual_steps; ++out->virtual_ticks;
+                /* The GPU runs after the 68000 action, so a start written in
+                 * this step executes in it, and before the DSP. This order is
+                 * emulator policy. A GPU fault keeps the counted step and ticks
+                 * no device. */
+                if (machine->gpu.go && !jw_risc_run(machine, &machine->gpu)) {
+                    out->status = JW_GUEST_FAULT; out->stop_reason = JW_STOP_GUEST_FAULT; break;
+                }
                 /* The DSP runs after the 68000 action, so a start written in
                  * this step executes in it. This order is emulator policy. A
                  * DSP fault keeps the counted step and ticks no device. */
-                if (machine->dsp.go && !jw_dsp_run(machine)) {
+                if (machine->dsp.go && !jw_risc_run(machine, &machine->dsp)) {
                     out->status = JW_GUEST_FAULT; out->stop_reason = JW_STOP_GUEST_FAULT; break;
                 }
                 tom_tick(&machine->state.tom, timer_restarted);

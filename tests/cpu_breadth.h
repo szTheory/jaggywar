@@ -547,6 +547,13 @@ static const breadth_form breadth_forms[] = {
     {"cmpw d16(An),Dn", 0xf1f8, 0xb068, 2, "PRM CMP; word displacement source", FORM_VECTOR},
     {"movemw d16(An),regs", 0xfff8, 0x4ca8, 3, "PRM MOVEM; word displacement source", FORM_VECTOR},
     {"moveml d16(An),regs", 0xfff8, 0x4ce8, 3, "PRM MOVEM; long displacement source", FORM_VECTOR},
+    {"movemw regs,d16(An)", 0xfff8, 0x48a8, 3, "PRM MOVEM; corpus MOVEM.w", FORM_CORPUS | FORM_VECTOR},
+    {"moveml regs,d16(An)", 0xfff8, 0x48e8, 3, "PRM MOVEM; corpus MOVEM.l", FORM_CORPUS | FORM_VECTOR},
+    {"movel (An)+,d16(An)", 0xf1f8, 0x2158, 2, "PRM MOVE; hand vector", FORM_VECTOR},
+    {"addw Dn,(An)+", 0xf1f8, 0xd158, 1, "PRM ADD; hand vector", FORM_VECTOR},
+    {"bplw", 0xffff, 0x6a00, 2, "PRM Bcc; 16-bit displacement hand vector", FORM_VECTOR},
+    {"bmiw", 0xffff, 0x6b00, 2, "PRM Bcc; 16-bit displacement hand vector", FORM_VECTOR},
+    {"subb d16(An),Dn", 0xf1f8, 0x9028, 2, "PRM SUB; hand vector", FORM_VECTOR},
 };
 #define BREADTH_FORMS ((unsigned)(sizeof(breadth_forms)/sizeof(breadth_forms[0])))
 

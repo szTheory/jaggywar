@@ -3,6 +3,43 @@ cmake_minimum_required(VERSION 3.20)
 # PCM sample for sample, then prove the shift, swap and offset controls fail.
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/VerificationRun.cmake")
 
+function(field report key wanted label)
+  string(JSON value ERROR_VARIABLE error GET "${report}" "${key}")
+  if(error OR NOT "${value}" STREQUAL "${wanted}")
+    message(FATAL_ERROR "${label}: ${key}=${value}, wanted ${wanted}; ${error}")
+  endif()
+endfunction()
+
+# Both --wav failure paths share the "wav status" marker so a probe-mode
+# rejection is distinguishable from any unrelated fatal error.
+function(jw_check_wav_limit process_result report)
+  if(NOT process_result STREQUAL "4")
+    message(FATAL_ERROR "wav status limit: exit=${process_result}, wanted 4")
+  endif()
+  field("${report}" status limit_exceeded "wav status limit")
+  field("${report}" admitted ON "wav status limit")
+  field("${report}" executed ON "wav status limit")
+  field("${report}" wav_written OFF "wav status limit")
+endfunction()
+function(jw_check_wav_io process_result report)
+  if(NOT process_result STREQUAL "3")
+    message(FATAL_ERROR "wav status io: exit=${process_result}, wanted 3")
+  endif()
+  field("${report}" status io_error "wav status io")
+endfunction()
+
+# Probe mode re-enters this file with a planted report and must reject it. It
+# stays above the emitter so probe mode never needs JW_TEST_TOM or JW_TEST_WAV.
+if(DEFINED JW_WAV_PROBE_KIND)
+  file(READ "${JW_WAV_PROBE_REPORT}" report)
+  if(JW_WAV_PROBE_KIND STREQUAL "limit")
+    jw_check_wav_limit("${JW_PROCESS_RESULT}" "${report}")
+  else()
+    jw_check_wav_io("${JW_PROCESS_RESULT}" "${report}")
+  endif()
+  return()
+endif()
+
 # Receipts are guarded to <project>/build/, so the caller's JW_TEST_DIR must sit
 # under the build tree (the guard rejects anything else).
 file(MAKE_DIRECTORY "${JW_TEST_DIR}")
@@ -28,13 +65,6 @@ jw_write_receipt("${JW_TEST_DIR}/tone-capture.stderr.txt" "${errors}")
 if(NOT capture_result STREQUAL "0")
   message(FATAL_ERROR "tone headless capture failed: ${capture_result}; ${errors}")
 endif()
-
-function(field report key wanted label)
-  string(JSON value ERROR_VARIABLE error GET "${report}" "${key}")
-  if(error OR NOT "${value}" STREQUAL "${wanted}")
-    message(FATAL_ERROR "${label}: ${key}=${value}, wanted ${wanted}; ${error}")
-  endif()
-endfunction()
 
 field("${report}" status ok "tone capture")
 # The final advance call yields the 40th pair at the target; budget is equally
@@ -106,4 +136,85 @@ execute_process(COMMAND "${JW_CLI}" capture --profile 5 --content "${JW_TEST_DIR
   RESULT_VARIABLE usage_result OUTPUT_VARIABLE usage_report ERROR_VARIABLE usage_errors TIMEOUT 10)
 if(NOT usage_result STREQUAL "2" OR NOT usage_report MATCHES "usage_error")
   message(FATAL_ERROR "--wav --observe was not a usage error: ${usage_result}; ${usage_report}${usage_errors}")
+endif()
+
+# The accumulated-stream cap. A divider-0 fixture yields at the first audio
+# pair on every advance call, so the stream reaches JW_MAX_AUDIO_FRAMES
+# (15,626) at about 111k steps. --steps 1000000 equals JW_MAX_WORK_STEPS, so
+# admission passes and the stream cap in tools/headless.c is the path under
+# test; above the cap the other limit_exceeded shape would prove nothing.
+execute_process(COMMAND "${JW_CLI}" capture --profile 5 --content "${JW_TEST_DIR}/tone-div0.jgd"
+    --steps 1000000 --pad0 0 --pad1 0 --wav "${JW_TEST_DIR}/tone-limit.wav"
+  RESULT_VARIABLE limit_result OUTPUT_VARIABLE limit_report ERROR_VARIABLE limit_errors TIMEOUT 10)
+jw_write_receipt("${JW_TEST_DIR}/tone-limit-capture.json" "${limit_report}")
+jw_write_receipt("${JW_TEST_DIR}/tone-limit-capture.stderr.txt" "${limit_errors}")
+jw_check_wav_limit("${limit_result}" "${limit_report}")
+if(EXISTS "${JW_TEST_DIR}/tone-limit.wav")
+  message(FATAL_ERROR "accumulated-stream limit capture wrote a file")
+endif()
+
+# The same checker must reject a report whose process exit is correct but a
+# field is wrong, so each field predicate -- not the exit-code branch -- is the
+# predicate proven to reject.
+function(jw_probe_wav_rejected kind result json label)
+  set(path "${JW_TEST_DIR}/probe-${label}.json")
+  file(WRITE "${path}" "${json}")
+  execute_process(COMMAND "${CMAKE_COMMAND}" "-DJW_WAV_PROBE_KIND=${kind}"
+    "-DJW_WAV_PROBE_REPORT=${path}" "-DJW_PROCESS_RESULT=${result}"
+    -P "${CMAKE_CURRENT_LIST_FILE}" RESULT_VARIABLE checked OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 5)
+  if(NOT checked STREQUAL "1" OR NOT error MATCHES "wav status")
+    message(FATAL_ERROR "Planted-wrong ${label} was not rejected by its field predicate: ${checked}: ${output}${error}")
+  endif()
+endfunction()
+
+jw_probe_wav_rejected(limit 4
+  "{\"status\":\"ok\",\"admitted\":true,\"executed\":true,\"wav_written\":false}" limit-status)
+jw_probe_wav_rejected(limit 4
+  "{\"status\":\"limit_exceeded\",\"admitted\":false,\"executed\":true,\"wav_written\":false}" limit-admitted)
+jw_probe_wav_rejected(limit 4
+  "{\"status\":\"limit_exceeded\",\"admitted\":true,\"executed\":false,\"wav_written\":false}" limit-executed)
+jw_probe_wav_rejected(limit 4
+  "{\"status\":\"limit_exceeded\",\"admitted\":true,\"executed\":true,\"wav_written\":true}" limit-wav-written)
+
+# An existing directory as the --wav path makes write_wav's fopen("wb") fail.
+# Use the 40-pair target: a larger one trips the stream cap before the write.
+execute_process(COMMAND "${JW_CLI}" capture --profile 5 --content "${JW_TEST_DIR}/tone.jgd"
+    --steps ${steps} --pad0 0 --pad1 0 --wav "${JW_TEST_DIR}"
+  RESULT_VARIABLE io_result OUTPUT_VARIABLE io_report ERROR_VARIABLE io_errors TIMEOUT 10)
+jw_write_receipt("${JW_TEST_DIR}/tone-io-capture.json" "${io_report}")
+jw_write_receipt("${JW_TEST_DIR}/tone-io-capture.stderr.txt" "${io_errors}")
+jw_check_wav_io("${io_result}" "${io_report}")
+
+# Planted-wrong control for the io checker: correct exit, wrong status.
+jw_probe_wav_rejected(io 3 "{\"status\":\"ok\"}" io-status)
+
+# The cap boundary is exact. Divider 0 gives period 64 (64*(0+1)); after the
+# 252-step guest setup the machine advances 9 system clocks per step and a
+# development-profile advance yields at the first pair, so the 15,626th pair
+# completes at step 111,371 and every budget through 111,377 still returns
+# 15,626 frames. The 15,627th pair completes at step 111,378, the first budget
+# that trips the cap. write_wav accepts exactly 15,626 frames because its guard
+# is frames > cap.
+# Last budget that still completes the capped stream:
+execute_process(COMMAND "${JW_CLI}" capture --profile 5 --content "${JW_TEST_DIR}/tone-div0.jgd"
+    --steps 111377 --pad0 0 --pad1 0 --wav "${JW_TEST_DIR}/tone-boundary.wav"
+  RESULT_VARIABLE boundary_result OUTPUT_VARIABLE boundary_report ERROR_VARIABLE boundary_errors TIMEOUT 10)
+jw_write_receipt("${JW_TEST_DIR}/tone-boundary-capture.json" "${boundary_report}")
+jw_write_receipt("${JW_TEST_DIR}/tone-boundary-capture.stderr.txt" "${boundary_errors}")
+if(NOT boundary_result STREQUAL "0")
+  message(FATAL_ERROR "boundary capture failed: ${boundary_result}; ${boundary_errors}")
+endif()
+field("${boundary_report}" status ok "boundary capture")
+field("${boundary_report}" audio_frames 15626 "boundary capture")
+field("${boundary_report}" wav_written ON "boundary capture")
+
+# First budget whose next pair exceeds JW_MAX_AUDIO_FRAMES:
+execute_process(COMMAND "${JW_CLI}" capture --profile 5 --content "${JW_TEST_DIR}/tone-div0.jgd"
+    --steps 111378 --pad0 0 --pad1 0 --wav "${JW_TEST_DIR}/tone-trip.wav"
+  RESULT_VARIABLE trip_result OUTPUT_VARIABLE trip_report ERROR_VARIABLE trip_errors TIMEOUT 10)
+jw_write_receipt("${JW_TEST_DIR}/tone-trip-capture.json" "${trip_report}")
+jw_write_receipt("${JW_TEST_DIR}/tone-trip-capture.stderr.txt" "${trip_errors}")
+jw_check_wav_limit("${trip_result}" "${trip_report}")
+if(EXISTS "${JW_TEST_DIR}/tone-trip.wav")
+  message(FATAL_ERROR "cap-trip capture wrote a file")
 endif()

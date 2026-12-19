@@ -531,6 +531,72 @@ static int dsp_round_trip(uint32_t expected_sum)
     return 0;
 }
 
+/* GPU guests for profile 5. The 68000 loads the original nine-long program
+ * through the 32-bit alias, starts the GPU and reads the long it leaves at main
+ * RAM 0x2004. */
+static void emit_gpu_start(guest_image *g)
+{
+    static const uint32_t program[9]={
+        0x98012000,0x0000a422,0x98030007,0x00000062,0x98042004,
+        0x0000bc82,0x98052114,0x00f08c06,0xbca6e400};
+    uint32_t i;
+    for(i=0;i<9;i++) emit_move_long(g,program[i],0xf0b000+4*i);
+    emit_move_long(g,5,0x2000);                    /* input */
+    emit_move_long(g,0x00040004,0xf0210c);         /* G_END: BIG_INSTR both halves */
+    emit_move_long(g,0,0xf02100);                  /* G_FLAGS */
+    emit_move_long(g,0xf03000,0xf02110);           /* G_PC */
+    emit_move_long(g,1,0xf02114);                  /* G_CTRL: start */
+}
+
+/* The 68000 polls G_CTRL until the GPU has stopped itself. */
+static void build_gpu_polling(guest_image *g)
+{
+    emit_gpu_start(g);
+    emit_absolute(g,0x2039,0xf02114);              /* MOVE.L G_CTRL,D0 */
+    emit(g,0x0c80); emit(g,0); emit(g,0x2000);     /* CMPI.L #$2000,D0 */
+    emit(g,0x66f2);                                /* BNE.S back */
+    emit(g,0x4e72); emit(g,0x2700);                /* STOP #$2700 */
+    finish_image(g);
+}
+
+/* A fresh profile 5 machine, no cartridge handoff, run until it waits; return
+ * the long the GPU left at main RAM 0x2004. */
+static int run_gpu_guest(const guest_image *g, uint32_t *value)
+{
+    const jw_config c={JW_API_VERSION,JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM};
+    jw_input input={{0,0}}; jw_advance_result r={0}; jw_state s;
+    jw_machine *m=NULL; uint8_t stored[4]; size_t copied=0; unsigned calls; int okay=0;
+    if(jw_machine_create(&c,&m)==JW_OK && jw_machine_load(m,g->bytes,32+g->count)==JW_OK) {
+        for(calls=0;calls<16 && r.stop_reason!=JW_STOP_WAITING;calls++)
+            if(jw_machine_advance(m,JW_MAX_WORK_STEPS,&input,&r)!=JW_OK) break;
+        if(r.stop_reason==JW_STOP_WAITING && jw_machine_inspect(m,&s)==JW_OK && s.fault==JW_FAULT_NONE &&
+           jw_machine_read_ram(m,0x2004,stored,4,&copied)==JW_OK && copied==4) {
+            *value=guest_be32(stored); okay=1;
+        }
+    }
+    jw_machine_destroy(m);
+    return okay;
+}
+
+/* 0 when the guest reads expected_value, 1 when it reads something else, 8 for
+ * any other failure. */
+static int gpu_round_trip(uint32_t expected_value)
+{
+    static guest_image polling;
+    uint32_t value=0;
+    polling.count=0;
+    build_gpu_polling(&polling);
+    if(!run_gpu_guest(&polling,&value)) {
+        fprintf(stderr,"semantic: GPU guest did not complete\n"); return 8;
+    }
+    if(value!=expected_value) {
+        fprintf(stderr,"JW_CONSUMER_SEMANTIC_MISMATCH: expected GPU result=0x%08lx but guest read 0x%08lx\n",
+                (unsigned long)expected_value,(unsigned long)value);
+        return 1;
+    }
+    return 0;
+}
+
 static int parse_u32(const char *text, uint32_t *value)
 {
     uint32_t parsed=0;
@@ -678,12 +744,19 @@ int main(int argc, char **argv)
         if (argc != 3 || !parse_u32(argv[2], &sum)) { fprintf(stderr,"usage: jaggywar-installed-client --dsp-expect N\n"); return 2; }
         return dsp_round_trip(sum);
     }
+    if (argc > 1 && !strcmp(argv[1], "--gpu-expect")) {
+        uint32_t value;
+        if (argc != 3 || !parse_u32(argv[2], &value)) { fprintf(stderr,"usage: jaggywar-installed-client --gpu-expect N\n"); return 2; }
+        return gpu_round_trip(value);
+    }
     if(argc!=2 && (argc!=3 || strcmp(argv[2],"--benchmark"))) { fprintf(stderr,"usage: jaggywar-installed-client IMAGE [--benchmark]\n"); return 2; }
     if(!read_image(argv[1],bytes,&size)) return 3;
     if(jw_profile_query(1,&p)!=JW_OK || strcmp(p.name,"jaggywar-diagnostic-ntsc") || !p.execution_available || !p.input_available || !p.video_available || !p.audio_available || p.media_available || p.snapshots_available) return 4;
     if(!save_round_trip()) return 7;
     int dsp=dsp_round_trip(500500);
     if(dsp) return dsp;
+    int gpu=gpu_round_trip(0x0C);
+    if(gpu) return gpu;
     if(jw_machine_create(&c,&m)!=JW_OK) return 4;
     if(jw_machine_load(m,bytes,size)!=JW_OK) { fprintf(stderr,"semantic: content refused\n"); goto done; }
     for(i=0;i<5;i++) {
