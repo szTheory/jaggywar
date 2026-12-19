@@ -184,6 +184,17 @@ static void poke_gpu(jw_risc *gpu, uint32_t address, uint16_t word)
                          : (*slot & 0xffffu) | (uint32_t)word << 16;
 }
 
+/* Pack a program's words into `p`'s local RAM from `base`, high half first. */
+static void poke_words(jw_risc *p, uint32_t base, const uint16_t *words, size_t count)
+{
+    for (size_t i = 0; i < count; ++i) {
+        const uint32_t address = base + 2u * (uint32_t)i;
+        uint32_t *slot = &p->ram[(address - base) / 4u];
+        *slot = address & 2u ? (*slot & 0xffff0000u) | words[i]
+                             : (*slot & 0xffffu) | (uint32_t)words[i] << 16;
+    }
+}
+
 /* A GPU store to a DSP register faults as the GPU and mutates no DSP state.
  * The probe is STORE R2,(R1) with R1 = D_MTXC (0xf1a104). */
 static int cross_processor_refusal(void)
@@ -526,11 +537,163 @@ static int immediate_self_stop(void)
     return 0;
 }
 
+/* The GPU runs in the same step as the 68000 action that starts it: the
+ * fourteenth 68000 instruction is the G_CTRL start, and the result is already in
+ * main RAM after that one call, not a later one. */
+static int same_step_start(void)
+{
+    static guest g;
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    jw_advance_result result;
+    uint32_t value = 0;
+    CHECK(machine);
+    build_gpu_polling(&g);
+    CHECK(load(machine, &g));
+    /* Nine alias loads, the input, G_END, G_FLAGS, G_PC and the G_CTRL start. */
+    CHECK(jw_machine_advance(machine, 14, &no_input, &result) == JW_OK);
+    CHECK(result.actual_steps == 14);
+    CHECK(machine->gpu.go == 0);
+    CHECK(ram_long(machine, 0x2004, &value) && value == 0x0cu);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* The GPU runs before the DSP in the fixed tick: both store to main RAM 0x3000
+ * and the DSP's value wins, while the GPU's second address keeps its own. */
+static int dsp_gpu_order(void)
+{
+    static const uint16_t gpu_program_words[] = {
+        0x9801, 0x3000, 0x0000,  /* MOVEI #0x3000,R1 */
+        0x9802, 0x1111, 0x0000,  /* MOVEI #0x1111,R2 */
+        0xbc22,                  /* STORE R2,(R1): 0x3000 = 0x1111 */
+        0x9801, 0x3004, 0x0000,  /* MOVEI #0x3004,R1 */
+        0xbc22,                  /* STORE R2,(R1): 0x3004 = 0x1111 */
+        0x9805, 0x2114, 0x00f0,  /* MOVEI #0xf02114,R5 */
+        0x8c06,                  /* MOVEQ #0,R6 */
+        0xbca6                   /* STORE R6,(R5): stop */
+    };
+    static const uint16_t dsp_program_words[] = {
+        0x9801, 0x3000, 0x0000,  /* MOVEI #0x3000,R1 */
+        0x9802, 0x2222, 0x0000,  /* MOVEI #0x2222,R2 */
+        0xbc22,                  /* STORE R2,(R1): 0x3000 = 0x2222 */
+        0x9805, 0xa114, 0x00f1,  /* MOVEI #0xf1a114,R5 */
+        0x8c06,                  /* MOVEQ #0,R6 */
+        0xbca6                   /* STORE R6,(R5): stop */
+    };
+    jw_machine *machine = loaded_machine();
+    jw_advance_result result;
+    uint32_t at3000 = 0, at3004 = 0;
+    CHECK(machine);
+    poke_words(&machine->gpu, JW_GPU_RAM_BASE, gpu_program_words, COUNT(gpu_program_words));
+    poke_words(&machine->dsp, JW_DSP_RAM_BASE, dsp_program_words, COUNT(dsp_program_words));
+    machine->gpu.data_org = 0x00040004u;
+    machine->gpu.pc = JW_GPU_RAM_BASE;
+    machine->gpu.pc_set = 1;
+    machine->gpu.go = 1;
+    machine->dsp.data_org = 0x00040004u;
+    machine->dsp.pc = JW_DSP_RAM_BASE;
+    machine->dsp.go = 1;
+    CHECK(jw_machine_advance(machine, 1, &no_input, &result) == JW_OK);
+    CHECK(machine->gpu.go == 0 && machine->dsp.go == 0);
+    CHECK(ram_long(machine, 0x3000, &at3000) && at3000 == 0x2222u);
+    CHECK(ram_long(machine, 0x3004, &at3004) && at3004 == 0x1111u);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* A stopped 68000 idles while the GPU runs and reports waiting only after the
+ * GPU stops. */
+static int stopped_68000_idles(void)
+{
+    jw_machine *machine = loaded_machine();
+    jw_advance_result result;
+    CHECK(machine);
+    machine->state.stopped = 1;
+    machine->state.sr = 0x2700;
+    machine->gpu.data_org = 0x00040004u;
+    machine->gpu.pc = JW_GPU_RAM_BASE;
+    machine->gpu.pc_set = 1;
+    machine->gpu.go = 1;
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE, 0xd7e0u);      /* JR to itself */
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE + 2u, 0xe400u); /* delay slot */
+    CHECK(jw_devices_active(machine) == 1);
+    CHECK(jw_machine_advance(machine, 1, &no_input, &result) == JW_OK);
+    CHECK(result.stop_reason == JW_STOP_BUDGET);
+    CHECK(result.idle_ticks == 1 && machine->state.idle_ticks == 1);
+    CHECK(machine->gpu.go == 1);
+    CHECK(jw_machine_advance(machine, 5, &no_input, &result) == JW_OK);
+    CHECK(result.stop_reason == JW_STOP_BUDGET);
+    CHECK(result.idle_ticks == 5);
+    CHECK(machine->gpu.go == 1);
+    /* Replace the spin with a self-stop: the GPU stores 0 to G_CTRL. */
+    machine->gpu.pc = JW_GPU_RAM_BASE;
+    machine->gpu.pc_set = 1;
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE, 0x9805u);
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE + 2u, 0x2114u);
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE + 4u, 0x00f0u);
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE + 6u, 0x8c06u);
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE + 8u, 0xbca6u);
+    CHECK(jw_machine_advance(machine, 1, &no_input, &result) == JW_OK);
+    CHECK(machine->gpu.go == 0);
+    CHECK(jw_machine_advance(machine, 1, &no_input, &result) == JW_OK);
+    CHECK(result.stop_reason == JW_STOP_WAITING);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* The same GPU program reaches the same machine when advanced in 1-, 2- and
+ * 7-step chunks. */
+static int gpu_budgets_agree(void)
+{
+    static guest g;
+    static const uint32_t budgets[3] = {1, 2, 7};
+    jw_machine *reference = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    build_gpu_polling(&g);
+    CHECK(reference && machine && load(reference, &g));
+    CHECK(run_to_waiting(reference, JW_MAX_WORK_STEPS));
+    for (unsigned i = 0; i < COUNT(budgets); ++i) {
+        CHECK(load(machine, &g));
+        CHECK(run_to_waiting(machine, budgets[i]));
+        CHECK(same_machine(machine, reference));
+    }
+    jw_machine_destroy(machine);
+    jw_machine_destroy(reference);
+    return 0;
+}
+
+/* Two instances stay byte-isolated, and same_machine sees each GPU field. */
+static int instance_isolation(void)
+{
+    static guest g;
+    jw_machine *a = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    jw_machine *b = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    build_gpu_polling(&g);
+    CHECK(a && b && load(a, &g) && load(b, &g));
+    a->gpu.ram[0] = 1;
+    b->gpu.ram[0] = 2;
+    CHECK(!same_machine(a, b));
+    b->gpu.ram[0] = 1;
+    CHECK(same_machine(a, b));
+    CHECK(run_to_waiting(a, JW_MAX_WORK_STEPS));
+    CHECK(run_to_waiting(b, JW_MAX_WORK_STEPS));
+    CHECK(same_machine(a, b));
+    a->gpu.pc_set = 1; CHECK(!same_machine(a, b)); a->gpu.pc_set = 0;
+    a->gpu.go = 1; CHECK(!same_machine(a, b)); a->gpu.go = 0;
+    a->gpu.ram[0] ^= 0x80000000u; CHECK(!same_machine(a, b)); a->gpu.ram[0] ^= 0x80000000u;
+    CHECK(same_machine(a, b));
+    jw_machine_destroy(a);
+    jw_machine_destroy(b);
+    return 0;
+}
+
 int main(void)
 {
     return end_to_end_program() || g_ctrl_read() || cross_processor_refusal() ||
         local_ram_view() || cpu_read_faults(JW_GPU_RAM_BASE) ||
         cpu_read_faults(JW_GPU_PC_ADDRESS) || gpu_flags_store() ||
         gpu_flags_load() || gpu_bus_refusals() || running_refusals() ||
-        stopped_refusals() || start_faults() || immediate_self_stop();
+        stopped_refusals() || start_faults() || immediate_self_stop() ||
+        same_step_start() || dsp_gpu_order() || stopped_68000_idles() ||
+        gpu_budgets_agree() || instance_isolation();
 }
