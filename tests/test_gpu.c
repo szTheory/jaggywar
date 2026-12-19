@@ -1,0 +1,210 @@
+/* The profile-5 GPU through the public route: the 68000 loads an original
+ * program into local RAM through the 32-bit alias, sets G_END, G_FLAGS and
+ * G_PC, starts it with G_CTRL, polls G_CTRL and reads the result from main
+ * RAM. The GPU executes the shared RISC subset, stops itself, and a GPU store
+ * to a DSP register faults as the GPU instead of mutating DSP state. */
+
+#include "machine_internal.h"
+#include <stdio.h>
+#include <string.h>
+
+#define CHECK(condition) do { \
+    if (!(condition)) { \
+        fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #condition); \
+        return 1; \
+    } \
+} while (0)
+
+#define COUNT(array) (sizeof(array) / sizeof((array)[0]))
+
+/* A direct-load image whose 68000 program runs from 0x1000. */
+#define CODE_BASE UINT32_C(0x1000)
+
+typedef struct guest {
+    uint8_t bytes[32 + 4096];
+    size_t count;
+} guest;
+
+static const jw_input no_input = {{0, 0}};
+
+static void put_be(uint8_t *p, unsigned width, uint32_t value)
+{
+    while (width--) { p[width] = (uint8_t)value; value >>= 8; }
+}
+
+static void emit(guest *g, uint16_t word)
+{
+    put_be(g->bytes + 32 + g->count, 2, word);
+    g->count += 2;
+}
+
+static void emit_long(guest *g, uint32_t value)
+{
+    emit(g, (uint16_t)(value >> 16));
+    emit(g, (uint16_t)value);
+}
+
+static void emit_move_long(guest *g, uint32_t value, uint32_t address)
+{
+    emit(g, 0x23fc); emit_long(g, value); emit_long(g, address); /* MOVE.L #,abs.L */
+}
+
+static size_t finish_image(guest *g)
+{
+    memcpy(g->bytes, "JGD1", 4);
+    put_be(g->bytes + 4, 2, 1); put_be(g->bytes + 6, 2, 32);
+    put_be(g->bytes + 8, 4, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    put_be(g->bytes + 12, 4, CODE_BASE); put_be(g->bytes + 16, 4, CODE_BASE);
+    put_be(g->bytes + 20, 4, 0x200000); put_be(g->bytes + 24, 4, (uint32_t)g->count);
+    put_be(g->bytes + 28, 4, 0);
+    return 32 + g->count;
+}
+
+static jw_machine *create(uint32_t profile)
+{
+    const jw_config config = {JW_API_VERSION, profile};
+    jw_machine *machine = NULL;
+    return jw_machine_create(&config, &machine) == JW_OK ? machine : NULL;
+}
+
+static int load(jw_machine *machine, guest *g)
+{
+    const size_t size = finish_image(g);
+    return jw_machine_load(machine, g->bytes, size) == JW_OK;
+}
+
+/* Advance in calls of `budget` steps until the machine reports waiting. */
+static int run_to_waiting(jw_machine *machine, uint32_t budget)
+{
+    jw_advance_result result;
+    for (unsigned call = 0; call < 100000; ++call) {
+        if (jw_machine_advance(machine, budget, &no_input, &result) != JW_OK) return 0;
+        if (result.stop_reason == JW_STOP_WAITING) return 1;
+    }
+    return 0;
+}
+
+static int ram_long(const jw_machine *machine, uint32_t address, uint32_t *out)
+{
+    uint8_t bytes[4];
+    size_t copied = 0;
+    if (jw_machine_read_ram(machine, address, bytes, 4, &copied) != JW_OK || copied != 4)
+        return 0;
+    *out = ((uint32_t)bytes[0] << 24) | ((uint32_t)bytes[1] << 16) |
+        ((uint32_t)bytes[2] << 8) | bytes[3];
+    return 1;
+}
+
+/* The original program, hand-derived from the shared instruction rows (TRM
+ * rev. 8 pp.100-107):
+ *   MOVEI #$2000,R1 / LOAD (R1),R2 / MOVEI #7,R3 / ADD R3,R2
+ *   MOVEI #$2004,R4 / STORE R2,(R4)
+ *   MOVEI #$F02114,R5 / MOVEQ #0,R6 / STORE R6,(R5)   (the GPU stops itself)
+ * Seventeen words plus one NOP pad, packed high word first into nine longs. */
+static const uint32_t gpu_program[9] = {
+    0x98012000u, 0x0000a422u, 0x98030007u, 0x00000062u, 0x98042004u,
+    0x0000bc82u, 0x98052114u, 0x00f08c06u, 0xbca6e400u
+};
+
+/* The 68000 loads the program through the alias, writes the input, G_END, a
+ * zero G_FLAGS, G_PC and the G_CTRL start. */
+static void emit_gpu_start(guest *g)
+{
+    for (unsigned i = 0; i < COUNT(gpu_program); ++i)
+        emit_move_long(g, gpu_program[i], JW_GPU_RAM_ALIAS + 4u * i);
+    emit_move_long(g, 5, 0x2000);                       /* input */
+    emit_move_long(g, 0x00040004, JW_GPU_END_ADDRESS);   /* BIG_INSTR both halves */
+    emit_move_long(g, 0, JW_GPU_FLAGS_ADDRESS);
+    emit_move_long(g, JW_GPU_RAM_BASE, JW_GPU_PC_ADDRESS);
+    emit_move_long(g, 1, JW_GPU_CTRL_ADDRESS);          /* start */
+}
+
+/* Poll G_CTRL until the GPU has cleared GPUGO, then stop. */
+static void build_gpu_polling(guest *g)
+{
+    memset(g, 0, sizeof(*g));
+    emit_gpu_start(g);
+    emit(g, 0x2039); emit_long(g, JW_GPU_CTRL_ADDRESS); /* MOVE.L G_CTRL,D0 */
+    emit(g, 0x0c80); emit_long(g, 0x2000);              /* CMPI.L #$2000,D0 */
+    emit(g, 0x66f2);                                    /* BNE.S back */
+    emit(g, 0x4e72); emit(g, 0x2700);                   /* STOP #$2700 */
+}
+
+/* Run the program through the public API and return the result long. */
+static int run_gpu_guest(uint32_t *value)
+{
+    static guest g;
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    CHECK(machine);
+    build_gpu_polling(&g);
+    CHECK(load(machine, &g));
+    CHECK(run_to_waiting(machine, JW_MAX_WORK_STEPS));
+    CHECK(machine->gpu.go == 0);
+    CHECK(machine->gpu.pc == 0);
+    CHECK(machine->gpu.pc_set == 0);
+    CHECK(machine->state.fault == JW_FAULT_NONE);
+    CHECK(machine->state.fault_processor == JW_PROCESSOR_68000);
+    CHECK(ram_long(machine, 0x2004, value));
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+static int end_to_end_program(void)
+{
+    uint32_t value = 0;
+    CHECK(run_gpu_guest(&value) == 0);
+    CHECK(value == 0x0cu); /* input 5 plus 7 */
+    return 0;
+}
+
+/* G_CTRL reads VERSION 2 plus the live GO bit. */
+static int g_ctrl_read(void)
+{
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    uint32_t value = 0;
+    CHECK(machine);
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    CHECK(jw_devices_read(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, &value) == 1);
+    CHECK(value == 0x2000u);
+    jw_devices_write(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, 1);
+    CHECK(machine->gpu.go == 1);
+    CHECK(jw_devices_read(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, &value) == 1);
+    CHECK(value == 0x2001u);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* Place `word` in the GPU instance's own local RAM at `address`. BIG_INSTR makes
+ * the lower address the high half. */
+static void poke_gpu(jw_risc *gpu, uint32_t address, uint16_t word)
+{
+    uint32_t *slot = &gpu->ram[(address - JW_GPU_RAM_BASE) / 4u];
+    *slot = address & 2u ? (*slot & 0xffff0000u) | word
+                         : (*slot & 0xffffu) | (uint32_t)word << 16;
+}
+
+/* A GPU store to a DSP register faults as the GPU and mutates no DSP state.
+ * The probe is STORE R2,(R1) with R1 = D_MTXC (0xf1a104). */
+static int cross_processor_refusal(void)
+{
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    CHECK(machine);
+    CHECK(jw_machine_reset(machine) == JW_OK); /* tags the GPU instance */
+    machine->gpu.r[1] = 0xf1a104u;
+    machine->gpu.r[2] = 0x1234u;
+    machine->gpu.data_org = 0x00040004u;
+    machine->gpu.pc = JW_GPU_RAM_BASE;
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE, 0xbc22u); /* STORE R2,(R1) */
+    CHECK(jw_risc_step(machine, &machine->gpu) == 0);
+    CHECK(machine->state.fault == JW_FAULT_ADDRESS);
+    CHECK(machine->state.fault_address == 0xf1a104u);
+    CHECK(machine->state.fault_processor == JW_PROCESSOR_GPU);
+    CHECK(machine->gpu.mtxc == 0);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+int main(void)
+{
+    return end_to_end_program() || g_ctrl_read() || cross_processor_refusal();
+}

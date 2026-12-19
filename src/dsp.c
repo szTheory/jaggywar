@@ -62,6 +62,12 @@ typedef struct jw_risc_variant {
     uint32_t condition_mask;
     uint64_t illegal_in_slot;
     uint32_t has_sound_interrupt;
+    /* The variant's own register block: a store or load inside its 0x100 bytes
+     * is a register access, and the other variant's block is not. */
+    uint32_t register_base;
+    uint32_t flags_address, ctrl_address, pc_address;
+    uint32_t flags_store_mask;
+    uint32_t requires_pc_write;
 } jw_risc_variant;
 
 /* MOVEI, IMULTN, MOVE PC, JR and JUMP may not run in a delay slot (p.40). */
@@ -78,7 +84,9 @@ static const jw_risc_variant jw_risc_dsp_variant = {
     JW_DSP_FLAGS_MASK,
     JW_DSP_CONDITIONS,
     JW_RISC_ILLEGAL_IN_SLOT,
-    1u
+    1u,
+    JW_DSP_FLAGS_ADDRESS, JW_DSP_FLAGS_ADDRESS, JW_DSP_CTRL_ADDRESS, JW_DSP_PC_ADDRESS,
+    JW_DSP_FLAGS_MASK, 0u
 };
 
 static const jw_risc_variant jw_risc_gpu_variant = {
@@ -97,7 +105,11 @@ static const jw_risc_variant jw_risc_gpu_variant = {
     /* The GPU's illegal-in-slot set is the DSP's this phase; Phase 43 re-derives
      * it from the manual. No GPU execution reaches it until then. */
     JW_RISC_ILLEGAL_IN_SLOT,
-    0u
+    0u,
+    JW_GPU_FLAGS_ADDRESS, JW_GPU_FLAGS_ADDRESS, JW_GPU_CTRL_ADDRESS, JW_GPU_PC_ADDRESS,
+    /* The GPU's G_FLAGS accepts Z/C/N, IMASK and REGPAGE only this phase; the
+     * INT_ENA, INT_CLR and DMAEN bits fault until Phase 43. */
+    UINT32_C(0x400f), 1u
 };
 
 static const jw_risc_variant *risc_variant_for(uint32_t variant)
@@ -778,45 +790,49 @@ int jw_risc_step(jw_machine *machine, jw_risc *p)
             /* The registers take long accesses only: emulator policy. */
             goto bad_address;
         } else if (!store) {
-            if (address == JW_DSP_FLAGS_ADDRESS)
+            if (address - v->register_base < 0x100u && address == v->flags_address)
                 /* The clear bit reads 0. */
                 r[reg2] = p->flags | (p->imask ? DSP_IMASK : 0u) |
                     (p->enable ? DSP_ENABLE : 0u) | (p->regpage ? DSP_REGPAGE : 0u);
-            else if (address == JW_DSP_DIVIDE_ADDRESS)
+            else if (address - v->register_base < 0x100u && address == JW_DSP_DIVIDE_ADDRESS)
                 r[reg2] = p->remain;
-            else if (address == JW_DSP_MACHI_ADDRESS)
+            else if (address - v->register_base < 0x100u && address == JW_DSP_MACHI_ADDRESS)
                 /* The top 8 bits, sign-extended (p.111). */
                 r[reg2] = p->acc_hi & 0x80u ? p->acc_hi | 0xffffff00u : p->acc_hi;
             else goto bad_address;
-        } else if (address == JW_DSP_CTRL_ADDRESS && !r[reg2]) {
-            /* The DSP stops itself. Stopping at once, dropping a pending jump
-             * and clearing the program counter are emulator policy; on the
-             * hardware the counter is corrupted (p.110). */
+        } else if (address == v->ctrl_address && !r[reg2]) {
+            /* Only the GPU clears GPUGO; the 68000 clear while running is
+             * refused above. Stopping at once, dropping a pending jump and
+             * clearing the program counter are emulator policy; on the
+             * hardware the counter is corrupted (p.110). A stop also clears
+             * the fresh-G_PC flag, so a later start needs a new G_PC. */
             p->go = p->pc = p->slot = p->target = p->last_ls = 0;
+            p->pc_set = 0;
             return 1;
-        } else if (address == JW_DSP_FLAGS_ADDRESS) {
+        } else if (address - v->register_base < 0x100u && address == v->flags_address) {
             /* Refusing the other interrupt sources and DMAEN is emulator
              * policy. */
-            if (r[reg2] & ~JW_DSP_FLAGS_MASK) goto bad_address;
+            if (r[reg2] & ~v->flags_store_mask) goto bad_address;
             jw_risc_write_flags(p, r[reg2]);
-        } else if (address == JW_DSP_MTXC_ADDRESS) {
+        } else if (address - v->register_base < 0x100u && address == JW_DSP_MTXC_ADDRESS) {
             /* Refusing the values these registers do not define is emulator
              * policy. */
             if (r[reg2] & ~UINT32_C(0x1f)) goto bad_address;
             p->mtxc = r[reg2];
-        } else if (address == JW_DSP_MTXA_ADDRESS) {
+        } else if (address - v->register_base < 0x100u && address == JW_DSP_MTXA_ADDRESS) {
             /* A long in the low 4K of local RAM (p.141), as an offset or a full
              * address. */
             const uint32_t offset = r[reg2] >= JW_DSP_RAM_BASE ? r[reg2] - JW_DSP_RAM_BASE : r[reg2];
             if (offset & ~UINT32_C(0xffc)) goto bad_address;
             p->mtxa = offset;
-        } else if (address == JW_DSP_MOD_ADDRESS) {
+        } else if (address - v->register_base < 0x100u && address == JW_DSP_MOD_ADDRESS) {
             p->mod = r[reg2];
-        } else if (address == JW_DSP_DIVIDE_ADDRESS) {
+        } else if (address - v->register_base < 0x100u && address == JW_DSP_DIVIDE_ADDRESS) {
             /* Bit 0 (p.61; the DSP page 111 prints bit 1). */
             if (r[reg2] > 1u) goto bad_address;
             p->divctrl = r[reg2];
-        } else if ((address == JW_LTXD_ADDRESS || address == JW_RTXD_ADDRESS) &&
+        } else if (address - v->register_base < 0x100u &&
+                   (address == JW_LTXD_ADDRESS || address == JW_RTXD_ADDRESS) &&
                    jw_devices_writable(machine, address, 4, r[reg2]))
             jw_devices_write(machine, &machine->state, address, 4, r[reg2]);
         else goto bad_address;
@@ -855,6 +871,11 @@ bad_address:
 int jw_risc_run(jw_machine *machine, jw_risc *p)
 {
     const jw_risc_variant *v = risc_variant_for(p->variant);
+    /* A GPU start needs a fresh G_PC; the DSP has no such condition. The
+     * check is here, not in the step, so jw_risc_step stays a single
+     * instruction for the seam tests. */
+    if (v->requires_pc_write && !p->pc_set)
+        return risc_fault(machine, v, p, JW_FAULT_STATUS, v->pc_address, 0, 0);
     for (unsigned n = 0; n < v->instructions_per_step && p->go; ++n)
         if (!jw_risc_step(machine, p)) return 0;
     return 1;

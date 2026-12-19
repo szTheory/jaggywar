@@ -644,9 +644,8 @@ int main(int argc, char **argv)
     machine->state.video_mode = JW_TOM_CRY_MODE;
 
     /* A guest clears the RISC flag registers before it loads a program (TRM
-     * rev. 8 "GPU Flags Register", "DSP Flags Register"): a zero long is
-     * accepted on the handoff and starts nothing. The DSP register is part of
-     * profile 5 itself; the GPU one needs the handoff. */
+     * rev. 8 "GPU Flags Register", "DSP Flags Register"): on profile 5 a zero
+     * long is accepted and starts nothing, with or without a handoff. */
     static const uint32_t flag_registers[2] = {0xf02100, 0xf1a100};
     for (unsigned i = 0; i < 2; ++i) {
         const uint32_t flags = flag_registers[i];
@@ -661,7 +660,7 @@ int main(int argc, char **argv)
         CHECK(!jw_devices_writable(machine, flags, 4, 0x4000));
         CHECK(!jw_devices_writable(machine, flags, 2, 0));
         machine->handoff = NULL;
-        CHECK(jw_devices_writable(machine, flags, 4, 0) == (flags == 0xf1a100));
+        CHECK(jw_devices_writable(machine, flags, 4, 0));
         machine->handoff = &installed_handoff;
         store_be(machine->ram + code, 2, 0x2039); /* MOVE.L flags,D0 */
         store_be(machine->ram + code + 2, 4, flags);

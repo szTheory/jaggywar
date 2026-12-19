@@ -58,14 +58,16 @@ enum {
 enum { JW_RISC_RULE_FLAGS, JW_RISC_RULE_REG1, JW_RISC_RULE_IMMEDIATE };
 /* GPU registers and local RAM (TRM rev. 8 "Memory Map"): the register block
  * mirrors the DSP's at 0xf02100, and local RAM is 1024 longs from 0xf03000.
- * REG_BASE, PC_ADDRESS and CTRL_ADDRESS are Phase 42 placeholders until the
- * 68000-side GPU register route exists; END_ADDRESS is the descriptor's. */
+ * The 68000 reaches the registers directly and local RAM through the 16-bit
+ * view at 0xf03000 or the 32-bit write-only alias at 0xf0b000. */
 #define JW_GPU_REG_BASE UINT32_C(0xf02100)
+#define JW_GPU_FLAGS_ADDRESS UINT32_C(0xf02100)
 #define JW_GPU_END_ADDRESS UINT32_C(0xf0210c)
 #define JW_GPU_PC_ADDRESS UINT32_C(0xf02110)
 #define JW_GPU_CTRL_ADDRESS UINT32_C(0xf02114)
 #define JW_GPU_RAM_BASE UINT32_C(0xf03000)
 #define JW_GPU_RAM_WORDS UINT32_C(1024)
+#define JW_GPU_RAM_ALIAS UINT32_C(0xf0b000)
 /* GPU instructions executed in one work step; the DSP's count, as emulator
  * policy. */
 #define JW_GPU_INSTRUCTIONS_PER_STEP 9u
@@ -90,8 +92,7 @@ typedef struct jw_devices {
     uint64_t tom_fields;
     uint32_t vi_pending, vi_enabled;
     uint16_t tom_bord1, tom_bord2, tom_bg, tom_fill;
-    uint16_t tom_timing[JW_TOM_TIMING_REGISTERS], tom_heq;
-    uint32_t gpu_data_org;
+    uint32_t tom_timing[JW_TOM_TIMING_REGISTERS], tom_heq;
     uint16_t palette[256];
     uint32_t pixels[JW_MAX_FIELD_PIXELS];
     uint32_t tx[2], shifter[2], unconsumed[2], audio_restart;
@@ -116,13 +117,16 @@ typedef struct jw_devices {
  * is register bank 0 and bank1 the other; regpage is D_FLAGS bit 14
  * (pp.42-43). int_ena and int_latch are the GPU's five interrupt enables and
  * latches; they stay zero on the DSP. ram is sized for the DSP's 2048 longs;
- * the GPU uses its first JW_GPU_RAM_WORDS. variant is last. */
+ * the GPU uses its first JW_GPU_RAM_WORDS. pc_set is 1 after the 68000 wrote
+ * the GPU's G_PC and 0 after reset or the GPU's own stop, so a start without a
+ * fresh program counter faults. variant is last. */
 typedef struct jw_risc {
     uint32_t r[32], pc, flags, go, slot, target, data_org, imask, enable, latch, acc, mac;
     uint32_t bank1[32], regpage;
     uint32_t acc_hi, mtxc, mtxa, mod, divctrl, remain, last_ls;
     uint32_t int_ena[5], int_latch[5];
     uint32_t ram[JW_DSP_RAM_WORDS];
+    uint32_t pc_set;
     uint32_t variant;
 } jw_risc;
 
