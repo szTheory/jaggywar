@@ -172,6 +172,12 @@ int jw_devices_writable(const jw_machine *machine,uint32_t address,uint32_t widt
          * write and an unaligned write fall through to refusal. */
         if(width==4 && !(address&3) && address>=JW_GPU_RAM_ALIAS &&
            address-JW_GPU_RAM_ALIAS<4u*JW_GPU_RAM_WORDS) return 1;
+        /* The measured 32-bit write at the 16-bit external view: two word
+         * cycles at the base and the next word. Accepted only when aligned and
+         * wholly inside the 4 KiB window; the last long is 0xf03ffc. The read
+         * at this view is a separate stop and stays refused. */
+        if(width==4 && !(address&3) && address>=JW_GPU_RAM_BASE &&
+           address-JW_GPU_RAM_BASE<4u*JW_GPU_RAM_WORDS) return 1;
         /* The 16-bit external view at 0xf03000: even addresses only. The last
          * word is 0xf03ffe; 0xf03fff and 0xf04000 are outside. */
         if(width==2 && !(address&1) && address>=JW_GPU_RAM_BASE &&
@@ -271,6 +277,9 @@ void jw_devices_write(jw_machine *machine,jw_state *candidate,uint32_t address,u
         machine->gpu.go=value&1u;
         machine->gpu.ctrl=value&JW_GPU_CTRL_CONTROL_MASK;
     }
+    else if(width==4 && !(address&3) && address>=JW_GPU_RAM_BASE &&
+            address-JW_GPU_RAM_BASE<4u*JW_GPU_RAM_WORDS)
+        machine->gpu.ram[(address-JW_GPU_RAM_BASE)/4u]=value;
     else if(width==2 && !(address&1) && address>=JW_GPU_RAM_BASE &&
             address-JW_GPU_RAM_BASE<4u*JW_GPU_RAM_WORDS) {
         const uint32_t offset=address-JW_GPU_RAM_BASE;

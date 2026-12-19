@@ -319,8 +319,9 @@ static int gpu_matrix_register_refusal(void)
 }
 
 /* The GPU local RAM's external view: 16-bit read/write at 0xf03000 with the
- * high half at offset 0, 32-bit write-only at 0xf0b000, and every other width,
- * direction or boundary refused. */
+ * high half at offset 0, the measured 32-bit write at the same view, 32-bit
+ * write-only at 0xf0b000, and every other width, direction or boundary
+ * refused. */
 static int local_ram_view(void)
 {
     jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
@@ -346,8 +347,19 @@ static int local_ram_view(void)
           value == 0x9abcu);
     CHECK(jw_devices_read(machine, &machine->state, JW_GPU_RAM_BASE + 2, 2, &value) == 1 &&
           value == 0xdef0u);
-    /* Widths and directions outside the documented views. */
-    CHECK(!jw_devices_writable(machine, JW_GPU_RAM_BASE, 4, 0));
+    /* The measured 32-bit write at the 16-bit view stores the whole long: the
+     * aligned base and its four bytes must stay inside the window. The long
+     * read at this view is a separate stop and stays refused. */
+    CHECK(jw_devices_writable(machine, JW_GPU_RAM_BASE, 4, 0x13572468u) == 1);
+    jw_devices_write(machine, &machine->state, JW_GPU_RAM_BASE, 4, 0x13572468u);
+    CHECK(machine->gpu.ram[0] == 0x13572468u);
+    CHECK(jw_devices_read(machine, &machine->state, JW_GPU_RAM_BASE, 2, &value) == 1 &&
+          value == 0x1357u);
+    CHECK(jw_devices_read(machine, &machine->state, JW_GPU_RAM_BASE + 2, 2, &value) == 1 &&
+          value == 0x2468u);
+    CHECK(!jw_devices_writable(machine, JW_GPU_RAM_BASE + 2, 4, 0));
+    CHECK(!jw_devices_writable(machine, last, 4, 0));
+    CHECK(jw_devices_writable(machine, last - 4u, 4, 0) == 1);
     CHECK(jw_devices_read(machine, &machine->state, JW_GPU_RAM_BASE, 4, &value) == 0);
     CHECK(jw_devices_read(machine, &machine->state, JW_GPU_RAM_ALIAS, 4, &value) == 0);
     CHECK(jw_devices_read(machine, &machine->state, JW_GPU_RAM_ALIAS, 2, &value) == 0);

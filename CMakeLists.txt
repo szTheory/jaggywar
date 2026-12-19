@@ -1374,6 +1374,11 @@ execute_process(COMMAND "$<TARGET_FILE:jw-test-compiled-devices>" --wrong-palett
 if(NOT result STREQUAL "1" OR NOT error MATCHES "wrong_expectation: palette-long")
   message(FATAL_ERROR "Compiled-device control --wrong-palette-long was not rejected: ${result}: ${output}${error}")
 endif()
+execute_process(COMMAND "$<TARGET_FILE:jw-test-compiled-devices>" --wrong-gpu-ram-long
+  RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 15)
+if(NOT result STREQUAL "1" OR NOT error MATCHES "wrong_expectation: gpu-ram-long")
+  message(FATAL_ERROR "Compiled-device control --wrong-gpu-ram-long was not rejected: ${result}: ${output}${error}")
+endif()
 ]=])
   add_test(NAME jw_compiled_devices_controls COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_BINARY_DIR}/CompiledDevicesControls.cmake")
   set_tests_properties(jw_compiled_devices_controls PROPERTIES TIMEOUT 20)
