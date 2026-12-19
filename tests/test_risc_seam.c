@@ -220,8 +220,11 @@ static int table_invariants(void)
         CHECK(d && g);
         CHECK(dh == JW_RISC_HANDLER_SHARED || dh == JW_RISC_HANDLER_UNIMPLEMENTED);
         CHECK(gh == JW_RISC_HANDLER_SHARED || gh == JW_RISC_HANDLER_UNIMPLEMENTED);
-        CHECK(df >= FLAG_RESULT && df <= FLAG_UNCHANGED);
-        CHECK(gf >= FLAG_RESULT && gf <= FLAG_UNCHANGED);
+        /* The flags rule is an unsigned enum starting at FLAG_RESULT (0), so
+         * the upper bound is the only meaningful range check; a lower bound
+         * would compare unsigned against zero and trip GCC's -Wtype-limits. */
+        CHECK(df <= FLAG_UNCHANGED);
+        CHECK(gf <= FLAG_UNCHANGED);
         CHECK(dr >= R1_SOURCE && dr <= R1_OFFSET);
         CHECK(gr >= R1_SOURCE && gr <= R1_OFFSET);
         CHECK(di >= IMM_NONE && di <= IMM_QUICK_1_32);
