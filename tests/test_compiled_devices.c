@@ -51,6 +51,11 @@ static const row refused[] = {
     /* A byte write to the palette stays refused: the device is word-wide and
      * the measured long form is the only wider access it accepts. */
     {"move.b #0,$F00400", {0x13fc, 0x0000, 0x00f0, 0x0400}, 4, 0, UINT32_C(0xf00400), 0},
+    /* The long form needs an even base word with room for the second word: a
+     * write at the last word would run past the palette and an odd address is
+     * not a word cycle, so both fault before any entry changes. */
+    {"move.l #0,$F007FE", L(UINT32_C(0xf007fe), UINT32_C(0)), 0},
+    {"move.l #0,$F00401", L(UINT32_C(0xf00401), UINT32_C(0)), 0},
     {"move.w #0,$F00056", W(UINT32_C(0xf00056), 0), 0},
     {"move.w #0,$F0005A", W(UINT32_C(0xf0005a), 0), 0},
     {"move.l #0,$F02110", L(UINT32_C(0xf02110), UINT32_C(0)), 0},
