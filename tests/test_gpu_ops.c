@@ -230,6 +230,8 @@ static const row gpu_rows[] = {
     {0x7422, 1, 3, ALL_FLAGS, 0x80000001u, N, 2, 0, 0},
     /* NEG R2 (TRM p.105): 0 - Rd; C is Rd != 0. */
     {0x2002, 0, 5, ALL_FLAGS, 0xfffffffbu, N | C, 2, 0, 0},
+    /* ADDC R1,R2 (TRM p.100): Rd + Rs + C. */
+    {0x0422, 1, 2, C, 4, 0, 2, 0, 0},
 };
 
 static int gpu_subset_rows(void)
@@ -267,7 +269,7 @@ static int opcode_faults_in_step(uint16_t word)
     return 0;
 }
 
-/* ADDC is outside the locked subset: the 68000 stages it at the GPU RAM base
+/* SUBC is outside the locked subset: the 68000 stages it at the GPU RAM base
  * through the alias, starts the GPU, and the public API must report a distinct
  * GPU fault that changes nothing but the fault record. */
 static int non_subset_opcode_faults_end_to_end(void)
@@ -278,8 +280,8 @@ static int non_subset_opcode_faults_end_to_end(void)
     CHECK(machine);
 
     memset(&g, 0, sizeof(g));
-    /* ADDC word 0x0422 in the high half, so it lands at JW_GPU_RAM_BASE. */
-    emit_move_long(&g, 0x04220000u, JW_GPU_RAM_ALIAS);
+    /* SUBC word 0x1422 in the high half, so it lands at JW_GPU_RAM_BASE. */
+    emit_move_long(&g, 0x14220000u, JW_GPU_RAM_ALIAS);
     emit_move_long(&g, 5, 0x2000);
     emit_move_long(&g, 0x00040004u, JW_GPU_END_ADDRESS);
     emit_move_long(&g, 0, JW_GPU_FLAGS_ADDRESS);
@@ -293,7 +295,7 @@ static int non_subset_opcode_faults_end_to_end(void)
     CHECK(machine->state.fault_processor == JW_PROCESSOR_GPU);
     CHECK(machine->state.fault_pc == JW_GPU_RAM_BASE);
     CHECK(machine->state.fault_address == JW_GPU_RAM_BASE);
-    CHECK(machine->state.fault_opcode == 0x0422u);
+    CHECK(machine->state.fault_opcode == 0x1422u);
     CHECK(machine->state.fault_opcode_valid == 1u);
 
     jw_machine_destroy(machine);
@@ -305,14 +307,14 @@ static int non_subset_opcode_faults_end_to_end(void)
 static int gpu_fault_sweep(void)
 {
     for (uint32_t opcode = 0; opcode < 64u; ++opcode) {
-        if (opcode == 0u || opcode == 2u || opcode == 3u || opcode == 4u ||
-            opcode == 6u || opcode == 7u || opcode == 8u || opcode == 9u ||
-            opcode == 10u || opcode == 11u || opcode == 13u || opcode == 23u ||
-            opcode == 24u || opcode == 25u || opcode == 29u || opcode == 30u ||
-            opcode == 31u || opcode == 34u || opcode == 35u || opcode == 36u ||
-            opcode == 37u || opcode == 38u || opcode == 39u || opcode == 41u ||
-            opcode == 47u || opcode == 51u || opcode == 52u || opcode == 53u ||
-            opcode == 57u)
+        if (opcode == 0u || opcode == 1u || opcode == 2u || opcode == 3u ||
+            opcode == 4u || opcode == 6u || opcode == 7u || opcode == 8u ||
+            opcode == 9u || opcode == 10u || opcode == 11u || opcode == 13u ||
+            opcode == 23u || opcode == 24u || opcode == 25u || opcode == 29u ||
+            opcode == 30u || opcode == 31u || opcode == 34u || opcode == 35u ||
+            opcode == 36u || opcode == 37u || opcode == 38u || opcode == 39u ||
+            opcode == 41u || opcode == 47u || opcode == 51u || opcode == 52u ||
+            opcode == 53u || opcode == 57u)
             continue;
         if (opcode_faults_in_step((uint16_t)(opcode << 10 | 2u))) return 1;
     }
@@ -549,17 +551,17 @@ static int expect_wrong_fault(void)
     jw_machine *machine = gpu_machine();
     int wrong;
     CHECK(machine);
-    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE, 0x0402u); /* ADDC */
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE, 0x1402u); /* SUBC */
     wrong = jw_risc_step(machine, &machine->gpu) == 0 &&
         machine->state.fault_processor == JW_PROCESSOR_DSP;
     jw_machine_destroy(machine);
     return wrong ? 0 : wrong_expectation("fault");
 }
 
-/* Opcode 1 is outside the subset; the control expects its GPU row shared. */
+/* Opcode 5 is outside the subset; the control expects its GPU row shared. */
 static int expect_wrong_subset(void)
 {
-    const int shared = jw_risc_op_handler(JW_RISC_GPU, 1) == JW_RISC_HANDLER_SHARED;
+    const int shared = jw_risc_op_handler(JW_RISC_GPU, 5) == JW_RISC_HANDLER_SHARED;
     return shared ? 0 : wrong_expectation("subset");
 }
 
@@ -724,6 +726,16 @@ static int wrong_neg(void)
     return row_holds(&changed) ? 0 : wrong_expectation("neg");
 }
 
+/* The ADDC row's expected result ignores the carry-in; the correct step
+ * rejects it. */
+static int wrong_addc(void)
+{
+    row changed;
+    if (!find_row(0x0422u, &changed)) return 0;
+    changed.result = 3;
+    return row_holds(&changed) ? 0 : wrong_expectation("addc");
+}
+
 /* MOVEFA must read the other bank; the control expects bank 0 to be the
  * source and bank 1 unchanged. */
 static int wrong_movefa(void)
@@ -759,6 +771,7 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--wrong-sh")) return wrong_sh();
     if (argc == 2 && !strcmp(argv[1], "--wrong-rorq")) return wrong_rorq();
     if (argc == 2 && !strcmp(argv[1], "--wrong-neg")) return wrong_neg();
+    if (argc == 2 && !strcmp(argv[1], "--wrong-addc")) return wrong_addc();
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-fault")) return expect_wrong_fault();
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-subset")) return expect_wrong_subset();
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-delay-slot")) return expect_wrong_delay_slot();
