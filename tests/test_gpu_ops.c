@@ -204,6 +204,8 @@ static const row gpu_rows[] = {
     {0xd45f, 0, 0xdeadbeefu, 0, 0xdeadbeefu, 0, 2, 0, 0},
     /* NOP (TRM p.51). */
     {0xe400, 0, 0xdeadbeefu, ALL_FLAGS, 0xdeadbeefu, ALL_FLAGS, 2, 0, 0},
+    /* SUBQT #1,R2 (TRM p.108): as SUBQ, flags unchanged. */
+    {0x1c22, 1, 10, ALL_FLAGS, 9, ALL_FLAGS, 2, 0, 0},
 };
 
 static int gpu_subset_rows(void)
@@ -280,9 +282,9 @@ static int gpu_fault_sweep(void)
 {
     for (uint32_t opcode = 0; opcode < 64u; ++opcode) {
         if (opcode == 0u || opcode == 2u || opcode == 4u || opcode == 6u ||
-            opcode == 30u || opcode == 31u || opcode == 34u || opcode == 35u ||
-            opcode == 38u || opcode == 41u || opcode == 47u || opcode == 51u ||
-            opcode == 52u || opcode == 53u || opcode == 57u)
+            opcode == 7u || opcode == 30u || opcode == 31u || opcode == 34u ||
+            opcode == 35u || opcode == 38u || opcode == 41u || opcode == 47u ||
+            opcode == 51u || opcode == 52u || opcode == 53u || opcode == 57u)
             continue;
         if (opcode_faults_in_step((uint16_t)(opcode << 10 | 2u))) return 1;
     }
@@ -525,10 +527,19 @@ static int expect_wrong_jump(void)
     return wrong ? 0 : wrong_expectation("jump");
 }
 
+/* The SUBQT row's expected result is off by one; the correct step rejects it. */
+static int wrong_subqt(void)
+{
+    row changed = gpu_rows[COUNT(gpu_rows) - 1];
+    ++changed.result;
+    return row_holds(&changed) ? 0 : wrong_expectation("subqt");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-result")) return expect_wrong_result();
     if (argc == 2 && !strcmp(argv[1], "--wrong-word")) return wrong_word();
+    if (argc == 2 && !strcmp(argv[1], "--wrong-subqt")) return wrong_subqt();
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-fault")) return expect_wrong_fault();
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-subset")) return expect_wrong_subset();
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-delay-slot")) return expect_wrong_delay_slot();
