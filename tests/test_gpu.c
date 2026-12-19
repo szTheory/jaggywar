@@ -410,6 +410,35 @@ static int gpu_refused(jw_machine *machine, uint32_t address, uint32_t value)
     return 1;
 }
 
+/* A GPU fetch of `pc` faults as the GPU and changes nothing but the fault
+ * record. `opcode_valid` says whether the instruction word was read. */
+static int gpu_fetch_refused(jw_machine *machine, uint32_t pc, uint32_t fault_address,
+                             uint32_t opcode_valid)
+{
+    static jw_machine before;
+    machine->gpu.data_org = 0x00040004u;
+    machine->gpu.pc = pc;
+    machine->gpu.pc_set = 1;
+    machine->gpu.go = 1;
+    before = *machine;
+    if (jw_risc_step(machine, &machine->gpu) != 0) return 0;
+    if (machine->state.fault != JW_FAULT_ADDRESS ||
+        machine->state.fault_pc != pc ||
+        machine->state.fault_address != fault_address ||
+        machine->state.fault_opcode_valid != opcode_valid ||
+        machine->state.fault_processor != JW_PROCESSOR_GPU)
+        return 0;
+    before.state.fault = machine->state.fault;
+    before.state.fault_pc = machine->state.fault_pc;
+    before.state.fault_address = machine->state.fault_address;
+    before.state.fault_opcode = machine->state.fault_opcode;
+    before.state.fault_opcode_valid = machine->state.fault_opcode_valid;
+    before.state.fault_processor = machine->state.fault_processor;
+    if (!same_machine(machine, &before)) return 0;
+    machine->state.fault = 0;
+    return 1;
+}
+
 /* A GPU G_FLAGS store of 0x400f sets Z/C/N/REGPAGE and leaves IMASK (the writer
  * only clears it) and every interrupt field alone. */
 static int gpu_flags_store(void)
@@ -460,6 +489,13 @@ static int gpu_bus_refusals(void)
     CHECK(gpu_refused(machine, JW_GPU_CTRL_ADDRESS, 1u));
     CHECK(gpu_refused(machine, 0xf1a104u, 0x1234u)); /* D_MTXC */
     CHECK(gpu_refused(machine, 0xf1a148u, 0x1234u)); /* LTXD */
+    /* The GPU register route covers the control registers and local RAM only:
+     * the matrix, high-data and remainder registers and the DSP local RAM fault
+     * as the GPU. */
+    CHECK(gpu_refused(machine, 0xf02108u, 0x1234u)); /* G_MTXA */
+    CHECK(gpu_refused(machine, 0xf02118u, 0x1234u)); /* G_HIDATA */
+    CHECK(gpu_refused(machine, 0xf0211cu, 0x1234u)); /* G_REMAIN */
+    CHECK(gpu_refused(machine, 0xf1b000u, 0x1234u)); /* DSP local RAM */
     CHECK(machine->gpu.mtxc == 0);
     CHECK(machine->devices.tx[0] == 0 && machine->devices.tx[1] == 0);
     /* The 68000 side: a DMAEN or interrupt bit in G_FLAGS, and a blitter write
@@ -469,6 +505,21 @@ static int gpu_bus_refusals(void)
     CHECK(refused(machine, PROBE_WRITE_LONG, 0xf02200u, 0));
     CHECK(refused(machine, PROBE_WRITE_LONG, 0xf02298u, 0x12345678u));
     CHECK(refused(machine, PROBE_WRITE_WORD, 0xf02200u, 0));
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* A fetch address outside the GPU window, and a MOVEI at the last word whose
+ * data words would extend past it, fault at the instruction. The odd PC was
+ * never fetched, so its record has no valid opcode; the MOVEI word was. */
+static int gpu_fetch_refusals(void)
+{
+    jw_machine *machine = loaded_machine();
+    const uint32_t last = JW_GPU_RAM_BASE + 4u * JW_GPU_RAM_WORDS - 2u;
+    CHECK(machine);
+    CHECK(gpu_fetch_refused(machine, JW_GPU_RAM_BASE + 1u, JW_GPU_RAM_BASE + 1u, 0));
+    poke_gpu(&machine->gpu, last, 0x9802u); /* MOVEI #imm,R2 */
+    CHECK(gpu_fetch_refused(machine, last, last, 1));
     jw_machine_destroy(machine);
     return 0;
 }
@@ -904,7 +955,8 @@ int main(int argc, char **argv)
         gpu_matrix_register_refusal() ||
         local_ram_view() || cpu_read_faults(JW_GPU_RAM_BASE) ||
         cpu_read_faults(JW_GPU_PC_ADDRESS) || gpu_flags_store() ||
-        gpu_flags_load() || gpu_bus_refusals() || running_refusals() ||
+        gpu_flags_load() || gpu_bus_refusals() || gpu_fetch_refusals() ||
+        running_refusals() ||
         stopped_refusals() || start_faults() || immediate_self_stop() ||
         same_step_start() || dsp_gpu_order() || stopped_68000_idles() ||
         gpu_budgets_agree() || gpu_reset_replay() || instance_isolation() ||
