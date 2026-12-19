@@ -962,7 +962,7 @@ them.
 | Reset values | Policy: registers, flags, local RAM and the control state are zero; the variant tag is set. |
 | `G_END` and BIG_INSTR | Policy: a start with `BIG_INSTR` missing from either half faults `JW_FAULT_STATUS` at `G_END`. |
 | PC and stop rules | Policy: a start without a fresh `G_PC` faults `JW_FAULT_STATUS` at `G_PC`; a stop is immediate, clears `GPUGO`, `G_PC` and the fresh-`G_PC` flag, and drops a pending jump. |
-| Accepted widths | Policy: registers are long words; local RAM is long-aligned at every width; main DRAM is long; the 16-bit view is read-only. |
+| Accepted widths | Policy: registers are long words; local RAM is long-aligned at every width; main DRAM is long; the 32-bit alias is write-only. |
 | Local-RAM low bits and half order | Policy: the low two address bits are ignored; offset 0 is the high half and offset 2 the low half, the order `BIG_INSTR` fetches. |
 | Undefined flags | Not applicable: every opcode whose flags the manual leaves undefined is outside the subset and faults before it executes. |
 | `DMAEN` refusal | Policy: a `G_FLAGS` store of DMAEN (0x8000) or an INT_ENA/INT_CLR bit faults; the accepted mask is `0x400f`. |
