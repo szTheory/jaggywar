@@ -5,7 +5,7 @@ diagnostic fixture, two authored direct-load guest profiles at 160×120 and
 320×240, a development profile at 160×120 that adds guest-visible exceptions,
 and a time-base profile (profile 5) that adds exceptions, fixed synthetic raw video
 and the JERRY DSP. All execute the declared partial 68000, and profile 5 also runs
-the [DSP](#profile-5-dsp). None boots firmware. Selected OP video and
+the [DSP](#profile-5-dsp) and the [GPU](#profile-5-gpu). None boots firmware. Selected OP video and
 JERRY serial raw audio are available where queried. The diagnostic profile's NTSC-oriented
 name is a development target, not board, clock, raster or retail compatibility
 evidence. No stable ABI is selected. The project is licensed under Apache-2.0. The [support page](supported.md)
@@ -304,7 +304,12 @@ instruction set, described under [Profile 5 DSP](#profile-5-dsp).
 | INT2 `0xF000E2` | 16-bit write only | A word write sets the existing `priority_restored` bookkeeping flag; vector-64 entry clears it. Reads and other widths fault. This does not model physical interrupt arbitration or resume stalls. |
 | Display-window registers | No guest read or write | Fixed profile parameters; writes fault. HBB/HBE=144/16, HDB1/HDB2/HDE=32/32/128 output clocks; VBB/VBE=230/10 and VDB/VDE=16/224 half-lines. |
 | OLP `0xF00020` | 32-bit write, word swapped | With a handoff, while the CRY beam runs: any phrase-aligned address (TRM rev. 8 "OLP"); the list may be built afterwards. A line that then finds OLP outside RAM follows the [empty-line policy](#olp-outside-ram-on-the-handoff). Otherwise, with or without a handoff: only while video is disabled, a 16-byte aligned address with room for a 24-byte list. |
-| G_FLAGS `0xF02100` | 32-bit write of zero, with a handoff | Accepted and discarded; no GPU starts and no state is kept (TRM rev. 8 page 58). Nonzero values, other widths, reads, and writes without a handoff fault. |
+| G_FLAGS `0xF02100` | 32-bit write of zero, with or without a handoff, while the GPU is stopped | Accepted and discarded; clears the GPU flags. Nonzero values, other widths and 68000-side reads fault (TRM rev. 8 page 58). The GPU itself loads and stores this register; see [Profile 5 GPU](#profile-5-gpu). |
+| G_END `0xF0210C` | 32-bit write while the GPU is stopped | The GPU runs only with `BIG_INSTR` set in both halves; `0x00040004` sets it. Any value is accepted while stopped and checked when the GPU fetches. Reads and writes while running fault (TRM rev. 8 pages 60–61). |
+| G_PC `0xF02110` | 32-bit write while the GPU is stopped | Sets the program counter and marks it fresh; a start without a fresh `G_PC` faults. Reads fault because the pipeline value is not modeled. Writes while running fault (TRM rev. 8 page 60). |
+| G_CTRL `0xF02114` | 32-bit read/write | Bit 0 is `GPUGO`: a 68000 write of 1 starts the GPU; any 68000 write while running faults, because only the GPU clears `GPUGO`. A GPU store of 0 stops it at once and clears the PC, a pending jump and `last_ls`. A long read returns VERSION 2 in bits 12–15 plus the live GO bit in bit 0. Other control bits and other widths fault (TRM rev. 8 pages 60–61). |
+| GPU local RAM `0xF03000`–`0xF03FFF` | 16-bit read/write at `0xF03000`, even addresses only | One long of local RAM per two words: offset 0 is the high half and offset 2 the low half, the order `BIG_INSTR` fetches. A long read here is not the documented external view and faults. The GPU fetches its program and data here (TRM rev. 8 "External CPU Access"). |
+| GPU local RAM alias `0xF0B000`–`0xF0BFFF` | 32-bit write only on a long boundary | Writes the whole local-RAM long. Reads and other widths fault; the 16-bit view reads it back. |
 | D_FLAGS `0xF1A100`, D_END `0xF1A10C`, D_PC `0xF1A110`, D_CTRL `0xF1A114` | 32-bit, with or without a handoff | DSP registers; see [Profile 5 DSP](#profile-5-dsp). |
 | DSP local RAM `0xF1B000`–`0xF1CFFF` | 32-bit read and write on a long boundary, with or without a handoff, while the DSP is stopped or running | Stored and read back; cleared by reset and load. The [DSP](#profile-5-dsp) fetches its program and data here. `MOVE.L`, `MOVEA.L` and the forms that read their operand through the device bus, such as `TST.L (An)`, `ADD.L (An),Dn` and `CMP.L d16(An),Dn`, reach it. Read-modify-write forms such as `ADDQ.L` or `OR.L` to memory, `CLR.L`, `MOVEM.L` and stack accesses require RAM and fault there (TRM rev. 8 "Memory Map" page 98, "External CPU Access"). Other widths and unaligned addresses fault. |
 | SMODE `0xF1A154` | 32-bit write only, with or without a handoff | Besides `0` and `5`, accepts `5` with any of the RISING, FALLING and EVERYWORD interrupt enables (`0x0D`, `0x15`, `0x1D`, `0x25`, `0x2D`, `0x35`, `0x3D`). Transmission, cadence and restart are those of `5` (TRM rev. 8 and Software Reference "SMODE"). The enables latch the DSP [sound interrupt](#sound-interrupt); the 68000 gets no serial interrupt and the JERRY interrupt control register `0xF10020` faults. |
@@ -812,14 +817,15 @@ Six opcode numbers name a different instruction on each variant:
 
 Until Phase 43 implements them, the six GPU rows fault
 `JW_FAULT_UNSUPPORTED_OPCODE` with `JW_PROCESSOR_GPU` and change nothing else.
-Phase 42 owns the 68000-side GPU register route and the GPU start/stop policy;
-this seam adds no GPU tick and no GPU register decode.
+Phase 42 now implements the 68000-side GPU register route, the GPU start/stop
+policy and the GPU tick; see [Profile 5 GPU](#profile-5-gpu).
 
 The flag writer is variant-aware. The GPU `G_FLAGS` layout stores Z, C and N in
 bits 0–2, IMASK in bit 3, INT_ENA0–4 in bits 4–8, INT_CLR0–4 in bits 9–13,
 REGPAGE in bit 14 and DMAEN in bit 15. The seam writer's accepted mask is
 `0x7fff`, so a DMAEN write (bit 15) is refused without changing a field; Phase
-42 owns the GPU register route and whether that refusal is surfaced as a fault.
+42 surfaces that refusal as a fault on both sides; see
+[Profile 5 GPU](#profile-5-gpu).
 The DSP keeps its own accepted mask and its sound enable and latch-clear bits.
 
 #### Placement decision
@@ -848,6 +854,66 @@ opcode numbers and 58 shared rows of 64. After the seam it is 861 lines with the
 same 71 `case` labels. The seam added an estimated 120–180 lines of descriptor,
 table and dispatch and about 8.6 KB to `jw_machine` (a second 8.5 KB RISC
 instance) against about 2.6 MB. None of the six criteria is met.
+
+## Profile 5 GPU
+
+Profile 5 runs the shared RISC instruction set on the GPU as well as the
+[DSP](#profile-5-dsp). A guest writes a program into GPU local RAM, sets `G_END`,
+a zero `G_FLAGS` and a fresh `G_PC`, then writes 1 to `G_CTRL`. The GPU runs
+before the DSP in the fixed tick and may stop itself by storing 0 to `G_CTRL`.
+This works with or without a cartridge handoff. Profiles 1 to 4 cannot start
+the GPU; on those profiles a zero `G_CTRL` write is accepted and discarded as
+before.
+
+The GPU executes only the shared RISC rows this phase. The six GPU-only opcodes
+listed under [Shared RISC core](#shared-risc-core-v015) fault
+`JW_FAULT_UNSUPPORTED_OPCODE` as `JW_PROCESSOR_GPU` until Phase 43. DMAEN, the
+GPU interrupt enables and latch clears, the blitter registers and every DSP
+register are refused from both processors and change nothing but the fault
+record.
+
+The GPU register block is decoded only on profile 5. `G_END`, `G_PC`, `G_FLAGS`
+and `G_CTRL` are 32-bit words; local RAM is the 16-bit view at `0xF03000` and the
+32-bit write-only alias at `0xF0B000`. Rows are in the
+[profile-5 register table](#profile-5-tom-time-base).
+
+### Starting, stopping and scheduling
+
+The guest writes `G_PC`, then writes 1 to `G_CTRL`. A start without a fresh
+`G_PC` faults `JW_FAULT_STATUS` at `0xF02110`; a start whose `G_END` lacks
+`BIG_INSTR` in either half faults `JW_FAULT_STATUS` at `0xF0210C`. While
+`GPUGO` is set, each work step runs up to 9 GPU instructions after the 68000
+action and before the DSP. The GPU stops when it stores 0 to `G_CTRL`; the stop
+is immediate, its program counter becomes 0, a pending jump is dropped and the
+fresh-`G_PC` flag is cleared, so write `G_PC` again before the next start. This
+is emulator policy. A stopped 68000 idles for as long as the GPU runs. The
+count and the order are emulator policy, not GPU timing, so a guest should poll
+`G_CTRL` and not count steps.
+
+The GPU-side `G_FLAGS` load returns `flags | IMASK | REGPAGE`, mirroring the
+DSP's `D_FLAGS` read, so a handler can save and restore the flags it can change.
+A GPU-side `G_FLAGS` store accepts only Z, C, N, IMASK and REGPAGE (`0x400f`);
+INT_ENA0–4, INT_CLR0–4 and DMAEN fault until Phase 43. The 68000-side `G_FLAGS`
+read faults.
+
+There is no call to inspect GPU registers: a guest copies its results to main
+RAM, where `jw_machine_read_ram` can read them.
+
+### Open cases and how they are settled
+
+The manuals leave these open or the model chooses a narrower contract. None is
+checked on hardware, and a program meant for hardware should not rely on any of
+them.
+
+| Case | This model |
+|---|---|
+| 16-bit local-RAM half order | Policy: offset 0 is the high half and offset 2 the low half, the order `BIG_INSTR` fetches; the 32-bit alias is the preferred load path. |
+| `G_PC` read | Policy: faults, because the pipeline value is not modeled. |
+| 68000 `G_CTRL` write of 1 while running | Fault. Only the GPU clears `GPUGO`; a 68000 write of any value while running faults. |
+| GPU store to `G_END` or `G_PC` | Fault. The GPU changes those registers only through the 68000-side route. |
+| GPU `G_FLAGS` store mask | Policy: `0x400f` accepts Z, C, N, IMASK and REGPAGE; INT_ENA, INT_CLR and DMAEN fault until Phase 43. |
+| GPU-side `G_FLAGS` read against the 68000-side read fault | Policy: the GPU loads `flags \| IMASK \| REGPAGE`; the 68000 read faults. |
+| `G_END` value at reset | Policy: zero, so a start without writing `G_END` faults. |
 
 ## Operation postconditions
 

@@ -98,7 +98,11 @@ forms; logic and bit operations; shifts and rotates; multiply,
 multiply-accumulate, matrix multiply (MMULT), divide and saturation; moves,
 including between the two register banks, MOVEI and MOVE PC; MTOI, NORMI and
 MIRROR; every byte, word and long load and store form; jumps and NOP. The DSP
-reads and writes main DRAM and, with a handoff, reads the cartridge. Cases the
+reads and writes main DRAM and, with a handoff, reads the cartridge. Profile 5,
+with or without a handoff, also runs the GPU through its documented register
+route: the guest loads a program into GPU local RAM, sets `G_END`, a zero
+`G_FLAGS` and a fresh `G_PC`, starts it with `G_CTRL` and reads its results from
+main RAM. The GPU executes the shared RISC instruction set. Cases the
 manuals leave open follow [written choices](native-contract.md#open-cases-and-how-they-are-settled)
 or fault. A DSP program can also take the
 [sound interrupt](native-contract.md#sound-interrupt) and produce the serial
@@ -108,7 +112,8 @@ audio follows the NTSC system clock of 26,590,906 Hz, a secondary-source value;
 profiles 1 to 4 keep the software rate. See the
 [profile 5 serial clock](av-diagnostic.md#profile-5-serial-clock).
 
-**Not supported:** GPU and blitter behavior, DSP interrupt sources other than
+**Not supported:** the six GPU-only opcodes (`SAT8`, `SAT16`, `LOADP`, `STOREP`,
+`SAT24`, `PACK`/`UNPACK`), GPU interrupts, GPU single-step, blitter behavior, DSP interrupt sources other than
 the sound interrupt, DSP timers, the DSP wave table ROM, DSP timing, interrupt arbitration or bus stalls, background color outside the profile-5 BGEN fill, and
 physical audio or video accuracy. Profile 5's one-value STOP fill does not model the general
 background generator. Its programmed VI values and field rollover are software
