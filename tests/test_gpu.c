@@ -679,12 +679,12 @@ static int stopped_68000_idles(void)
     return 0;
 }
 
-/* The same GPU program reaches the same machine when advanced in 1-, 2- and
- * 7-step chunks. */
+/* The same GPU program reaches the same machine when advanced in 1-, 2-, 7-step
+ * and maximum-budget chunks. */
 static int gpu_budgets_agree(void)
 {
     static guest g;
-    static const uint32_t budgets[3] = {1, 2, 7};
+    static const uint32_t budgets[4] = {1, 2, 7, JW_MAX_WORK_STEPS};
     jw_machine *reference = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
     jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
     build_gpu_polling(&g);
@@ -697,6 +697,40 @@ static int gpu_budgets_agree(void)
     }
     jw_machine_destroy(machine);
     jw_machine_destroy(reference);
+    return 0;
+}
+
+/* Reset restores the GPU to a zeroed, tagged instance, and both the reset
+ * replay and a second load reach the same machine as a separately loaded and run
+ * fresh machine. The reference is loaded and run once and never reset, so each
+ * comparison is against a different machine, not the one under test. */
+static int gpu_reset_replay(void)
+{
+    static guest g;
+    static const jw_risc zero = { .variant = JW_RISC_GPU };
+    jw_machine *fresh = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    uint32_t value = 0;
+    CHECK(fresh && machine);
+    build_gpu_polling(&g);
+    CHECK(load(machine, &g));
+    CHECK(run_to_waiting(machine, JW_MAX_WORK_STEPS));
+    CHECK(ram_long(machine, 0x2004, &value) && value == 0x0cu);
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    CHECK(!memcmp(&machine->gpu, &zero, sizeof zero));
+    CHECK(load(fresh, &g));
+    CHECK(run_to_waiting(fresh, JW_MAX_WORK_STEPS));
+    CHECK(ram_long(fresh, 0x2004, &value) && value == 0x0cu);
+    /* Reset restores the direct-load payload, so the guest runs from the start. */
+    CHECK(run_to_waiting(machine, JW_MAX_WORK_STEPS));
+    CHECK(ram_long(machine, 0x2004, &value) && value == 0x0cu);
+    CHECK(same_machine(machine, fresh));
+    /* A second load without reset reaches the same machine again. */
+    CHECK(load(machine, &g));
+    CHECK(run_to_waiting(machine, JW_MAX_WORK_STEPS));
+    CHECK(same_machine(machine, fresh));
+    jw_machine_destroy(fresh);
+    jw_machine_destroy(machine);
     return 0;
 }
 
@@ -873,6 +907,6 @@ int main(int argc, char **argv)
         gpu_flags_load() || gpu_bus_refusals() || running_refusals() ||
         stopped_refusals() || start_faults() || immediate_self_stop() ||
         same_step_start() || dsp_gpu_order() || stopped_68000_idles() ||
-        gpu_budgets_agree() || instance_isolation() ||
+        gpu_budgets_agree() || gpu_reset_replay() || instance_isolation() ||
         cleared_fault_keeps_68000_label();
 }
