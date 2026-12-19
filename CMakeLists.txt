@@ -1070,7 +1070,7 @@ endif()
   set(JW_GPU_OPS_CONTROL_SCRIPT "cmake_minimum_required(VERSION 3.20)\n")
   foreach(control IN ITEMS "--expect-wrong-result|result" "--wrong-word|word"
       "--expect-wrong-fault|fault" "--expect-wrong-subset|subset"
-      "--expect-wrong-delay-slot|delay-slot")
+      "--expect-wrong-delay-slot|delay-slot" "--expect-wrong-jump|jump")
     string(REPLACE "|" ";" control_parts "${control}")
     list(GET control_parts 0 control_mode)
     list(GET control_parts 1 control_marker)

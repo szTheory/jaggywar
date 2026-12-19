@@ -188,7 +188,8 @@ static const row gpu_rows[] = {
      0x89abcdefu, 2},
     /* MOVE PC,R2 (TRM p.50). */
     {0xcc02, 0, 0, ALL_FLAGS, JW_GPU_RAM_BASE, ALL_FLAGS, 2, 0, 0},
-    /* JUMP (R1) (TRM p.41): the delay slot is checked separately. */
+    /* JUMP (R1) (TRM p.41): the target and delay slot are checked in
+     * taken_jump_runs_slot and never_jump_runs_slot. */
     {0xd020, JW_GPU_RAM_BASE + 0x40u, 0xdeadbeefu, 0, 0xdeadbeefu, 0, 2, 0, 0},
     /* JR +2 taken (TRM pp.39-40). */
     {0xd440, 0, 0xdeadbeefu, 0, 0xdeadbeefu, 0, 2, 0, 0},
@@ -314,6 +315,48 @@ static int never_jr_runs_slot(void)
     CHECK(jw_risc_step(machine, &machine->gpu) == 1);
     CHECK(machine->gpu.r[2] == 31u);
     CHECK(machine->gpu.pc == JW_GPU_RAM_BASE + 4u);
+    CHECK(machine->gpu.slot == 0u);
+    CHECK(machine->state.fault == JW_FAULT_NONE);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* A JUMP whose condition never holds still runs its slot, then falls through. */
+static int never_jump_runs_slot(void)
+{
+    jw_machine *machine = gpu_machine();
+    CHECK(machine);
+    machine->gpu.r[1] = JW_GPU_RAM_BASE + 0x40u;
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE, 0xd03fu);      /* JUMP (R1), condition 31 never */
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE + 2u, 0x8fe2u);
+    CHECK(jw_risc_step(machine, &machine->gpu) == 1);
+    CHECK(machine->gpu.slot == 1u);
+    CHECK(machine->gpu.target == JW_GPU_RAM_BASE + 0x40u);
+    CHECK(jw_risc_step(machine, &machine->gpu) == 1);
+    CHECK(machine->gpu.r[2] == 31u);
+    CHECK(machine->gpu.pc == JW_GPU_RAM_BASE + 4u);
+    CHECK(machine->gpu.slot == 0u);
+    CHECK(machine->state.fault == JW_FAULT_NONE);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* A taken JUMP executes its delay-slot instruction, then reaches the address in
+ * R1. */
+static int taken_jump_runs_slot(void)
+{
+    jw_machine *machine = gpu_machine();
+    CHECK(machine);
+    machine->gpu.r[1] = JW_GPU_RAM_BASE + 0x40u;
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE, 0xd020u);      /* JUMP (R1), condition 0 */
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE + 2u, 0x8fe2u); /* MOVEQ #31,R2 in the slot */
+    CHECK(jw_risc_step(machine, &machine->gpu) == 1);
+    CHECK(machine->gpu.pc == JW_GPU_RAM_BASE + 2u);
+    CHECK(machine->gpu.slot == 2u);
+    CHECK(machine->gpu.target == JW_GPU_RAM_BASE + 0x40u);  /* pins the target */
+    CHECK(jw_risc_step(machine, &machine->gpu) == 1);
+    CHECK(machine->gpu.r[2] == 31u);
+    CHECK(machine->gpu.pc == JW_GPU_RAM_BASE + 0x40u);
     CHECK(machine->gpu.slot == 0u);
     CHECK(machine->state.fault == JW_FAULT_NONE);
     jw_machine_destroy(machine);
@@ -448,6 +491,22 @@ static int expect_wrong_delay_slot(void)
     return executed ? 0 : wrong_expectation("delay-slot");
 }
 
+/* A taken JUMP targets the address in R1; the control expects the fall-through
+ * address, the target a broken JUMP would use. */
+static int expect_wrong_jump(void)
+{
+    jw_machine *machine = gpu_machine();
+    int wrong;
+    CHECK(machine);
+    machine->gpu.r[1] = JW_GPU_RAM_BASE + 0x40u;
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE, 0xd020u);      /* JUMP (R1) */
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE + 2u, 0x8fe2u); /* slot MOVEQ */
+    CHECK(jw_risc_step(machine, &machine->gpu) == 1);
+    wrong = machine->gpu.target == JW_GPU_RAM_BASE + 2u;
+    jw_machine_destroy(machine);
+    return wrong ? 0 : wrong_expectation("jump");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-result")) return expect_wrong_result();
@@ -455,10 +514,12 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-fault")) return expect_wrong_fault();
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-subset")) return expect_wrong_subset();
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-delay-slot")) return expect_wrong_delay_slot();
+    if (argc == 2 && !strcmp(argv[1], "--expect-wrong-jump")) return expect_wrong_jump();
     if (argc != 1) return 2;
 
     return non_subset_opcode_faults_end_to_end() || gpu_subset_rows() ||
         gpu_fault_sweep() || taken_jr_runs_slot() || never_jr_runs_slot() ||
+        taken_jump_runs_slot() || never_jump_runs_slot() ||
         slot_load_store() || illegal_in_slot(0x9802u) || illegal_in_slot(0xcc02u) ||
         illegal_in_slot(0xd020u) || illegal_in_slot(0xd440u) ||
         opcode_faults_in_step(0xd443u) /* reserved condition 3 */ || stop_store();
