@@ -335,7 +335,8 @@ static int shared_rows_agree(void)
 }
 
 /* The step has no hidden state: two identical machines give the same result,
- * and the same word from the same saved state gives the same result twice. */
+ * and the same word from the same saved state gives the same result twice. The
+ * same ADD is checked on both instances. */
 static int idempotent_step(void)
 {
     jw_machine *one = vector_machine();
@@ -360,6 +361,24 @@ static int idempotent_step(void)
     one->dsp.r[2] = 4; one->dsp.flags = 0; one->dsp.pc = JW_DSP_RAM_BASE;
     CHECK(jw_risc_step(one, &one->dsp) == 1);
     CHECK(one->dsp.r[2] == result && one->dsp.flags == flags && one->dsp.pc == pc);
+
+    one->gpu.r[1] = 3; one->gpu.r[2] = 4;
+    two->gpu.r[1] = 3; two->gpu.r[2] = 4;
+    poke_risc(&one->gpu, JW_GPU_RAM_BASE, 0x0022);
+    poke_risc(&two->gpu, JW_GPU_RAM_BASE, 0x0022);
+    one->gpu.pc = two->gpu.pc = JW_GPU_RAM_BASE;
+    one->gpu.data_org = two->gpu.data_org = 0x00040004;
+    CHECK(jw_risc_step(one, &one->gpu) == 1);
+    CHECK(jw_risc_step(two, &two->gpu) == 1);
+    CHECK(one->gpu.r[2] == two->gpu.r[2] && one->gpu.flags == two->gpu.flags &&
+          one->gpu.pc == two->gpu.pc);
+
+    result = one->gpu.r[2];
+    flags = one->gpu.flags;
+    pc = one->gpu.pc;
+    one->gpu.r[2] = 4; one->gpu.flags = 0; one->gpu.pc = JW_GPU_RAM_BASE;
+    CHECK(jw_risc_step(one, &one->gpu) == 1);
+    CHECK(one->gpu.r[2] == result && one->gpu.flags == flags && one->gpu.pc == pc);
 
     jw_machine_destroy(one);
     jw_machine_destroy(two);
