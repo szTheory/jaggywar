@@ -44,10 +44,10 @@ enum {
 #define JW_DSP_CONDITIONS UINT32_C(0x87700777)
 
 /* The variant descriptor carries what differs between the DSP and the GPU: the
- * local-RAM window, the D_END status address, the work-step quantum, the flag
- * bit positions and the fault processor. It is static const and never stored in
- * an instance, so jw_risc stays all uint32_t. The per-variant opcode tables
- * arrive in Plan 02. */
+ * local-RAM window and its MMULT matrix window, the D_END status address, the
+ * work-step quantum, the flag bit positions and the fault processor. The two
+ * per-variant opcode tables below carry the instruction rules. The descriptor is
+ * static const and never stored in an instance, so jw_risc stays all uint32_t. */
 typedef struct jw_risc_variant {
     uint32_t fault_processor;
     uint32_t ram_base, ram_words;
