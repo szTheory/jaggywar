@@ -103,7 +103,7 @@ with or without a handoff, also runs the GPU through its documented register
 route: the guest loads a program into GPU local RAM, sets `G_END`, a zero
 `G_FLAGS` and a fresh `G_PC`, starts it with `G_CTRL` and reads its results from
 main RAM. In this route the 68000 may write any 32-bit value to `G_CTRL` while the GPU is stopped;
-documented control bits are stored and readable, `VERSION` reads 2, the 16-bit view faults, and a stop clears `GPUGO`. A zero long write to `G_CTRL` while the GPU runs is accepted and stops the GPU; a nonzero running write still faults (TRM rev. 8 pages 61–62). The GPU runs
+documented control bits are stored and readable, `VERSION` reads 2, the 16-bit view faults, and a stop clears `GPUGO`. A zero long write to G_CTRL while the GPU runs is accepted and stops the GPU; a nonzero running write still faults (TRM rev. 8 pages 61–62). The GPU runs
 exactly 32 instructions: `MOVEI`, `MOVEQ`, `MOVE`, `MOVETA`, `MOVEFA`,
 `ADD`/`ADDC`/`ADDQ`/`ADDQT`, `SUB`/`SUBQ`/`SUBQT`, `CMP`/`CMPQ`, `NEG`, `NOT`, `AND`, `BTST`, `OR`, `XOR`, `SH`, `SHLQ`, `SHRQ`, `RORQ`, `LOADB`, `STOREB`, `JR`/`JUMP` with their conditions and
 delay slot, `LOAD` and `STORE` long (a store of 0 to `G_CTRL` is the stop),
