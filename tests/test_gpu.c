@@ -331,6 +331,110 @@ static int refused(jw_machine *machine, uint16_t op, uint32_t address, uint32_t 
     return 1;
 }
 
+/* Put `word` at the GPU's PC and step it once. The GPU is tagged, running and
+ * has BIG_INSTR, so only the instruction under test decides the result. */
+static int gpu_step(jw_machine *machine, uint16_t word)
+{
+    machine->gpu.data_org = 0x00040004u;
+    machine->gpu.pc = JW_GPU_RAM_BASE;
+    machine->gpu.pc_set = 1;
+    machine->gpu.go = 1;
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE, word);
+    return jw_risc_step(machine, &machine->gpu);
+}
+
+/* A GPU store of `value` to `address` faults at `address` as the GPU and changes
+ * nothing but the fault record. STORE R2,(R1). */
+static int gpu_refused(jw_machine *machine, uint32_t address, uint32_t value)
+{
+    static jw_machine before;
+    machine->gpu.r[1] = address;
+    machine->gpu.r[2] = value;
+    machine->gpu.data_org = 0x00040004u;
+    machine->gpu.pc = JW_GPU_RAM_BASE;
+    machine->gpu.pc_set = 1;
+    machine->gpu.go = 1;
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE, 0xbc22u);
+    before = *machine;
+    if (jw_risc_step(machine, &machine->gpu) != 0) return 0;
+    if (machine->state.fault != JW_FAULT_ADDRESS ||
+        machine->state.fault_address != address ||
+        machine->state.fault_processor != JW_PROCESSOR_GPU)
+        return 0;
+    before.state.fault = machine->state.fault;
+    before.state.fault_pc = machine->state.fault_pc;
+    before.state.fault_address = machine->state.fault_address;
+    before.state.fault_opcode = machine->state.fault_opcode;
+    before.state.fault_opcode_valid = machine->state.fault_opcode_valid;
+    before.state.fault_processor = machine->state.fault_processor;
+    if (!same_machine(machine, &before)) return 0;
+    machine->state.fault = 0;
+    return 1;
+}
+
+/* A GPU G_FLAGS store of 0x400f sets Z/C/N/REGPAGE and leaves IMASK (the writer
+ * only clears it) and every interrupt field alone. */
+static int gpu_flags_store(void)
+{
+    jw_machine *machine = loaded_machine();
+    CHECK(machine);
+    machine->gpu.imask = 1; /* pre-set: the writer only clears IMASK */
+    machine->gpu.r[1] = JW_GPU_FLAGS_ADDRESS;
+    machine->gpu.r[2] = 0x400fu;
+    CHECK(gpu_step(machine, 0xbc22u) == 1); /* STORE R2,(R1) */
+    CHECK(machine->state.fault == JW_FAULT_NONE);
+    CHECK(machine->gpu.flags == 0x7u);
+    CHECK(machine->gpu.imask == 1u);
+    CHECK(machine->gpu.regpage == 1u);
+    for (unsigned i = 0; i < 5; ++i) CHECK(machine->gpu.int_ena[i] == 0);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* A GPU G_FLAGS load composes the live flags, IMASK and REGPAGE. */
+static int gpu_flags_load(void)
+{
+    jw_machine *machine = loaded_machine();
+    CHECK(machine);
+    machine->gpu.flags = 0x5u;
+    machine->gpu.imask = 1;
+    machine->gpu.regpage = 1;
+    machine->gpu.r[1] = JW_GPU_FLAGS_ADDRESS;
+    machine->gpu.r[2] = 0xdeadbeefu;
+    CHECK(gpu_step(machine, 0xa422u) == 1); /* LOAD (R1),R2 */
+    CHECK(machine->state.fault == JW_FAULT_NONE);
+    CHECK(machine->gpu.r[2] == 0x400du);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* The GPU bus refuses DMAEN, the interrupt fields, G_END/G_PC, a nonzero G_CTRL
+ * store and the DSP registers; the 68000 refuses the same surface. */
+static int gpu_bus_refusals(void)
+{
+    jw_machine *machine = loaded_machine();
+    CHECK(machine);
+    CHECK(gpu_refused(machine, JW_GPU_FLAGS_ADDRESS, 0x8000u)); /* DMAEN */
+    CHECK(gpu_refused(machine, JW_GPU_FLAGS_ADDRESS, 0x0010u)); /* INT_ENA0 */
+    CHECK(gpu_refused(machine, JW_GPU_FLAGS_ADDRESS, 0x0200u)); /* INT_CLR0 */
+    CHECK(gpu_refused(machine, JW_GPU_END_ADDRESS, 0x00040004u));
+    CHECK(gpu_refused(machine, JW_GPU_PC_ADDRESS, JW_GPU_RAM_BASE));
+    CHECK(gpu_refused(machine, JW_GPU_CTRL_ADDRESS, 1u));
+    CHECK(gpu_refused(machine, 0xf1a104u, 0x1234u)); /* D_MTXC */
+    CHECK(gpu_refused(machine, 0xf1a148u, 0x1234u)); /* LTXD */
+    CHECK(machine->gpu.mtxc == 0);
+    CHECK(machine->devices.tx[0] == 0 && machine->devices.tx[1] == 0);
+    /* The 68000 side: a DMAEN or interrupt bit in G_FLAGS, and a blitter write
+     * of either width, fault as the 68000. */
+    CHECK(refused(machine, PROBE_WRITE_LONG, JW_GPU_FLAGS_ADDRESS, 0x8000u));
+    CHECK(refused(machine, PROBE_WRITE_LONG, JW_GPU_FLAGS_ADDRESS, 0x0010u));
+    CHECK(refused(machine, PROBE_WRITE_LONG, 0xf02200u, 0));
+    CHECK(refused(machine, PROBE_WRITE_LONG, 0xf02298u, 0x12345678u));
+    CHECK(refused(machine, PROBE_WRITE_WORD, 0xf02200u, 0));
+    jw_machine_destroy(machine);
+    return 0;
+}
+
 /* Every GPU register write the 68000 makes while the GPU runs faults and
  * changes no GPU field. */
 static int running_refusals(void)
@@ -426,6 +530,7 @@ int main(void)
 {
     return end_to_end_program() || g_ctrl_read() || cross_processor_refusal() ||
         local_ram_view() || cpu_read_faults(JW_GPU_RAM_BASE) ||
-        cpu_read_faults(JW_GPU_PC_ADDRESS) || running_refusals() ||
+        cpu_read_faults(JW_GPU_PC_ADDRESS) || gpu_flags_store() ||
+        gpu_flags_load() || gpu_bus_refusals() || running_refusals() ||
         stopped_refusals() || start_faults() || immediate_self_stop();
 }
