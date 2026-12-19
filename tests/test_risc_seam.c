@@ -147,7 +147,7 @@ static int is_collision(uint32_t opcode)
 static int is_gpu_subset(uint32_t opcode)
 {
     static const uint32_t subset[] = {
-        0, 2, 3, 4, 6, 7, 10, 11, 13, 24, 25, 30, 31, 34, 35, 36, 38, 39, 41, 47, 51, 52, 53, 57
+        0, 2, 3, 4, 6, 7, 10, 11, 13, 24, 25, 30, 31, 34, 35, 36, 37, 38, 39, 41, 47, 51, 52, 53, 57
     };
     for (unsigned i = 0; i < COUNT(subset); ++i)
         if (subset[i] == opcode) return 1;
