@@ -42,13 +42,14 @@ enum {
 #define JW_RISC_GPU UINT32_C(1)
 /* The handler column of the per-variant opcode tables. A shared row falls
  * through to the one instruction switch; any other id is the variant's own
- * instruction. The GPU's six own rows fault as unimplemented until Phase 43. */
+ * instruction and faults as that variant. The GPU implements only its locked
+ * subset, so every other GPU row is unimplemented. */
 #define JW_RISC_HANDLER_SHARED UINT32_C(0)
 #define JW_RISC_HANDLER_UNIMPLEMENTED UINT32_C(1)
 /* The declarative rule columns of the per-variant opcode table. Shared rows
  * still execute through the one switch; these name the rule each row carries
  * so the table states the variant difference instead of hiding it in code.
- * Phase 43 consumes the GPU rows' columns when it gives them semantics. */
+ * The seam test reads the columns; the emulator does not branch on them. */
 enum {
     FLAG_RESULT, FLAG_Z_ONLY, FLAG_UNCHANGED,
     R1_SOURCE, R1_QUICK_1_32, R1_SIGNED_5, R1_ZERO, R1_SUBOP_0_1, R1_POINTER, R1_OFFSET,
