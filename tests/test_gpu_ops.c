@@ -20,6 +20,12 @@
 
 #define COUNT(array) (sizeof(array) / sizeof((array)[0]))
 
+/* Flags in the order of G_FLAGS bits 0-2 (TRM rev. 8 p.108). */
+#define Z 1u
+#define C 2u
+#define N 4u
+#define ALL_FLAGS (Z | C | N)
+
 /* A direct-load image whose 68000 program runs from 0x1000. */
 #define CODE_BASE UINT32_C(0x1000)
 
@@ -91,17 +97,127 @@ static inline void poke_gpu(jw_risc *gpu, uint32_t address, uint16_t word)
                          : (*slot & 0xffffu) | (uint32_t)word << 16;
 }
 
+/* The local-RAM long at `address`. */
+static uint32_t *local_long(jw_risc *gpu, uint32_t address)
+{
+    return &gpu->ram[(address - JW_GPU_RAM_BASE) / 4u];
+}
+
+/* A reset machine with the GPU tagged, running and in BIG_INSTR order, pointed
+ * at the start of its local RAM. */
+static jw_machine *gpu_machine(void)
+{
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    if (!machine) return NULL;
+    if (jw_machine_reset(machine) != JW_OK) {
+        jw_machine_destroy(machine);
+        return NULL;
+    }
+    machine->gpu.data_org = 0x00040004u;
+    machine->gpu.pc = JW_GPU_RAM_BASE;
+    return machine;
+}
+
+/* One literal-word row: R1 = s, R2 = d, the starting flags, and the expected
+ * R2, flags and program-counter advance from the RAM base. `mem` is the MOVEI
+ * immediate or the local-RAM long a LOAD or STORE touches; transfer selects
+ * which. */
+typedef struct row {
+    uint16_t word;
+    uint32_t s, d, flags_in, result, flags;
+    uint32_t next;
+    uint32_t mem;
+    int transfer; /* 0 none, 1 LOAD, 2 STORE */
+} row;
+
+static int row_holds(const row *r)
+{
+    jw_machine *machine = gpu_machine();
+    int held;
+    if (!machine) return 0;
+    machine->gpu.r[1] = r->s;
+    machine->gpu.r[2] = r->d;
+    machine->gpu.flags = r->flags_in;
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE, r->word);
+    if (r->word >> 10 == 38u) { /* MOVEI: low word first, then the high word. */
+        poke_gpu(&machine->gpu, JW_GPU_RAM_BASE + 2u, (uint16_t)r->mem);
+        poke_gpu(&machine->gpu, JW_GPU_RAM_BASE + 4u, (uint16_t)(r->mem >> 16));
+    }
+    if (r->transfer) *local_long(&machine->gpu, r->s) = r->mem;
+    held = jw_risc_step(machine, &machine->gpu) == 1 &&
+        machine->state.fault == JW_FAULT_NONE &&
+        machine->gpu.r[2] == r->result && machine->gpu.r[1] == r->s &&
+        machine->gpu.flags == r->flags &&
+        machine->gpu.pc == JW_GPU_RAM_BASE + r->next;
+    if (r->transfer == 2) held = held && *local_long(&machine->gpu, r->s) == r->d;
+    jw_machine_destroy(machine);
+    return held;
+}
+
+/* One literal-word row per subset opcode. */
+static const row gpu_rows[] = {
+    /* ADD R1,R2 (TRM p.46): a carry out sets C. */
+    {0x0022, 1, 0xffffffffu, 0, 0, Z | C, 2, 0, 0},
+    /* ADDQ #1,R2 (TRM pp.45-46). */
+    {0x0822, 0, 1, 0, 2, 0, 2, 0, 0},
+    /* ADDQ #0,R2: an encoded field of 0 reads as 32 (policy). */
+    {0x0802, 0, 1, 0, 33, 0, 2, 0, 0},
+    /* SUB R1,R2 (TRM p.57): a borrow sets C. */
+    {0x1022, 5, 3, 0, 0xfffffffeu, C | N, 2, 0, 0},
+    /* SUBQ #1,R2 (TRM p.57). */
+    {0x1822, 0, 0, 0, 0xffffffffu, C | N, 2, 0, 0},
+    /* SUBQ #0,R2 reads 32 (policy): 32 - 32 is zero with no borrow. */
+    {0x1802, 0, 32, 0, 0, Z, 2, 0, 0},
+    /* CMP R1,R2 (TRM p.46): the flags of R2 - R1; R2 unchanged. */
+    {0x7822, 5, 3, 0, 3, C | N, 2, 0, 0},
+    /* CMPQ #-16,R2 (TRM p.46): C is the unsigned borrow (policy). */
+    {0x7e02, 0, 0, 0, 0, C, 2, 0, 0},
+    /* CMPQ #0,R2. */
+    {0x7c02, 0, 0, 0, 0, Z, 2, 0, 0},
+    /* MOVE R1,R2 (TRM p.49): the flags are unchanged. */
+    {0x8822, 0x12345678u, 0xffffffffu, ALL_FLAGS, 0x12345678u, ALL_FLAGS, 2, 0, 0},
+    /* MOVEQ #31,R2 (TRM p.51). */
+    {0x8fe2, 0, 0, ALL_FLAGS, 31, ALL_FLAGS, 2, 0, 0},
+    /* MOVEI #$12345678,R2: the low word first, then the high word (TRM p.50). */
+    {0x9802, 0, 0, ALL_FLAGS, 0x12345678u, ALL_FLAGS, 6, 0x12345678u, 0},
+    /* LOAD (R1),R2 (TRM p.49). */
+    {0xa422, JW_GPU_RAM_BASE + 0x100u, 0, ALL_FLAGS, 0x89abcdefu, ALL_FLAGS, 2,
+     0x89abcdefu, 1},
+    /* STORE R2,(R1) (TRM p.56). */
+    {0xbc22, JW_GPU_RAM_BASE + 0x100u, 0x11223344u, ALL_FLAGS, 0x11223344u, ALL_FLAGS, 2,
+     0x89abcdefu, 2},
+    /* MOVE PC,R2 (TRM p.50). */
+    {0xcc02, 0, 0, ALL_FLAGS, JW_GPU_RAM_BASE, ALL_FLAGS, 2, 0, 0},
+    /* JUMP (R1) (TRM p.41): the delay slot is checked separately. */
+    {0xd020, JW_GPU_RAM_BASE + 0x40u, 0xdeadbeefu, 0, 0xdeadbeefu, 0, 2, 0, 0},
+    /* JR +2 taken (TRM pp.39-40). */
+    {0xd440, 0, 0xdeadbeefu, 0, 0xdeadbeefu, 0, 2, 0, 0},
+    /* JR +2 with a condition that never holds. */
+    {0xd45f, 0, 0xdeadbeefu, 0, 0xdeadbeefu, 0, 2, 0, 0},
+    /* NOP (TRM p.51). */
+    {0xe400, 0, 0xdeadbeefu, ALL_FLAGS, 0xdeadbeefu, ALL_FLAGS, 2, 0, 0},
+};
+
+static int gpu_subset_rows(void)
+{
+    for (unsigned i = 0; i < COUNT(gpu_rows); ++i) {
+        if (!row_holds(&gpu_rows[i])) {
+            fprintf(stderr, "%s:%d: row %u, word %04x\n", __FILE__, __LINE__, i,
+                    (unsigned)gpu_rows[i].word);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* One GPU step of `word` faults as unsupported at the instruction PC and changes
  * nothing but the fault record. */
 static int opcode_faults_in_step(uint16_t word)
 {
     static jw_machine expected;
-    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    jw_machine *machine = gpu_machine();
     CHECK(machine);
-    CHECK(jw_machine_reset(machine) == JW_OK); /* tags the GPU instance */
 
-    machine->gpu.data_org = 0x00040004u;
-    machine->gpu.pc = JW_GPU_RAM_BASE;
     poke_gpu(&machine->gpu, JW_GPU_RAM_BASE, word);
     expected = *machine;
     expected.state.fault = JW_FAULT_UNSUPPORTED_OPCODE;
@@ -119,8 +235,7 @@ static int opcode_faults_in_step(uint16_t word)
 
 /* ADDC is outside the locked subset: the 68000 stages it at the GPU RAM base
  * through the alias, starts the GPU, and the public API must report a distinct
- * GPU fault that changes nothing but the fault record. The test is red while
- * the GPU still executes every shared row. */
+ * GPU fault that changes nothing but the fault record. */
 static int non_subset_opcode_faults_end_to_end(void)
 {
     static guest g;
@@ -151,9 +266,200 @@ static int non_subset_opcode_faults_end_to_end(void)
     return 0;
 }
 
+/* The 49 non-subset opcodes all fault with the whole-machine diff: only the
+ * fault record changes. The subset list is the literal one, not the decoder. */
+static int gpu_fault_sweep(void)
+{
+    for (uint32_t opcode = 0; opcode < 64u; ++opcode) {
+        if (opcode == 0u || opcode == 2u || opcode == 4u || opcode == 6u ||
+            opcode == 30u || opcode == 31u || opcode == 34u || opcode == 35u ||
+            opcode == 38u || opcode == 41u || opcode == 47u || opcode == 51u ||
+            opcode == 52u || opcode == 53u || opcode == 57u)
+            continue;
+        if (opcode_faults_in_step((uint16_t)(opcode << 10 | 2u))) return 1;
+    }
+    return 0;
+}
+
+/* A taken JR executes its delay-slot instruction, then reaches +6. */
+static int taken_jr_runs_slot(void)
+{
+    jw_machine *machine = gpu_machine();
+    CHECK(machine);
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE, 0xd440u);      /* JR +2, condition 0 */
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE + 2u, 0x8fe2u); /* MOVEQ #31,R2 in the slot */
+    CHECK(jw_risc_step(machine, &machine->gpu) == 1);
+    CHECK(machine->gpu.pc == JW_GPU_RAM_BASE + 2u);
+    CHECK(machine->gpu.slot == 2u);
+    CHECK(machine->gpu.target == JW_GPU_RAM_BASE + 6u);
+    CHECK(jw_risc_step(machine, &machine->gpu) == 1);
+    CHECK(machine->gpu.r[2] == 31u);
+    CHECK(machine->gpu.pc == JW_GPU_RAM_BASE + 6u);
+    CHECK(machine->gpu.slot == 0u);
+    CHECK(machine->state.fault == JW_FAULT_NONE);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* A JR whose condition never holds still runs its slot, then falls through. */
+static int never_jr_runs_slot(void)
+{
+    jw_machine *machine = gpu_machine();
+    CHECK(machine);
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE, 0xd45fu); /* JR +2, condition 31 never */
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE + 2u, 0x8fe2u);
+    CHECK(jw_risc_step(machine, &machine->gpu) == 1);
+    CHECK(machine->gpu.slot == 1u);
+    CHECK(machine->gpu.target == JW_GPU_RAM_BASE + 6u);
+    CHECK(jw_risc_step(machine, &machine->gpu) == 1);
+    CHECK(machine->gpu.r[2] == 31u);
+    CHECK(machine->gpu.pc == JW_GPU_RAM_BASE + 4u);
+    CHECK(machine->gpu.slot == 0u);
+    CHECK(machine->state.fault == JW_FAULT_NONE);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* A LOAD and a STORE in a delay slot execute. */
+static int slot_load_store(void)
+{
+    static const uint16_t words[2] = {0xa422u, 0xbc22u}; /* LOAD, STORE */
+    for (unsigned i = 0; i < COUNT(words); ++i) {
+        jw_machine *machine = gpu_machine();
+        CHECK(machine);
+        machine->gpu.r[1] = JW_GPU_RAM_BASE + 0x100u;
+        machine->gpu.r[2] = 0x11223344u;
+        *local_long(&machine->gpu, JW_GPU_RAM_BASE + 0x100u) = 0x89abcdefu;
+        poke_gpu(&machine->gpu, JW_GPU_RAM_BASE, 0xd440u);
+        poke_gpu(&machine->gpu, JW_GPU_RAM_BASE + 2u, words[i]);
+        CHECK(jw_risc_step(machine, &machine->gpu) == 1);
+        CHECK(jw_risc_step(machine, &machine->gpu) == 1);
+        CHECK(machine->gpu.pc == JW_GPU_RAM_BASE + 6u);
+        CHECK(machine->gpu.r[2] == (i ? 0x11223344u : 0x89abcdefu));
+        CHECK(*local_long(&machine->gpu, JW_GPU_RAM_BASE + 0x100u) ==
+              (i ? 0x11223344u : 0x89abcdefu));
+        CHECK(machine->state.fault == JW_FAULT_NONE);
+        jw_machine_destroy(machine);
+    }
+    return 0;
+}
+
+/* An instruction in the GPU's illegal-in-slot set faults at the slot PC and
+ * changes nothing but the fault record. The JR before it has already run. */
+static int illegal_in_slot(uint16_t word)
+{
+    static jw_machine expected;
+    jw_machine *machine = gpu_machine();
+    CHECK(machine);
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE, 0xd440u);
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE + 2u, word);
+    CHECK(jw_risc_step(machine, &machine->gpu) == 1);
+    CHECK(machine->state.fault == JW_FAULT_NONE);
+    expected = *machine;
+    expected.state.fault = JW_FAULT_UNSUPPORTED_OPCODE;
+    expected.state.fault_processor = JW_PROCESSOR_GPU;
+    expected.state.fault_pc = JW_GPU_RAM_BASE + 2u;
+    expected.state.fault_address = JW_GPU_RAM_BASE + 2u;
+    expected.state.fault_opcode = word;
+    expected.state.fault_opcode_valid = 1;
+    CHECK(jw_risc_step(machine, &machine->gpu) == 0);
+    CHECK(same_machine(machine, &expected));
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* The GPU's stop is a store of 0 to G_CTRL: it clears GO, the PC and the
+ * fresh-PC flag and changes no flag. */
+static int stop_store(void)
+{
+    jw_machine *machine = gpu_machine();
+    CHECK(machine);
+    machine->gpu.go = 1;
+    machine->gpu.pc_set = 1;
+    machine->gpu.flags = ALL_FLAGS;
+    machine->gpu.r[5] = JW_GPU_CTRL_ADDRESS;
+    machine->gpu.r[6] = 0;
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE, 0xbca6u); /* STORE R6,(R5) */
+    CHECK(jw_risc_step(machine, &machine->gpu) == 1);
+    CHECK(machine->state.fault == JW_FAULT_NONE);
+    CHECK(machine->gpu.go == 0u);
+    CHECK(machine->gpu.pc == 0u);
+    CHECK(machine->gpu.pc_set == 0u);
+    CHECK(machine->gpu.flags == ALL_FLAGS);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* ---- negative controls ---- */
+
+static int wrong_expectation(const char *marker)
+{
+    fprintf(stderr, "wrong_expectation: %s\n", marker);
+    return 1;
+}
+
+/* The ADD row's expected result is off by one; the correct step rejects it. */
+static int expect_wrong_result(void)
+{
+    row changed = gpu_rows[0];
+    ++changed.result;
+    return row_holds(&changed) ? 0 : wrong_expectation("result");
+}
+
+/* The ADDQ row is given the word for #2 where it expects #1. */
+static int wrong_word(void)
+{
+    row changed = gpu_rows[1];
+    changed.word = 0x0842u; /* ADDQ #2,R2 */
+    return row_holds(&changed) ? 0 : wrong_expectation("word");
+}
+
+/* A non-subset GPU opcode must name the GPU; the control expects the DSP. */
+static int expect_wrong_fault(void)
+{
+    jw_machine *machine = gpu_machine();
+    int wrong;
+    CHECK(machine);
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE, 0x0402u); /* ADDC */
+    wrong = jw_risc_step(machine, &machine->gpu) == 0 &&
+        machine->state.fault_processor == JW_PROCESSOR_DSP;
+    jw_machine_destroy(machine);
+    return wrong ? 0 : wrong_expectation("fault");
+}
+
+/* Opcode 1 is outside the subset; the control expects its GPU row shared. */
+static int expect_wrong_subset(void)
+{
+    const int shared = jw_risc_op_handler(JW_RISC_GPU, 1) == JW_RISC_HANDLER_SHARED;
+    return shared ? 0 : wrong_expectation("subset");
+}
+
+/* MOVE PC may not run in a delay slot; the control expects it to execute. */
+static int expect_wrong_delay_slot(void)
+{
+    jw_machine *machine = gpu_machine();
+    int executed;
+    CHECK(machine);
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE, 0xd440u);      /* JR +2 */
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE + 2u, 0xcc02u); /* MOVE PC in the slot */
+    executed = jw_risc_step(machine, &machine->gpu) == 1 &&
+        jw_risc_step(machine, &machine->gpu) == 1;
+    jw_machine_destroy(machine);
+    return executed ? 0 : wrong_expectation("delay-slot");
+}
+
 int main(int argc, char **argv)
 {
-    (void)argv;
+    if (argc == 2 && !strcmp(argv[1], "--expect-wrong-result")) return expect_wrong_result();
+    if (argc == 2 && !strcmp(argv[1], "--wrong-word")) return wrong_word();
+    if (argc == 2 && !strcmp(argv[1], "--expect-wrong-fault")) return expect_wrong_fault();
+    if (argc == 2 && !strcmp(argv[1], "--expect-wrong-subset")) return expect_wrong_subset();
+    if (argc == 2 && !strcmp(argv[1], "--expect-wrong-delay-slot")) return expect_wrong_delay_slot();
     if (argc != 1) return 2;
-    return non_subset_opcode_faults_end_to_end() || opcode_faults_in_step(0x0422u);
+
+    return non_subset_opcode_faults_end_to_end() || gpu_subset_rows() ||
+        gpu_fault_sweep() || taken_jr_runs_slot() || never_jr_runs_slot() ||
+        slot_load_store() || illegal_in_slot(0x9802u) || illegal_in_slot(0xcc02u) ||
+        illegal_in_slot(0xd020u) || illegal_in_slot(0xd440u) ||
+        opcode_faults_in_step(0xd443u) /* reserved condition 3 */ || stop_store();
 }

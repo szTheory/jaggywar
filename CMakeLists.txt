@@ -1065,6 +1065,26 @@ endif()
   add_test(NAME jw_gpu_ops COMMAND jw-test-gpu-ops)
   set_tests_properties(jw_gpu_ops PROPERTIES TIMEOUT 30)
   list(APPEND JW_REQUIRED_TESTS jw_gpu_ops)
+  # Each control runs a GPU-subset check against a wrong expectation and must
+  # exit 1 with its marker.
+  set(JW_GPU_OPS_CONTROL_SCRIPT "cmake_minimum_required(VERSION 3.20)\n")
+  foreach(control IN ITEMS "--expect-wrong-result|result" "--wrong-word|word"
+      "--expect-wrong-fault|fault" "--expect-wrong-subset|subset"
+      "--expect-wrong-delay-slot|delay-slot")
+    string(REPLACE "|" ";" control_parts "${control}")
+    list(GET control_parts 0 control_mode)
+    list(GET control_parts 1 control_marker)
+    string(APPEND JW_GPU_OPS_CONTROL_SCRIPT "execute_process(COMMAND \"$<TARGET_FILE:jw-test-gpu-ops>\" ${control_mode}
+  RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 30)
+if(NOT result STREQUAL \"1\" OR NOT error MATCHES \"wrong_expectation: ${control_marker}\")
+  message(FATAL_ERROR \"Control ${control_mode} was not rejected: \${result}: \${output}\${error}\")
+endif()
+")
+  endforeach()
+  file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/GpuOpsControls.cmake" CONTENT "${JW_GPU_OPS_CONTROL_SCRIPT}")
+  add_test(NAME jw_gpu_ops_controls COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_BINARY_DIR}/GpuOpsControls.cmake")
+  set_tests_properties(jw_gpu_ops_controls PROPERTIES TIMEOUT 30)
+  list(APPEND JW_REQUIRED_TESTS jw_gpu_ops_controls)
   # Literal-word instruction vectors, with their own controls.
   add_executable(jw-test-dsp-ops tests/test_dsp_ops.c)
   target_include_directories(jw-test-dsp-ops PRIVATE src)
