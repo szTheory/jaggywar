@@ -30,7 +30,7 @@ else()
   set(JW_UNAVAILABLE_FILE_ROUTE_TESTS)
   list(APPEND JW_REQUIRED_TESTS ${JW_FILE_ROUTE_TESTS})
 endif()
-list(APPEND JW_REQUIRED_TESTS jw_timed_guest_rebuild jw_timed_guest jw_catch_guest_rebuild jw_catch_game jw_catch_limits jw_colorcard_guest_rebuild jw_colorcard_guest jw_game_replay jw_bitmap320_guest_rebuild jw_bitmap320_guest jw_exceptions_guest_rebuild jw_exceptions_guest jw_wrap_guest_controls jw_cpu_corpus jw_cpu_corpus_controls jw_cpu_pairs jw_cpu_breadth jw_cpu_breadth_audit jw_opcode_classes jw_opcode_classes_controls jw_compiled_devices jw_compiled_devices_controls jw_compiled_guest jw_compiled_guest_controls jw_compiled_image jw_gitattributes jw_support_docs jw_cpu_support_set jw_exceptions jw_exceptions_controls jw_exceptions_identity jw_exceptions_identity_control jw_evidence_gate jw_evidence_gate_controls)
+list(APPEND JW_REQUIRED_TESTS jw_timed_guest_rebuild jw_timed_guest jw_catch_guest_rebuild jw_catch_game jw_catch_limits jw_colorcard_guest_rebuild jw_colorcard_guest jw_game_replay jw_bitmap320_guest_rebuild jw_bitmap320_guest jw_exceptions_guest_rebuild jw_exceptions_guest jw_arith_ea_guest_rebuild jw_arith_ea_guest jw_wrap_guest_controls jw_cpu_corpus jw_cpu_corpus_controls jw_cpu_pairs jw_cpu_breadth jw_cpu_breadth_audit jw_opcode_classes jw_opcode_classes_controls jw_compiled_devices jw_compiled_devices_controls jw_compiled_guest jw_compiled_guest_controls jw_compiled_image jw_gitattributes jw_support_docs jw_cpu_support_set jw_exceptions jw_exceptions_controls jw_exceptions_identity jw_exceptions_identity_control jw_evidence_gate jw_evidence_gate_controls)
 
 function(jw_c_target target)
   set_target_properties(${target} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
@@ -337,6 +337,19 @@ endif()
   set_tests_properties(jw_exceptions_guest_rebuild PROPERTIES TIMEOUT 60 FIXTURES_SETUP jw_exceptions_image)
   add_test(NAME jw_exceptions_guest COMMAND jw-test-exceptions-guest "${CMAKE_BINARY_DIR}/exceptions.jgd" --check)
   set_tests_properties(jw_exceptions_guest PROPERTIES TIMEOUT 60 FIXTURES_REQUIRED jw_exceptions_image)
+  add_executable(jw-test-arith-ea-guest tests/test_arith_ea_guest.c)
+  target_link_libraries(jw-test-arith-ea-guest PRIVATE jaggywar)
+  jw_c_target(jw-test-arith-ea-guest)
+  add_test(NAME jw_arith_ea_guest_rebuild COMMAND "${CMAKE_COMMAND}"
+    "-DJW_SOURCE_DIR=${CMAKE_SOURCE_DIR}" "-DJW_BINARY_DIR=${CMAKE_BINARY_DIR}"
+    "-DJW_DEVELOPMENT_REBUILD=${JW_REBUILD_DEVELOPMENT_GUEST}" "-DJW_GUEST_TOOLS_DIR=${JW_GUEST_TOOLS_DIR}"
+    "-DJW_CANONICAL_RUN_ID=${JW_VERIFICATION_RUN_ID}"
+    "-DJW_GUEST_SPEC=${CMAKE_SOURCE_DIR}/fixtures/development/arith_ea.cmake"
+    "-DJW_GUEST_CHECKER=$<TARGET_FILE:jw-test-arith-ea-guest>" "-DJW_WRAP_GUEST=$<TARGET_FILE:jaggywar-wrap-guest>"
+    -P "${CMAKE_SOURCE_DIR}/cmake/BuildDevelopmentGuest.cmake")
+  set_tests_properties(jw_arith_ea_guest_rebuild PROPERTIES TIMEOUT 60 FIXTURES_SETUP jw_arith_ea_image)
+  add_test(NAME jw_arith_ea_guest COMMAND jw-test-arith-ea-guest "${CMAKE_BINARY_DIR}/arith_ea.jgd" --check)
+  set_tests_properties(jw_arith_ea_guest PROPERTIES TIMEOUT 60 FIXTURES_REQUIRED jw_arith_ea_image)
   if(JW_HOST_FILE_ROUTE_AVAILABLE)
     add_test(NAME jw_exceptions_guest_headless COMMAND "${CMAKE_COMMAND}"
       "-DJW_CLI=$<TARGET_FILE:jaggywar-headless>" "-DJW_IMAGE=${CMAKE_BINARY_DIR}/exceptions.jgd"
