@@ -249,8 +249,8 @@ address fault in profile 4 as in the others, and the trace bit is refused.
   set is covered by the hand rows and the corpus slice instead.
 - The exceptions corpus slice described under [CPU evidence record](#cpu-evidence-record):
   1,600 compared cases, replayed with both stack pointers and the frame bytes
-  compared; the seven profile-2 slices replay a second time on profile 4 and give profile
-  2's results for all 20,746 cases. The corpus is one emulator's behavior and the slice
+  compared; the eight profile-2 slices replay a second time on profile 4 and give profile
+  2's results for all 21,946 cases. The corpus is one emulator's behavior and the slice
   holds almost no executed RTE case, so the RTE evidence is mostly the privilege
   violation.
 - The [exceptions guest](development-guest.md#exceptions-guest), an original assembly
@@ -1387,8 +1387,8 @@ files that belong to that pair are left out as addressing mode not listed. Every
 pair is one form and its compared count is pinned. Cases left out are raised
 address errors of the memory forms only: ASL.w 279, ASR.w 283, LSL.w 262, LSR.w
 288, ROL.w 291, ROR.w 297, ROXL.w 272 and ROXR.w 276; privilege, written status
-and divide by zero remove none. With the exceptions and MOVEM slices described
-below the slices together are 2,822,983 bytes (about 2.69 MiB). The cases are MAME-generated and MIT-licensed
+and divide by zero remove none. With the exceptions, MOVEM and arith-ea slices
+described below the slices together are 2,822,983 bytes (about 2.69 MiB). The cases are MAME-generated and MIT-licensed
 (`tests/SingleStepTests-MIT.txt`) like the other slices.
 
 The sixth addition is `tests/data/m68000-exceptions-1.bin` (SHA-256
@@ -1514,7 +1514,7 @@ The exceptions slice replays on profile 4 and keeps the initial status register,
 so S and the stack pointer in use come from the case. The slices that replay on
 profile 2 are replayed a second time on profile 4 with the same forced supervisor
 mode and the same pinned counts: their cases hold no exception, so profile 4 must
-give the result profile 2 gives, and it does for all 20,746 compared cases (the
+give the result profile 2 gives, and it does for all 21,946 compared cases (the
 second pass compares both stack pointers as well). Instruction bytes and RAM are used as recorded. It runs through a flat 24-bit memory that exists only in a test build
 and is not in the shipped library. To regenerate the slice, download the listed
 files into a new directory outside the repository and run
@@ -1607,7 +1607,7 @@ selection, by reason.
 | `m68000-arith-ea.bin` | 150,051 | `76eda3d483bdf70bc867be2cf2b26c82e651c54513494bcefa07825ad672e851` | 6 | 1,200 | 11,092, 0, 1,190, 0, 0 |
 
 The nine slices are 2,822,983 bytes in all. The exceptions slice replays on
-profile 4 only; the MOVEM slice replays on profile 2 and again on profile 4. The
+profile 4 only; the MOVEM and arith-ea slices replay on profile 2 and again on profile 4. The
 rights note is the same for every slice: the SingleStepTests
 MIT notice shipped as `tests/SingleStepTests-MIT.txt` covers the vendored data.
 
