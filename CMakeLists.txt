@@ -640,8 +640,10 @@ rejected(--misclassify class_mismatch ${index})
   endif()
   # The MOVEM slice also replays on profile 2 and its pairs are matched by breadth
   # form rows, so it gets the same --drop-form control. Slice 6 is profile 4 and is
-  # not eligible.
+  # not eligible. The arith-ea slice (index 8) also replays on profile 2 and every
+  # pair is matched by a breadth form row, so it gets the same control.
   string(APPEND jw_drop_form_calls "rejected(--drop-form form_mismatch 7)\n")
+  string(APPEND jw_drop_form_calls "rejected(--drop-form form_mismatch 8)\n")
   file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/CpuCorpusControls.cmake" CONTENT "cmake_minimum_required(VERSION 3.20)
 # One control on one slice: the optional third argument aims it with --slice.
 function(rejected flag marker)
