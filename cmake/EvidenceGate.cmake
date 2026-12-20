@@ -243,6 +243,18 @@ endfunction()
 # byte.
 function(check_corpus_digests root)
   read_file("${root}" docs/native-contract.md contract)
+  # The known slice set is the corpus contract, not whatever the glob happens to
+  # return: deleting a slice and its table row must not shrink the check.
+  set(known_slices
+      m68000-slice.bin
+      m68000-breadth-1.bin
+      m68000-breadth-2.bin
+      m68000-breadth-3.bin
+      m68000-breadth-4.bin
+      m68000-breadth-5.bin
+      m68000-exceptions-1.bin
+      m68000-movem.bin)
+  list(LENGTH known_slices known_count)
   # The slice table row is "| `name` | bytes | `sha256` | ...". CMake's regex
   # engine has no {64} quantifier, so capture the hex and check its length.
   string(REGEX MATCHALL "\\| `([^`]+)` \\| [0-9,]+ \\| `([0-9a-f]+)` \\|" rows "${contract}")
@@ -260,13 +272,22 @@ function(check_corpus_digests root)
     list(APPEND recorded_digests "${digest}")
   endforeach()
   list(LENGTH recorded_names recorded_count)
+  if(NOT recorded_count EQUAL known_count)
+    message(FATAL_ERROR "JW_EVIDENCE_GATE: docs/native-contract.md records ${recorded_count} corpus slices, expected ${known_count}")
+  endif()
+  foreach(name IN LISTS known_slices)
+    list(FIND recorded_names "${name}" index)
+    if(index EQUAL -1)
+      message(FATAL_ERROR "JW_EVIDENCE_GATE: docs/native-contract.md does not record the corpus slice tests/data/${name}")
+    endif()
+  endforeach()
   file(GLOB slices "${root}/tests/data/*")
   list(LENGTH slices count)
   if(count LESS 1)
     message(FATAL_ERROR "JW_EVIDENCE_GATE: tests/data holds no corpus slice under ${root}")
   endif()
-  if(NOT count STREQUAL recorded_count)
-    message(FATAL_ERROR "JW_EVIDENCE_GATE: docs/native-contract.md records ${recorded_count} corpus slices but tests/data holds ${count}")
+  if(NOT count EQUAL known_count)
+    message(FATAL_ERROR "JW_EVIDENCE_GATE: tests/data holds ${count} corpus slices, expected ${known_count}")
   endif()
   foreach(slice IN LISTS slices)
     if(IS_DIRECTORY "${slice}")
@@ -277,6 +298,10 @@ function(check_corpus_digests root)
       message(FATAL_ERROR "JW_EVIDENCE_GATE: a corpus slice is outside the 1..1048576 byte bound: ${slice}")
     endif()
     get_filename_component(name "${slice}" NAME)
+    list(FIND known_slices "${name}" known_index)
+    if(known_index EQUAL -1)
+      message(FATAL_ERROR "JW_EVIDENCE_GATE: tests/data/${name} is not a known corpus slice")
+    endif()
     file(SHA256 "${slice}" digest)
     list(FIND recorded_names "${name}" index)
     if(index EQUAL -1)
