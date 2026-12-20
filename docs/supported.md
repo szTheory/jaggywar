@@ -198,12 +198,11 @@ does not establish.
 ## Measured progress
 
 In the software replay of one reference cartridge image — not confirmed on
-hardware — the emulated machine reaches field 222 of that image's video field
-sequence — the last field it completes — and the continuation ends at its
-20-stop budget. The next access the
-emulator does not model is a 68000 instruction form. The same image's title
-marker is near field 1838 and its playable marker is at field 3060; both are
-beyond field 222. Neither marker is reached, and this page makes no
-title-screen or playable claim. See
+hardware — the emulated machine's last completed field is 222 and its
+last changed field is 224, and the continuation ends at its 20-stop budget. The
+next access the emulator does not model is a 68000 instruction form. The same
+image's title marker is near field 1838 and its playable marker is at field
+3060; both are beyond field 222. Neither marker is reached, and this page makes
+no title-screen or playable claim. See
 [reproducible evidence](reproducible-evidence.md#measured-replay-progress) for
 what the measurement does and does not establish.
