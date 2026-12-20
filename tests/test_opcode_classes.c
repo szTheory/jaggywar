@@ -716,6 +716,20 @@ static int p4_check_evidence(const uint8_t *accepted2, int drop_first_row, int d
     return 0;
 }
 
+/* The number of words the committed expected profile 4 set holds beyond the
+ * expected profile 2 set. Derived from the generated header, so regenerating the
+ * expected set updates this figure instead of leaving a hand-edited copy. */
+static unsigned expected_added_count(void)
+{
+    unsigned word, added = 0;
+    for (word = 0; word < JW_RATCHET_WORDS; ++word) {
+        const unsigned byte = word >> 3, bit = 1u << (word & 7u);
+        if ((jw_expected_accepted[3][byte] & bit) && !(jw_expected_accepted[1][byte] & bit))
+            ++added;
+    }
+    return added;
+}
+
 /* Runs profile 4 in both modes and checks it against the table and the evidence
  * rows. control: 0 none, 1 flip an illegal word's class, 2 misclassify an
  * accepted legal word, 3 expect line-A to use vector 11, 4 drop an evidence row,
@@ -742,11 +756,13 @@ static int run_profile4(jw_machine *m, jw_machine *snapshot, jw_machine *before,
     if (p4_check_classes()) return 1;
     if (p4_check_evidence(accepted2, control == 4, control == 5, &added, &accepted4)) return 1;
     {
+        const unsigned expected_added = expected_added_count();
         unsigned accepted2_count = 0;
         for (word = 0; word < 65536u; ++word) accepted2_count += accepted2[word];
         printf("accepted4: profile4=%u profile2=%u added=%u\n", accepted4, accepted2_count, added);
-        if (added != 561u || accepted4 != accepted2_count + 561u) {
-            fprintf(stderr, "p4_added_count: profile 4 accepts %u words beyond profile 2, expected 561\n", added);
+        if (added != expected_added || accepted4 != accepted2_count + expected_added) {
+            fprintf(stderr, "p4_added_count: profile 4 accepts %u words beyond profile 2, expected %u\n", added,
+                    expected_added);
             return 1;
         }
     }
