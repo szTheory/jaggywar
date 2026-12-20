@@ -279,6 +279,10 @@ get_property(run_dir GLOBAL PROPERTY JW_RUN_DIRECTORY)
 get_property(receipt GLOBAL PROPERTY JW_RUN_RECEIPT)
 string(JSON canonical_run_id GET "${receipt}" run_id)
 jw_run_stage(tool-ctest-version "${JW_CTEST}" --version)
+# The evidence gate is file-level and seconds-level, so a doc-number, corpus or
+# row mismatch aborts before any configure/build. jw_run_stage fails the gate on
+# a non-zero result; never a bare execute_process here.
+jw_run_stage(preflight "${CMAKE_COMMAND}" "-DJW_ROOT=${JW_SOURCE}" "-DJW_MODE=check" -P "${JW_SOURCE}/cmake/EvidenceGate.cmake")
 
 # Handoff lane (CI-01): the cartridge handoff option in its own tree, so the
 # option-off core below stays the one every other check tests. The cheap source
