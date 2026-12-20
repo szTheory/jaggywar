@@ -75,8 +75,8 @@ endfunction()
 
 # The independent native-contract figure drifts from the committed block.
 control(doc-line docs/native-contract.md "30,327" "30,328" "docs/native-contract.md")
-# One corpus byte changes, so its SHA-256 is no longer recorded.
-control_append(corpus-byte tests/data/m68000-breadth-1.bin "X" "does not record the SHA-256 of tests/data/m68000-breadth-1.bin")
+# One corpus byte changes, so its SHA-256 no longer matches the recorded row.
+control_append(corpus-byte tests/data/m68000-breadth-1.bin "X" "for tests/data/m68000-breadth-1.bin, but the file is")
 # One pair row is removed, so the row count no longer matches the block.
 control(row-line tests/cpu_pairs.h "    {\"addal An,An\", 0xf1f8, 0xd1c8, 1},\n" "" "row parity")
 # The canonical field-metric definition is mutated, so the term check fails.

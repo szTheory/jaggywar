@@ -235,15 +235,38 @@ function(check_doc_numbers root)
   endif()
 endfunction()
 
-# Every committed corpus slice's SHA-256 appears in the copied native contract.
-# The slices are read from the check root, not the source tree, so a mutation
-# control can change a copied byte.
+# Every committed corpus slice matches the copied native contract exactly: the
+# contract's slice table and tests/data must hold the same file names, in the
+# same number, with each file's SHA-256 equal to its recorded row. A deleted
+# slice, a swapped digest or an unrecorded file fails. The slices are read from
+# the check root, not the source tree, so a mutation control can change a copied
+# byte.
 function(check_corpus_digests root)
   read_file("${root}" docs/native-contract.md contract)
+  # The slice table row is "| `name` | bytes | `sha256` | ...". CMake's regex
+  # engine has no {64} quantifier, so capture the hex and check its length.
+  string(REGEX MATCHALL "\\| `([^`]+)` \\| [0-9,]+ \\| `([0-9a-f]+)` \\|" rows "${contract}")
+  set(recorded_names "")
+  set(recorded_digests "")
+  foreach(row IN LISTS rows)
+    string(REGEX MATCH "\\| `([^`]+)` \\| [0-9,]+ \\| `([0-9a-f]+)` \\|" whole "${row}")
+    set(name "${CMAKE_MATCH_1}")
+    set(digest "${CMAKE_MATCH_2}")
+    string(LENGTH "${digest}" digest_length)
+    if(NOT digest_length EQUAL 64)
+      message(FATAL_ERROR "JW_EVIDENCE_GATE: docs/native-contract.md has a malformed SHA-256 for ${name}")
+    endif()
+    list(APPEND recorded_names "${name}")
+    list(APPEND recorded_digests "${digest}")
+  endforeach()
+  list(LENGTH recorded_names recorded_count)
   file(GLOB slices "${root}/tests/data/*")
   list(LENGTH slices count)
   if(count LESS 1)
     message(FATAL_ERROR "JW_EVIDENCE_GATE: tests/data holds no corpus slice under ${root}")
+  endif()
+  if(NOT count STREQUAL recorded_count)
+    message(FATAL_ERROR "JW_EVIDENCE_GATE: docs/native-contract.md records ${recorded_count} corpus slices but tests/data holds ${count}")
   endif()
   foreach(slice IN LISTS slices)
     if(IS_DIRECTORY "${slice}")
