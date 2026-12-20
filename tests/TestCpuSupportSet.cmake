@@ -6,6 +6,11 @@ cmake_minimum_required(VERSION 3.20)
 #   JW_DOC_ROOT    root holding the files to check (default JW_SOURCE_DIR)
 #   JW_MODE        check runs only the checks on JW_DOC_ROOT; otherwise the checks
 #                  run on the source tree and then every control runs
+#   JW_SUMMARY_FILE optional; a file holding the expected --statement summary text.
+#                  Full mode generates it once and passes it to every control, so a
+#                  check does not re-run the sweep. A direct check-mode run without
+#                  it falls back to generating the text from the binary.
+#   JW_FORMS_FILE  the same for --statement forms.
 # Every failure reports a JW_CPU_DOCS: marker on stderr.
 #
 # Maintenance rule: after a form row is added to tests/cpu_pairs.h or
@@ -82,7 +87,12 @@ function(check_blocks root)
   read_doc("${root}" docs/supported.md page)
   read_doc("${root}" docs/native-contract.md contract)
   block_of("${page}" cpu-summary docs/supported.md shown)
-  generated(summary expected)
+  if(DEFINED JW_SUMMARY_FILE AND EXISTS "${JW_SUMMARY_FILE}")
+    file(READ "${JW_SUMMARY_FILE}" expected)
+    string(REPLACE "\r\n" "\n" expected "${expected}")
+  else()
+    generated(summary expected)
+  endif()
   if(NOT "${shown}" STREQUAL "${expected}")
     message(FATAL_ERROR "JW_CPU_DOCS: the jw:cpu-summary block of docs/supported.md differs from 'jw-test-opcode-classes --statement summary'; regenerate it")
   endif()
@@ -223,6 +233,12 @@ if(JW_MODE STREQUAL "check")
 endif()
 
 p4_count(JW_P4_ACCEPTED)
+# Generate the expected summary once and hand the text to every control, so a
+# check-mode control does not re-run the 65,536-word sweep for it.
+file(MAKE_DIRECTORY "${JW_TEST_DIR}")
+generated(summary generated_summary)
+file(WRITE "${JW_TEST_DIR}/generated-summary.txt" "${generated_summary}")
+set(JW_SUMMARY_FILE "${JW_TEST_DIR}/generated-summary.txt")
 run_checks("${JW_SOURCE_DIR}")
 
 set(control_count 0)
@@ -246,6 +262,7 @@ function(control name file find replace expected)
     file(WRITE "${root}/${file}" "${after}")
   endif()
   execute_process(COMMAND "${CMAKE_COMMAND}" -DJW_SOURCE_DIR=${JW_SOURCE_DIR} -DJW_CLASSES=${JW_CLASSES} -DJW_P4_ACCEPTED=${JW_P4_ACCEPTED}
+      -DJW_SUMMARY_FILE=${JW_SUMMARY_FILE}
       -DJW_MODE=check -DJW_DOC_ROOT=${root} -P "${CMAKE_CURRENT_LIST_FILE}"
     RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE errors)
   if(NOT result STREQUAL "1")
