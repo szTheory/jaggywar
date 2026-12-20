@@ -1626,7 +1626,7 @@ static const uint16_t unlisted[] = {
     0x4888, 0x48c8,                 /* An codes of EXT.W and EXT.L */
     0x48d0, 0x4890,                 /* MOVEM (An) forms */
     0x4e60, 0x4e74,                 /* MOVE USP, RTD: neighbours of RTR and LINK */
-    0xc180, 0xd1a0, 0x91a8,         /* the unlisted ADDX, SUBX and EXG opmodes */
+    0xc180,                         /* the unlisted ADDX and EXG opmode */
     0x027c, 0x007c, 0x0a7c, 0x0a3d, /* the SR immediates and an unlisted immediate form */
     /* Effective-address modes the manual does not allow stay refused (PRM section 2
      * tables of each instruction): a PC-relative or immediate destination, an
