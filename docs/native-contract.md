@@ -1479,8 +1479,8 @@ so they follow the corpus (N set, Z clear) and the hand vectors state them but d
 not present them as manual evidence. On profiles 1 to 3 a zero divisor raises the project's
 `JW_FAULT_DIVIDE_BY_ZERO` at the instruction address with no state change, not a
 68000 exception; profile 4 takes the exception. Read-modify-write destinations of OR, AND,
-EOR, NOT and their immediate forms are RAM only: a device address faults with
-`JW_FAULT_ADDRESS` and nothing is read or written.
+EOR, NOT, ADD and SUB, and the immediate forms of OR, AND and EOR, are RAM only: a device
+address faults with `JW_FAULT_ADDRESS` and nothing is read or written.
 
 The unary, bit and jump forms follow the same rule. NEGX, NBCD, Scc, TAS and the
 modifying bit operations (BCHG, BCLR, BSET) read and write a memory operand in one
