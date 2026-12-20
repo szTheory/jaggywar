@@ -566,7 +566,7 @@ endif()
   jw_c_target(jw-test-m68000)
   # Corpus slices in table order (tests/m68000_pins.h): each file name with the
   # SHA-256 of its committed bytes. Slices are additive and immutable.
-  set(JW_CPU_SLICE_FILES m68000-slice.bin m68000-breadth-1.bin m68000-breadth-2.bin m68000-breadth-3.bin m68000-breadth-4.bin m68000-breadth-5.bin m68000-exceptions-1.bin m68000-movem.bin)
+  set(JW_CPU_SLICE_FILES m68000-slice.bin m68000-breadth-1.bin m68000-breadth-2.bin m68000-breadth-3.bin m68000-breadth-4.bin m68000-breadth-5.bin m68000-exceptions-1.bin m68000-movem.bin m68000-arith-ea.bin)
   set(JW_CPU_SLICE_DIGESTS
     ceed8abf62bb5d4cc68058e2145e1250d7f0f4f2efc6687a3154eb7032596d01
     64d4024b373e9c9cadeb1cb6b3d4009d88e908722cf6ef0fe86343cf449a83f7
@@ -575,7 +575,8 @@ endif()
     e05a932bc605e07dddc2bd48fa6ab0168a43def2dc1505d585fdd434b96fc82c
     2c46ac6a3d2e877962747845c3e2f8f095724620bdc4ac94978a7b3f5bf3cf56
     166a838cb731782a59e378f8469f2dc2a565439b45b80eaf8b2fa3733d4f2349
-    919f8ed4c321a286d9302f9d85c034a00ffa2b671e3927c3485fc3395b11d909)
+    919f8ed4c321a286d9302f9d85c034a00ffa2b671e3927c3485fc3395b11d909
+    76eda3d483bdf70bc867be2cf2b26c82e651c54513494bcefa07825ad672e851)
   # Slices checked structurally but not replayed; a later plan lists a slice here
   # in the task that adds it and removes it in the task that lands its decoder.
   set(JW_CPU_STRUCTURE_ONLY_SLICES "")
