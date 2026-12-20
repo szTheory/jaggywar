@@ -199,8 +199,10 @@ does not establish.
 
 In the software replay of one reference cartridge image — not confirmed on
 hardware — the emulated machine's last completed field is 222 and its
-last changed field is 224, and the continuation ends at its 20-stop budget. The
-next access the emulator does not model is a 68000 instruction form. The same
+last changed field is 231. The v0.17 continuation ends at a non-family 68000
+instruction form after one replay and no fixed stops, within its 12-stop /
+40-replay ceiling; the next access the emulator does not model is that 68000
+instruction form. The same
 image's title marker is near field 1838 and its playable marker is at field
 3060; both are beyond field 222. Neither marker is reached, and this page makes
 no title-screen or playable claim. See

@@ -493,11 +493,12 @@ with no network and fixed inputs. It measures how far the emulated machine gets;
 it is a software result, not confirmed on hardware, and it does not establish
 cycle accuracy.
 
-The replay's last completed field is 222 and its last changed field is 224, and
-the continuation ends at a 20-stop budget. The next access the emulator does not
-model is a 68000 instruction form. The same image's title marker is near field
-1838 and its playable marker is at field 3060; both are beyond field 222, so no
-title-screen or playable claim is made.
+The replay's last completed field is 222 and its last changed field is 231. The
+v0.17 continuation ends at a non-family 68000 instruction form after one replay
+and no fixed stops, within its 12-stop / 40-replay ceiling; the next access the
+emulator does not model is that 68000 instruction form. The same image's title
+marker is near field 1838 and its playable marker is at field 3060; both are
+beyond field 222, so no title-screen or playable claim is made.
 
 The two terms are not interchangeable: the last completed field is the visible
 progress record, and the last changed field names where the stop occurred.
