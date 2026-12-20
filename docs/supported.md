@@ -199,7 +199,8 @@ does not establish.
 
 In the software replay of one reference cartridge image — not confirmed on
 hardware — the emulated machine reaches field 222 of that image's video field
-sequence and the continuation ends at its 20-stop budget. The next access the
+sequence — the last field it completes — and the continuation ends at its
+20-stop budget. The next access the
 emulator does not model is a 68000 instruction form. The same image's title
 marker is near field 1838 and its playable marker is at field 3060; both are
 beyond field 222. Neither marker is reached, and this page makes no
