@@ -51,6 +51,9 @@ endfunction()
 function(control name file find replace expected)
   stage_tree("${name}" root)
   file(READ "${root}/${file}" before)
+  # Match read_file's CRLF normalization so a find string ending in "\n" also
+  # matches on a CRLF checkout.
+  string(REPLACE "\r\n" "\n" before "${before}")
   string(REPLACE "${find}" "${replace}" after "${before}")
   if(after STREQUAL before)
     message(FATAL_ERROR "JW_EVIDENCE_GATE: control ${name} did not change ${file}")
