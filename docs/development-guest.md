@@ -178,7 +178,7 @@ and publication remains an owner decision. External tool notices and obligations
 built `JW_GUEST_CHECKER` executable. The checker receives `IMAGE --check` and
 `IMAGE --expect-wrong`; the latter must execute and reject a deliberately wrong
 expectation with a semantic marker. Metadata IDs are `timed`, `catch`,
-`colorcard`, `bitmap320` or `exceptions`; source/hex names match the ID and use the existing `layout.ld`.
+`colorcard`, `bitmap320`, `exceptions` or `arith_ea`; source/hex names match the ID and use the existing `layout.ld`.
 Required keys cover source/layout/hex SHA256, raw/envelope lengths and SHA256,
 source/asset/image rights and independent oracle provenance. The recipe emits
 `ID.jgd` and `ID-guest-manifest.txt`, with fresh named build/log evidence, actual
