@@ -1528,6 +1528,7 @@ python3 -I tools/make_m68000_slice.py --set unary CORPUS_DIRECTORY tests/data/m6
 python3 -I tools/make_m68000_slice.py --set shifts CORPUS_DIRECTORY tests/data/m68000-breadth-5.bin
 python3 -I tools/make_m68000_slice.py --set exceptions CORPUS_DIRECTORY tests/data/m68000-exceptions-1.bin
 python3 -I tools/make_m68000_slice.py --set movem CORPUS_DIRECTORY tests/data/m68000-movem.bin
+python3 -I tools/make_m68000_slice.py --set arith-ea CORPUS_DIRECTORY tests/data/m68000-arith-ea.bin
 ```
 
 The script lists the files a set needs with `--list-sources SET`.
