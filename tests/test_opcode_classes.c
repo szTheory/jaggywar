@@ -51,6 +51,9 @@
 #define JW_FNV1A64_OFFSET 14695981039346656037ull
 #define JW_FNV1A64_PRIME 1099511628211ull
 
+/* The generated expected set and its declared delta. */
+#include "expected_accepted_sets.h"
+
 typedef struct { uint16_t word; jw_opcode_class expected; const char *cite; } spot;
 #define L JW_CLASS_LEGAL
 #define P JW_CLASS_PRIVILEGED
@@ -844,6 +847,56 @@ static void print_ratchet(const uint8_t *a1, const uint8_t *a2, const uint8_t *a
     printf("#endif\n");
 }
 
+/* Compare the packed measured set to the committed expected set. Marker:
+ * ratchet_mismatch. Returns 0 when measured XOR expected equals the declared
+ * delta and each digest matches; the differing words print in ascending order.
+ * An empty declared delta with an empty difference is valid, not missing data. */
+static int ratchet_check(const uint8_t measured[4][JW_RATCHET_BYTES],
+                         const uint8_t expected[4][JW_RATCHET_BYTES],
+                         const uint64_t *expected_digest)
+{
+    static uint16_t words[JW_RATCHET_WORDS];
+    unsigned profile, byte, bit;
+    int failed = 0;
+    for (profile = 0; profile < 4; ++profile) {
+        unsigned added = 0, removed = 0, differences = 0, i;
+        const uint64_t digest = fnv1a64(measured[profile], JW_RATCHET_BYTES);
+        int delta_matches;
+        for (byte = 0; byte < JW_RATCHET_BYTES; ++byte) {
+            const uint8_t diff = (uint8_t)(measured[profile][byte] ^ expected[profile][byte]);
+            for (bit = 0; bit < 8u; ++bit)
+                if (diff & (1u << bit)) {
+                    const uint32_t word = byte * 8u + bit;
+                    words[differences++] = (uint16_t)word;
+                    if (expected[profile][byte] & (1u << bit)) ++removed; else ++added;
+                }
+        }
+        printf("ratchet: profile=%u added=%u removed=%u digest=0x%016llx expected=0x%016llx delta=%u\n",
+               profile + 1, added, removed, (unsigned long long)digest,
+               (unsigned long long)expected_digest[profile], (unsigned)JW_DECLARED_DELTA_COUNT);
+        if (digest != expected_digest[profile]) {
+            fprintf(stderr, "ratchet_mismatch: profile=%u digest=0x%016llx expected=0x%016llx\n",
+                    profile + 1, (unsigned long long)digest,
+                    (unsigned long long)expected_digest[profile]);
+            failed = 1;
+        }
+        delta_matches = differences == (unsigned)JW_DECLARED_DELTA_COUNT;
+        for (i = 0; delta_matches && i < differences; ++i)
+            if (words[i] != jw_declared_delta_words[i]) delta_matches = 0;
+        if (!delta_matches) {
+            for (i = 0; i < differences; ++i) {
+                const uint32_t word = words[i];
+                fprintf(stderr, "ratchet_mismatch: profile=%u word=0x%04x expected=%u measured=%u\n",
+                        profile + 1, (unsigned)word,
+                        (unsigned)((expected[profile][word >> 3] >> (word & 7u)) & 1u),
+                        (unsigned)((measured[profile][word >> 3] >> (word & 7u)) & 1u));
+            }
+            failed = 1;
+        }
+    }
+    return failed;
+}
+
 static int compare_names(const void *a, const void *b)
 {
     return strcmp(*(const char *const *)a, *(const char *const *)b);
@@ -1010,6 +1063,16 @@ static int run_agreement(int drop_evidence, int misclassify, int grow_profile1, 
         if (status) return status;
         (void)accepted4;
         if (p4_control) return 0;     /* the control was not rejected */
+        /* The default path only: a control that skips a profile must never
+         * compare a partial or stale bitmap. */
+        {
+            static uint8_t packed[4][JW_RATCHET_BYTES];
+            pack_bitmap(results[1].accepted, packed[0]);
+            pack_bitmap(results[2].accepted, packed[1]);
+            pack_bitmap(results[3].accepted, packed[2]);
+            pack_bitmap(p4.accepted, packed[3]);
+            if (ratchet_check(packed, jw_expected_accepted, jw_expected_digest)) return 1;
+        }
     }
     if (misclassify) {
         for (word = 0; word < 65536u; ++word)
