@@ -1587,6 +1587,7 @@ selection, by reason.
 | `m68000-breadth-5.bin` | 548,852 | `2c46ac6a3d2e877962747845c3e2f8f095724620bdc4ac94978a7b3f5bf3cf56` | 24 | 4,800 | 3,734, 0, 2,248, 0, 0 |
 | `m68000-exceptions-1.bin` | 211,753 | `166a838cb731782a59e378f8469f2dc2a565439b45b80eaf8b2fa3733d4f2349` | 16 | 1,600 | 3,733, 0, 3,013, 18,023, 0 |
 | `m68000-movem.bin` | 49,734 | `919f8ed4c321a286d9302f9d85c034a00ffa2b671e3927c3485fc3395b11d909` | 2 | 288 | 4,390, 0, 322, 0, 0 |
+| `m68000-arith-ea.bin` | 150,051 | `76eda3d483bdf70bc867be2cf2b26c82e651c54513494bcefa07825ad672e851` | 6 | 1,200 | 11,092, 0, 1,190, 0, 0 |
 
 The eight slices are 2,672,932 bytes in all. The exceptions slice replays on
 profile 4 only; the MOVEM slice replays on profile 2 and again on profile 4. The

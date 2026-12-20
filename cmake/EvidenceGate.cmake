@@ -253,7 +253,8 @@ function(check_corpus_digests root)
       m68000-breadth-4.bin
       m68000-breadth-5.bin
       m68000-exceptions-1.bin
-      m68000-movem.bin)
+      m68000-movem.bin
+      m68000-arith-ea.bin)
   list(LENGTH known_slices known_count)
   # The slice table row is "| `name` | bytes | `sha256` | ...". CMake's regex
   # engine has no {64} quantifier, so capture the hex and check its length.
