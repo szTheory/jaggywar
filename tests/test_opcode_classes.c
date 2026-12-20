@@ -27,7 +27,7 @@
  *                                --grow-profile1 | --p4-flip-class |
  *                                --p4-drop-evidence | --p4-misclassify |
  *                                --p4-wrong-vector | --p4-drop-class-row |
- *                                --statement summary|forms|ratchet]
+ *                                --ratchet-mutate | --statement summary|forms|ratchet]
  * The flags other than --statement are negative controls and must exit 1. */
 #include "opcode_classes.h"
 #include "cpu_rows.h"
@@ -1030,7 +1030,8 @@ static int p4_accepted_set(jw_machine *m, jw_machine *snapshot, jw_machine *befo
 
 /* ---- Agreement -------------------------------------------------------- */
 
-static int run_agreement(int drop_evidence, int misclassify, int grow_profile1, int p4_control, const char *statement)
+static int run_agreement(int drop_evidence, int misclassify, int grow_profile1, int p4_control,
+                         int ratchet_mutate, const char *statement)
 {
     jw_machine *m = NULL, *snapshot = malloc(sizeof(*snapshot)), *before = malloc(sizeof(*before));
     static profile_result results[4];
@@ -1063,15 +1064,25 @@ static int run_agreement(int drop_evidence, int misclassify, int grow_profile1, 
         if (status) return status;
         (void)accepted4;
         if (p4_control) return 0;     /* the control was not rejected */
-        /* The default path only: a control that skips a profile must never
-         * compare a partial or stale bitmap. */
         {
             static uint8_t packed[4][JW_RATCHET_BYTES];
             pack_bitmap(results[1].accepted, packed[0]);
             pack_bitmap(results[2].accepted, packed[1]);
             pack_bitmap(results[3].accepted, packed[2]);
             pack_bitmap(p4.accepted, packed[3]);
-            if (ratchet_check(packed, jw_expected_accepted, jw_expected_digest)) return 1;
+            if (ratchet_mutate) {
+                /* A planted mutation of the loaded expected set: the symmetric
+                 * difference is non-empty and the empty declared delta fails. */
+                uint8_t expected[4][JW_RATCHET_BYTES];
+                memcpy(expected, jw_expected_accepted, sizeof(expected));
+                expected[0][0] ^= 1u;     /* flip word 0x0000 of profile 1 */
+                if (ratchet_check(packed, expected, jw_expected_digest)) return 1;
+                return 0;                 /* the control was not rejected */
+            }
+            /* The default path only: a control that skips a profile must never
+             * compare a partial or stale bitmap. */
+            if (!drop_evidence && !misclassify && !grow_profile1)
+                if (ratchet_check(packed, jw_expected_accepted, jw_expected_digest)) return 1;
         }
     }
     if (misclassify) {
@@ -1184,7 +1195,7 @@ static int run_agreement(int drop_evidence, int misclassify, int grow_profile1, 
 
 int main(int argc, char **argv)
 {
-    int flip = 0, drop = 0, mis = 0, grow = 0, p4_control = 0;
+    int flip = 0, drop = 0, mis = 0, grow = 0, p4_control = 0, ratchet_mutate = 0;
     const char *statement = NULL;
     if (argc > 3) { fprintf(stderr, "usage\n"); return 2; }
     if (argc >= 2) {
@@ -1197,6 +1208,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[1], "--p4-wrong-vector")) p4_control = 3;
         else if (!strcmp(argv[1], "--p4-drop-evidence")) p4_control = 4;
         else if (!strcmp(argv[1], "--p4-drop-class-row")) p4_control = 5;
+        else if (!strcmp(argv[1], "--ratchet-mutate")) ratchet_mutate = 1;
         else if (!strcmp(argv[1], "--statement") && argc == 3) statement = argv[2];
         else { fprintf(stderr, "usage\n"); return 2; }
     }
@@ -1207,5 +1219,5 @@ int main(int argc, char **argv)
     if (flip) jw_classify_flip(spots[0].word);
     if (class_mode()) return 1;
     (void)xrows; (void)xfails; (void)xrefusals; (void)xillegal; (void)xmove_sr_refused;
-    return run_agreement(drop, mis, grow, p4_control, statement);
+    return run_agreement(drop, mis, grow, p4_control, ratchet_mutate, statement);
 }
