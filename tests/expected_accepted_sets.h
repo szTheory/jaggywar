@@ -2075,6 +2075,4 @@ static const uint64_t jw_expected_digest[4] = {
     0xe37b5c683eae94dfull,
 };
 
-#define JW_DECLARED_DELTA_COUNT 0u
-static const uint16_t jw_declared_delta_words[1] = {0};
 #endif
