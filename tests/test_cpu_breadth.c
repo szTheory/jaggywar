@@ -10,6 +10,7 @@
  *                             --wrong-immediate-ea | --wrong-jsr-pc | --wrong-cmpw |
  *                             --wrong-movem-d16 | --wrong-movem-store | --wrong-bcc-word |
  *                             --wrong-move-post-disp | --wrong-add-post | --wrong-subb-d16 |
+ *                             --wrong-add-ea | --wrong-sub-ea |
  *                             --drop-form | --partial-commit]
  *        jw-test-cpu-breadth --audit [--source-dir DIR] [--build-dir DIR]
  *                            [--drop-flag | --duplicate-row | --hide-vector | --drop-digest |
@@ -1927,6 +1928,23 @@ static const failure failures[] = {
      .fault = JW_FAULT_ADDRESS, .address = 0x200000},
     {.name = "sub.b d16(A4),D0 whose operand is outside RAM", .words = {0x902c, 0x0000},
      .regs = {{A4, 0x200000}}, .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    /* ADD/SUB Dn,<ea> read-modify-write destinations are RAM only and the
+     * operand must lie wholly in RAM at the operand size: a device address, an
+     * odd word or long, a long crossing the end of RAM, a postincrement that
+     * starts outside RAM and a predecrement that wraps to 0xffffffff all fault
+     * at the first failing address with nothing read, written or stepped. */
+    {.name = "add.b D0,(A0) at a device address", .words = {0xd110},
+     .regs = {{A0, 0xf00000}}, .fault = JW_FAULT_ADDRESS, .address = 0xf00000},
+    {.name = "add.w D0,(A0) at an odd address", .words = {0xd150},
+     .regs = {{A0, 0x1901}}, .fault = JW_FAULT_ADDRESS, .address = 0x1901},
+    {.name = "add.l D0,(A0) at the last long of RAM plus 2", .words = {0xd190},
+     .regs = {{A0, 0x1ffffe}}, .fault = JW_FAULT_ADDRESS, .address = 0x1ffffe},
+    {.name = "add.w D0,(A0)+ outside RAM leaves A0 unchanged", .words = {0xd158},
+     .regs = {{A0, 0x200000}}, .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "sub.b D0,-(A0) whose decremented address wraps leaves A0 unchanged", .words = {0x9120},
+     .regs = {{A0, 0}}, .fault = JW_FAULT_ADDRESS, .address = 0xffffffff},
+    {.name = "add.b D0,abs.L outside RAM", .words = {0xd139, 0x0020, 0x0000},
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
 };
 
 /* True when `post` equals `before` apart from the fault record. */
@@ -1950,6 +1968,7 @@ static int partial_commit(jw_machine *m, jw_machine *before)
     const uint16_t orw[] = {0x8161}, divs[] = {0x81d9};
     const uint16_t tas[] = {0x4ae0}, scc[] = {0x50e0}, negx[] = {0x4098};
     const uint16_t shift_pre[] = {0xe1e0}, shift_post[] = {0xe6d8};
+    const uint16_t addw[] = {0xd158}, subb[] = {0x9120};
     unsigned noticed = 0;
     /* MOVEP.L to memory, fourth byte outside RAM: the first three bytes commit. */
     set_up(m, 2, movep, 2, 0x271f);
@@ -2033,7 +2052,25 @@ static int partial_commit(jw_machine *m, jw_machine *before)
         fprintf(stderr, "not_atomic: ror kept the (A0)+ update after the store failed\n");
         ++noticed;
     }
-    return noticed == 9 ? 1 : 0;
+    /* ADD.W D0,(A0)+ failing on the read: the postincrement must not be kept. */
+    set_up(m, 2, addw, 1, 0x271f);
+    m->state.a[0] = 0x200000;
+    CHECK(!failed_atomic(m, before, JW_FAULT_ADDRESS));
+    m->state.a[0] += 2;
+    if (!atomic_equal(m, before)) {
+        fprintf(stderr, "not_atomic: add kept the (A0)+ update when the read failed\n");
+        ++noticed;
+    }
+    /* SUB.B D0,-(A0) failing on the read: the predecrement must not be kept. */
+    set_up(m, 2, subb, 1, 0x271f);
+    m->state.a[0] = 0;
+    CHECK(!failed_atomic(m, before, JW_FAULT_ADDRESS));
+    m->state.a[0] = 0xffffffff;
+    if (!atomic_equal(m, before)) {
+        fprintf(stderr, "not_atomic: sub kept the -(A0) update when the read failed\n");
+        ++noticed;
+    }
+    return noticed == 11 ? 1 : 0;
 }
 
 /* The two immediate-EA rows against a wrong expectation: MULU.W leaves D3 at
@@ -2236,6 +2273,49 @@ static int wrong_add_post(jw_machine *m, jw_machine *before)
     checked.regs_after[0].value = 0;
     if (!run_row(m, before, &checked, 2) || !run_row(m, before, &checked, 3)) return 0;
     fprintf(stderr, "wrong_expectation: add-post\n");
+    return 1;
+}
+
+/* The ADD.B D1,(A1) row against a wrong expectation: a decoder that writes the
+ * source into the destination byte instead of the sum would leave 0x7f, not
+ * 0x80, and set no flag. The correct expectation must hold on profiles 2 and 3
+ * first, and the wrong one must not. */
+static int wrong_add_ea(jw_machine *m, jw_machine *before)
+{
+    const row *found = NULL;
+    row checked;
+    size_t j;
+    for (j = 0; j < sizeof(rows)/sizeof(rows[0]); ++j)
+        if (rows[j].words[0] == 0xd311) { found = &rows[j]; break; }
+    if (!found) return 2;
+    checked = *found;
+    for (uint32_t profile = 2; profile <= 3; ++profile)
+        if (run_row(m, before, &checked, profile)) return 2;
+    checked.ram_after[0].value = 0x7f;
+    if (!run_row(m, before, &checked, 2) || !run_row(m, before, &checked, 3)) return 0;
+    fprintf(stderr, "wrong_expectation: add-ea\n");
+    return 1;
+}
+
+/* The SUB.L D0,(A1) row against a wrong expectation: an implementation that
+ * subtracts the destination from the source (0x00000001-0x80000000) writes
+ * 0x80000001 and sets X and C, not V alone. The correct expectation must hold
+ * on profiles 2 and 3 first, and the wrong one must not. */
+static int wrong_sub_ea(jw_machine *m, jw_machine *before)
+{
+    const row *found = NULL;
+    row checked;
+    size_t j;
+    for (j = 0; j < sizeof(rows)/sizeof(rows[0]); ++j)
+        if (rows[j].words[0] == 0x9191) { found = &rows[j]; break; }
+    if (!found) return 2;
+    checked = *found;
+    for (uint32_t profile = 2; profile <= 3; ++profile)
+        if (run_row(m, before, &checked, profile)) return 2;
+    checked.sr_after = 0x2711;
+    checked.ram_after[0].value = 0x80000001;
+    if (!run_row(m, before, &checked, 2) || !run_row(m, before, &checked, 3)) return 0;
+    fprintf(stderr, "wrong_expectation: sub-ea\n");
     return 1;
 }
 
@@ -2808,12 +2888,15 @@ int main(int argc, char **argv)
     int wrong_move_post_disp_flag = argc == 2 && !strcmp(argv[1], "--wrong-move-post-disp");
     int wrong_add_post_flag = argc == 2 && !strcmp(argv[1], "--wrong-add-post");
     int wrong_subb_d16_flag = argc == 2 && !strcmp(argv[1], "--wrong-subb-d16");
+    int wrong_add_ea_flag = argc == 2 && !strcmp(argv[1], "--wrong-add-ea");
+    int wrong_sub_ea_flag = argc == 2 && !strcmp(argv[1], "--wrong-sub-ea");
     int drop_form = argc == 2 && !strcmp(argv[1], "--drop-form");
     int dropped = -1;
     if (argc >= 2 && !strcmp(argv[1], "--audit")) return audit(argc, argv);
     CHECK(argc == 1 || expect_wrong || wrong_form || wrong_divs || wrong_tas || wrong_shift || drop_form || partial ||
           wrong_immediate || wrong_jsr || wrong_cmpw_flag || wrong_movem || wrong_movem_store_flag ||
-          wrong_bcc_word_flag || wrong_move_post_disp_flag || wrong_add_post_flag || wrong_subb_d16_flag);
+          wrong_bcc_word_flag || wrong_move_post_disp_flag || wrong_add_post_flag || wrong_subb_d16_flag ||
+          wrong_add_ea_flag || wrong_sub_ea_flag);
     other = malloc(sizeof(*other)); /* after the audit dispatch, which allocates its own */
     CHECK(other && jw_machine_create(&config, &m) == JW_OK);
     if (partial) return partial_commit(m, other);
@@ -2826,6 +2909,8 @@ int main(int argc, char **argv)
     if (wrong_move_post_disp_flag) return wrong_move_post_disp(m, other);
     if (wrong_add_post_flag) return wrong_add_post(m, other);
     if (wrong_subb_d16_flag) return wrong_subb_d16(m, other);
+    if (wrong_add_ea_flag) return wrong_add_ea(m, other);
+    if (wrong_sub_ea_flag) return wrong_sub_ea(m, other);
     for (i = 0; i < sizeof(rows)/sizeof(rows[0]) && first_addx < 0; ++i)
         if (!strncmp(rows[i].name, "addx", 4)) first_addx = (int)i;
     CHECK(first_addx >= 0);
