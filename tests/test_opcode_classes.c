@@ -878,26 +878,32 @@ static void print_ratchet(const uint8_t *a1, const uint8_t *a2, const uint8_t *a
  * digest and the measured XOR expected for a profile equals that profile's
  * declared delta; the differing words print in ascending order. An empty
  * declared delta with an empty difference is valid, not missing data. */
-static int ratchet_check(const uint8_t measured[4][JW_RATCHET_BYTES],
-                         const uint8_t expected[4][JW_RATCHET_BYTES],
+/* Flat row pointers keep the const conversion legal before C2X: a pointer to an
+ * array of bytes cannot be converted to a pointer to an array of const bytes
+ * under -Werror=pedantic, but a pointer to a byte can. The caller passes the
+ * first row of its 4xJW_RATCHET_BYTES block; the rows stay contiguous. */
+static int ratchet_check(const uint8_t *measured, const uint8_t *expected,
                          const uint64_t *expected_digest,
                          const unsigned *declared_count,
-                         const uint16_t (*declared_words)[JW_DECLARED_DELTA_MAX])
+                         const uint16_t *declared_words)
 {
     static uint16_t words[JW_RATCHET_WORDS];
     unsigned profile, byte, bit;
     int failed = 0;
     for (profile = 0; profile < 4; ++profile) {
         unsigned added = 0, removed = 0, differences = 0, i;
-        const uint64_t digest = fnv1a64(expected[profile], JW_RATCHET_BYTES);
+        const uint8_t *measured_profile = measured + (size_t)profile * JW_RATCHET_BYTES;
+        const uint8_t *expected_profile = expected + (size_t)profile * JW_RATCHET_BYTES;
+        const uint16_t *declared_profile = declared_words + (size_t)profile * JW_DECLARED_DELTA_MAX;
+        const uint64_t digest = fnv1a64(expected_profile, JW_RATCHET_BYTES);
         int delta_matches;
         for (byte = 0; byte < JW_RATCHET_BYTES; ++byte) {
-            const uint8_t diff = (uint8_t)(measured[profile][byte] ^ expected[profile][byte]);
+            const uint8_t diff = (uint8_t)(measured_profile[byte] ^ expected_profile[byte]);
             for (bit = 0; bit < 8u; ++bit)
                 if (diff & (1u << bit)) {
                     const uint32_t word = byte * 8u + bit;
                     words[differences++] = (uint16_t)word;
-                    if (expected[profile][byte] & (1u << bit)) ++removed; else ++added;
+                    if (expected_profile[byte] & (1u << bit)) ++removed; else ++added;
                 }
         }
         printf("ratchet: profile=%u added=%u removed=%u digest=0x%016llx expected=0x%016llx delta=%u\n",
@@ -911,14 +917,14 @@ static int ratchet_check(const uint8_t measured[4][JW_RATCHET_BYTES],
         }
         delta_matches = differences == declared_count[profile];
         for (i = 0; delta_matches && i < differences; ++i)
-            if (words[i] != declared_words[profile][i]) delta_matches = 0;
+            if (words[i] != declared_profile[i]) delta_matches = 0;
         if (!delta_matches) {
             for (i = 0; i < differences; ++i) {
                 const uint32_t word = words[i];
                 fprintf(stderr, "ratchet_mismatch: profile=%u word=0x%04x expected=%u measured=%u\n",
                         profile + 1, (unsigned)word,
-                        (unsigned)((expected[profile][word >> 3] >> (word & 7u)) & 1u),
-                        (unsigned)((measured[profile][word >> 3] >> (word & 7u)) & 1u));
+                        (unsigned)((expected_profile[word >> 3] >> (word & 7u)) & 1u),
+                        (unsigned)((measured_profile[word >> 3] >> (word & 7u)) & 1u));
             }
             failed = 1;
         }
@@ -1109,11 +1115,11 @@ static int run_agreement(int drop_evidence, int misclassify, int grow_profile1, 
                 uint16_t declared_word[4][JW_DECLARED_DELTA_MAX] = {{0}, {0}, {0}, {0}};
                 memcpy(expected, jw_expected_accepted, sizeof(expected));
                 packed[0][0] ^= 1u;       /* word 0x0000 of profile 1 now differs */
-                if (!ratchet_check(packed, expected, jw_expected_digest, declared_zero, declared_word)) {
+                if (!ratchet_check(packed[0], expected[0], jw_expected_digest, declared_zero, declared_word[0])) {
                     fprintf(stderr, "ratchet_mutate: the empty declared delta accepted a planted difference\n");
                     return 1;
                 }
-                if (ratchet_check(packed, expected, jw_expected_digest, declared_one, declared_word)) {
+                if (ratchet_check(packed[0], expected[0], jw_expected_digest, declared_one, declared_word[0])) {
                     fprintf(stderr, "ratchet_mutate: a matching declared delta was rejected\n");
                     return 1;
                 }
@@ -1122,8 +1128,8 @@ static int run_agreement(int drop_evidence, int misclassify, int grow_profile1, 
             /* The default path only: a control that skips a profile must never
              * compare a partial or stale bitmap. */
             if (!drop_evidence && !misclassify && !grow_profile1)
-                if (ratchet_check(packed, jw_expected_accepted, jw_expected_digest,
-                                  jw_declared_delta_count, jw_declared_delta_words)) return 1;
+                if (ratchet_check(packed[0], jw_expected_accepted[0], jw_expected_digest,
+                                  jw_declared_delta_count, jw_declared_delta_words[0])) return 1;
         }
     }
     if (misclassify) {
