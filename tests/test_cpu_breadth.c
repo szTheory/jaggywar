@@ -1615,6 +1615,62 @@ static const row rows[] = {
      .words = {0x6a00, 0x0010}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1012},
     {.name = "bpl.w not taken: N set resumes at 0x1004", .diagnostic = OPCODE,
      .words = {0x6a00, 0x0010}, .sr = 0x2708, .sr_after = 0x2708, .pc_after = 0x1004},
+    /* ADD.B/W/L Dn,<ea> and SUB.B/W/L Dn,<ea>, PRM section 4 "ADD" and "SUB".
+     * These hand-derived hazard vectors pin the family's sized flags, extension
+     * word order, A7 byte step, read-modify-write ordering, same-numeric source
+     * and destination fields, destination-first subtraction and write size.
+     * Source D0 unless a row says otherwise; every row starts with a clear
+     * condition code so each flag effect is visible. */
+    /* Same-numeric fields and a byte result that sets N and V: source D1 adds
+     * to the byte at A1, leaving A1 itself unchanged. 0x7f+0x01=0x80. */
+    {.name = "add.b D1,(A1): 0x7f+0x01 writes 0x80 with N and V, A1 stays 0x1900", .diagnostic = OPCODE,
+     .words = {0xd311}, .sr = 0x2700, .sr_after = 0x270a, .pc_after = 0x1002,
+     .regs = {{D1, 0x0000007f}}, .ram = {{0x1900, 1, 0x01}},
+     .ram_after = {{0x1900, 1, 0x80}}},
+    /* The byte step on A7 is two: 0x44+0x01=0x45 and A7 0x8000 becomes 0x8002. */
+    {.name = "add.b D0,(A7)+: 0x44+0x01 writes 0x45 and the A7 byte step is 2", .diagnostic = OPCODE,
+     .words = {0xd11f}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1002,
+     .ram = {{0x8000, 1, 0x01}}, .ram_after = {{0x8000, 1, 0x45}},
+     .regs_after = {{A7, 0x8002}}},
+    /* Predecrement before the access: A1 drops to 0x18ff, the byte there is
+     * read and 0x44+0xff carries out, setting X and C. */
+    {.name = "add.b D0,-(A1): A1 becomes 0x18ff and 0x44+0xff writes 0x43 with X and C", .diagnostic = OPCODE,
+     .words = {0xd121}, .sr = 0x2700, .sr_after = 0x2711, .pc_after = 0x1002,
+     .ram = {{0x18ff, 1, 0xff}}, .ram_after = {{0x18ff, 1, 0x43}},
+     .regs_after = {{A1, 0x18ff}}},
+    /* Word overflow: 0x7fff+1 writes 0x8000 and sets N and V. */
+    {.name = "add.w D0,(A1): 0x7fff+1 writes 0x8000 with N and V", .diagnostic = OPCODE,
+     .words = {0xd151}, .sr = 0x2700, .sr_after = 0x270a, .pc_after = 0x1002,
+     .regs = {{D0, 0x00000001}}, .ram = {{0x1900, 2, 0x7fff}},
+     .ram_after = {{0x1900, 2, 0x8000}}},
+    /* The d16 extension word is consumed before the destination read, so the
+     * word is read and written at A1+4, not at A1 or the extension word. */
+    {.name = "add.w D0,d16(A1): 0x0001+2 writes 0x0003 at A1+4 and A1 stays 0x1900", .diagnostic = OPCODE,
+     .words = {0xd169, 0x0004}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1004,
+     .regs = {{D0, 0x00000002}}, .ram = {{0x1904, 2, 0x0001}},
+     .ram_after = {{0x1904, 2, 0x0003}}},
+    /* The brief extension word 0x1004 is index D1.W plus displacement 4, so the
+     * address is A0 0x1800 + 4 + 4 = 0x1808; the read and the write both land
+     * there, proving the extension word is not the operand. */
+    {.name = "add.w D0,d8(A0,D1): 0x0001+2 writes 0x0003 at 0x1808", .diagnostic = OPCODE,
+     .words = {0xd170, 0x1004}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1004,
+     .regs = {{D0, 0x00000002}, {D1, 0x00000004}}, .ram = {{0x1808, 2, 0x0001}},
+     .ram_after = {{0x1808, 2, 0x0003}}},
+    /* Long write size: the whole longword at A1 changes and no flag is set. */
+    {.name = "add.l D0,(A1): 0x00000001+0x11223344 writes 0x11223345", .diagnostic = OPCODE,
+     .words = {0xd191}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1002,
+     .ram = {{0x1900, 4, 0x00000001}}, .ram_after = {{0x1900, 4, 0x11223345}}},
+    /* Destination-first subtraction: 0x80000000-1 writes 0x7fffffff, setting V
+     * with C and X clear (subtracting 0x80000000 from 1 would not overflow). */
+    {.name = "sub.l D0,(A1): 0x80000000-1 writes 0x7fffffff with V and no borrow", .diagnostic = OPCODE,
+     .words = {0x9191}, .sr = 0x2700, .sr_after = 0x2702, .pc_after = 0x1002,
+     .regs = {{D0, 0x00000001}}, .ram = {{0x1900, 4, 0x80000000}},
+     .ram_after = {{0x1900, 4, 0x7fffffff}}},
+    /* A one-byte write: 0x01-0x44 borrows to 0xbd, setting X, N and C, and the
+     * neighbouring bytes are untouched. */
+    {.name = "sub.b D0,(A1): 0x01-0x44 writes 0xbd with X, N and C", .diagnostic = OPCODE,
+     .words = {0x9111}, .sr = 0x2700, .sr_after = 0x2719, .pc_after = 0x1002,
+     .ram = {{0x1900, 1, 0x01}}, .ram_after = {{0x1900, 1, 0xbd}}},
 };
 
 /* Near misses that must fault in every profile: EXT accepts only the register
