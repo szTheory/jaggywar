@@ -276,11 +276,15 @@ function(check_corpus_digests root)
     if(size LESS 1 OR size GREATER 1048576)
       message(FATAL_ERROR "JW_EVIDENCE_GATE: a corpus slice is outside the 1..1048576 byte bound: ${slice}")
     endif()
+    get_filename_component(name "${slice}" NAME)
     file(SHA256 "${slice}" digest)
-    string(FIND "${contract}" "${digest}" at)
-    if(at EQUAL -1)
-      get_filename_component(name "${slice}" NAME)
-      message(FATAL_ERROR "JW_EVIDENCE_GATE: docs/native-contract.md does not record the SHA-256 of tests/data/${name}")
+    list(FIND recorded_names "${name}" index)
+    if(index EQUAL -1)
+      message(FATAL_ERROR "JW_EVIDENCE_GATE: docs/native-contract.md does not record the corpus slice tests/data/${name}")
+    endif()
+    list(GET recorded_digests ${index} recorded)
+    if(NOT digest STREQUAL recorded)
+      message(FATAL_ERROR "JW_EVIDENCE_GATE: docs/native-contract.md records SHA-256 ${recorded} for tests/data/${name}, but the file is ${digest}")
     endif()
   endforeach()
 endfunction()
@@ -300,21 +304,40 @@ function(array_body text declaration out)
   set(${out} "${body}" PARENT_SCOPE)
 endfunction()
 
-# One row per line: count the "\n    {" lines inside an array body. This is a
+# One row per line: count the "    {" lines inside an array body. This is a
 # proxy for the row count; the built sweep remains the authority for row
-# matching. The convention keeps one row on one line.
-function(array_rows text declaration out)
+# matching. The convention keeps one row on one line. When skip_pending is true
+# a FORM_PENDING row is not counted, matching the emitter, which drops such rows
+# before it builds its evidence set and figures.
+function(array_rows text declaration skip_pending out)
   array_body("${text}" "${declaration}" body)
-  string(REGEX MATCHALL "\n    [{]" rows "${body}")
-  list(LENGTH rows count)
+  string(REPLACE "\n" ";" lines "${body}")
+  set(count 0)
+  foreach(line IN LISTS lines)
+    if(skip_pending AND "${line}" MATCHES "FORM_PENDING")
+      continue()
+    endif()
+    if("${line}" MATCHES "^    [{]")
+      math(EXPR count "${count} + 1")
+    endif()
+  endforeach()
   set(${out} "${count}" PARENT_SCOPE)
 endfunction()
 
-# Count a flag token inside an array body.
-function(array_flags text declaration token out)
+# Count a flag token inside an array body, skipping FORM_PENDING rows when
+# skip_pending is true for the same reason as array_rows.
+function(array_flags text declaration token skip_pending out)
   array_body("${text}" "${declaration}" body)
-  string(REGEX MATCHALL "${token}" hits "${body}")
-  list(LENGTH hits count)
+  string(REPLACE "\n" ";" lines "${body}")
+  set(count 0)
+  foreach(line IN LISTS lines)
+    if(skip_pending AND "${line}" MATCHES "FORM_PENDING")
+      continue()
+    endif()
+    string(REGEX MATCHALL "${token}" hits "${line}")
+    list(LENGTH hits n)
+    math(EXPR count "${count} + ${n}")
+  endforeach()
   set(${out} "${count}" PARENT_SCOPE)
 endfunction()
 
@@ -332,34 +355,37 @@ function(check_flag_count name actual expected)
   endif()
 endfunction()
 
-# Evidence-row counts match the block: 85 pairs, 756 further rows (the three
-# breadth arrays), 35 profile-4 added rows and 7 profile-4 class rows, plus the
-# 508 corpus and 458 vector flags in the three breadth arrays.
+# Evidence-row counts match the parsed block figures: the pairs array, the three
+# breadth arrays (whose FORM_PENDING rows the emitter drops), the profile-4 row
+# arrays and the corpus/vector flags in the breadth arrays. The parsed total must
+# also equal pairs plus further rows.
 function(check_row_parity root)
   set(failures "")
   read_file("${root}" tests/cpu_pairs.h pairs_text)
   read_file("${root}" tests/cpu_breadth.h breadth_text)
   read_file("${root}" tests/cpu_exceptions.h exceptions_text)
 
-  array_rows("${pairs_text}" "static const pair pairs[] = {" pairs)
-  array_rows("${breadth_text}" "static const breadth_form breadth_forms[] = {" breadth_forms)
-  array_rows("${breadth_text}" "static const breadth_form baseline_extras[] = {" baseline_extras)
-  array_rows("${breadth_text}" "static const breadth_form legacy_forms[] = {" legacy_forms)
-  array_rows("${exceptions_text}" "static const breadth_form p4_added_rows[] = {" p4_added_rows)
-  array_rows("${exceptions_text}" "static const breadth_form p4_class_rows[] = {" p4_class_rows)
+  array_rows("${pairs_text}" "static const pair pairs[] = {" FALSE pairs)
+  array_rows("${breadth_text}" "static const breadth_form breadth_forms[] = {" TRUE breadth_forms)
+  array_rows("${breadth_text}" "static const breadth_form baseline_extras[] = {" TRUE baseline_extras)
+  array_rows("${breadth_text}" "static const breadth_form legacy_forms[] = {" TRUE legacy_forms)
+  array_rows("${exceptions_text}" "static const breadth_form p4_added_rows[] = {" FALSE p4_added_rows)
+  array_rows("${exceptions_text}" "static const breadth_form p4_class_rows[] = {" FALSE p4_class_rows)
   math(EXPR further "${breadth_forms} + ${baseline_extras} + ${legacy_forms}")
+  math(EXPR total "${pairs} + ${further}")
 
-  array_flags("${breadth_text}" "static const breadth_form breadth_forms[] = {" FORM_CORPUS corpus_breadth)
-  array_flags("${breadth_text}" "static const breadth_form baseline_extras[] = {" FORM_CORPUS corpus_baseline)
-  array_flags("${breadth_text}" "static const breadth_form legacy_forms[] = {" FORM_CORPUS corpus_legacy)
+  array_flags("${breadth_text}" "static const breadth_form breadth_forms[] = {" FORM_CORPUS TRUE corpus_breadth)
+  array_flags("${breadth_text}" "static const breadth_form baseline_extras[] = {" FORM_CORPUS TRUE corpus_baseline)
+  array_flags("${breadth_text}" "static const breadth_form legacy_forms[] = {" FORM_CORPUS TRUE corpus_legacy)
   math(EXPR corpus "${corpus_breadth} + ${corpus_baseline} + ${corpus_legacy}")
-  array_flags("${breadth_text}" "static const breadth_form breadth_forms[] = {" FORM_VECTOR vector_breadth)
-  array_flags("${breadth_text}" "static const breadth_form baseline_extras[] = {" FORM_VECTOR vector_baseline)
-  array_flags("${breadth_text}" "static const breadth_form legacy_forms[] = {" FORM_VECTOR vector_legacy)
+  array_flags("${breadth_text}" "static const breadth_form breadth_forms[] = {" FORM_VECTOR TRUE vector_breadth)
+  array_flags("${breadth_text}" "static const breadth_form baseline_extras[] = {" FORM_VECTOR TRUE vector_baseline)
+  array_flags("${breadth_text}" "static const breadth_form legacy_forms[] = {" FORM_VECTOR TRUE vector_legacy)
   math(EXPR vector "${vector_breadth} + ${vector_baseline} + ${vector_legacy}")
 
   check_row_count("pairs" "${pairs}" "${FIG_PAIRS}")
   check_row_count("further rows" "${further}" "${FIG_FURTHER_ROWS}")
+  check_row_count("total rows" "${total}" "${FIG_TOTAL_ROWS}")
   check_row_count("profile 4 added rows" "${p4_added_rows}" "${FIG_P4_ADDED_ROWS}")
   check_row_count("profile 4 class rows" "${p4_class_rows}" "${FIG_P4_CLASS_ROWS}")
   check_flag_count("corpus" "${corpus}" "${FIG_CORPUS_FLAGS}")
