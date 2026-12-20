@@ -345,7 +345,7 @@ development and testing. They are licensed under Apache-2.0. External tool notic
 ## ADD/SUB memory-destination guest
 
 [`arith_ea.s`](../fixtures/development/arith_ea.s) is an original assembly guest
-for profile 4, `jaggywar-development-direct-load-exceptions`. It runs on profile 4, jaggywar-development-direct-load-exceptions. It loads and enters at
+for profile 4, `jaggywar-development-direct-load-exceptions`. It loads and enters at
 `0x1000` with supervisor stack `0x200000` and exercises 42 cases in six families
 × seven memory-alterable destinations: ADD.B, ADD.W, ADD.L, SUB.B, SUB.W and
 SUB.L with a data-register source (D0) and A0 as the destination base, over
