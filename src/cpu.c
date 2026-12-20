@@ -343,6 +343,16 @@ static int divide_unsigned(jw_state *s, uint32_t n, uint32_t divisor,
     jw_move_flags(s,quotient,0x8000);
     return 1;
 }
+/* ADD.B/W/L Dn,<ea> and SUB.B/W/L Dn,<ea> (PRM section 4 "ADD" and "SUB"). The
+ * source data register is added to or subtracted from the destination memory
+ * operand, which is read from RAM and staged back at the same address. The
+ * low six bits select the destination effective address; only the
+ * memory-alterable group is accepted, so an ADDX/SUBX register, an immediate
+ * and a PC-relative destination stay refused. `subtract` selects SUB. */
+static const struct { uint16_t opcode; uint8_t subtract; } memory_forms[] = {
+    {0xd100,0}, {0xd140,0}, {0xd180,0},                            /* ADD.B/W/L */
+    {0x9100,1}, {0x9140,1}, {0x9180,1},                            /* SUB.B/W/L */
+};
 static int register_step(const jw_machine *m, jw_state *s, uint32_t op,
                          uint32_t *address, jw_writes *writes, jw_fault *fault_kind)
 {
@@ -350,6 +360,7 @@ static int register_step(const jw_machine *m, jw_state *s, uint32_t op,
      * divide-by-zero reports the instruction and not its source word. */
     const uint32_t instruction=s->pc-2;
     uint32_t form=op&0xf1c0,n=(op>>9)&7,r=op&7,mode=(op>>3)&7,v;
+    size_t i;
     /* CMP with an immediate effective address has a different encoding than CMPI. */
     if ((op&0xf1ff)==0xb03c || (op&0xf1ff)==0xb07c || (op&0xf1ff)==0xb0bc) {
         const uint32_t size=1u<<((op>>6)&3);
@@ -373,23 +384,33 @@ static int register_step(const jw_machine *m, jw_state *s, uint32_t op,
         *address_register(s,n)+=width==2 ? sign_extend_word(v) : v;
         return 1;
     }
-    /* ADD.W Dn,(An)+, PRM section 4 "ADD": the destination word is read
-     * through the bus, the source data register is added and the result is
-     * staged at the same address; An then steps by two. */
-    if (form==0xd140 && mode==EA_POST) {
-        const uint32_t mask=65535u;
-        *address=*address_register(s,r);
-        if (!jw_op_read(m,*address,2,&v,address)) return -1;
-        v=add_extend(s,s->d[n]&mask,v,mask);
-        if (!jw_op_write(writes,*address,2,v,address)) return -1;
-        *address_register(s,r)+=2;
+    /* ADD.B/W/L Dn,<ea> and SUB.B/W/L Dn,<ea>: the destination is resolved as
+     * a memory-alterable operand, read from RAM (a device destination faults
+     * here rather than being bus-read twice), combined with the source data
+     * register and staged at the same address and size. `(An)+` steps after
+     * the access, `-(An)` before, and a byte step on A7 is two. A failed
+     * resolve, read or write returns -1 so the candidate commits nothing. The
+     * size comes from the opmode bits, not the `<ea>,Dn` formula below. */
+    for (i=0;i<sizeof(memory_forms)/sizeof(memory_forms[0]);++i) {
+        jw_operand dest;
+        uint32_t old,result,size,mask;
+        int resolved;
+        if (form!=memory_forms[i].opcode) continue;
+        size=1u<<((op>>6)&3);
+        mask=jw_op_mask(size);
+        resolved=jw_op_resolve(m,s,mode,r,size,JW_EA_MEMORY_ALTERABLE,&dest,address);
+        if (resolved<=0) return resolved<0 ? -1 : 0;
+        *address=dest.address;
+        if (!jw_op_read(m,dest.address,size,&old,address)) return -1;
+        result=memory_forms[i].subtract ? subtract_extend(s,old,s->d[n],mask)
+                                        : add_extend(s,old,s->d[n],mask);
+        if (!jw_op_write(writes,dest.address,size,result,address)) return -1;
         return 1;
     }
     /* The word forms and MULU/DIVU consume a word source. */
     uint32_t size=form==0x9000 || form==0xb000 || form==0xd000 ? 1u :
         (form&0x01c0)==0x0040 || (form&0x01c0)==0x00c0 ? 2u : 4u;
     uint32_t mask=jw_op_mask(size);
-    size_t i;
     for (i=0;i<sizeof(register_forms)/sizeof(register_forms[0]);++i)
         if (register_forms[i].opcode==form && (register_forms[i].modes>>mode&1)) break;
     if (i==sizeof(register_forms)/sizeof(register_forms[0])) return 0;

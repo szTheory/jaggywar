@@ -73,7 +73,7 @@ endfunction()
 # Canonical-only binding of the real generic recipe's outputs. Before/after
 # checker hashes cover the actual CTest invocation; no tool is looked up in OFF.
 function(jw_guest_manifest file id expected_run rebuild binary checker checker_sha output)
-  if(NOT id MATCHES "^(timed|catch|colorcard|bitmap320|exceptions)$")
+  if(NOT id MATCHES "^(timed|catch|colorcard|bitmap320|exceptions|arith_ea)$")
     message(FATAL_ERROR "guest receipt: unsupported guest identity")
   endif()
   if(NOT EXISTS "${file}" OR IS_DIRECTORY "${file}" OR IS_SYMLINK "${file}")
@@ -279,6 +279,10 @@ get_property(run_dir GLOBAL PROPERTY JW_RUN_DIRECTORY)
 get_property(receipt GLOBAL PROPERTY JW_RUN_RECEIPT)
 string(JSON canonical_run_id GET "${receipt}" run_id)
 jw_run_stage(tool-ctest-version "${JW_CTEST}" --version)
+# The evidence gate is file-level and seconds-level, so a doc-number, corpus or
+# row mismatch aborts before any configure/build. jw_run_stage fails the gate on
+# a non-zero result; never a bare execute_process here.
+jw_run_stage(preflight "${CMAKE_COMMAND}" "-DJW_ROOT=${JW_SOURCE}" "-DJW_MODE=check" -P "${JW_SOURCE}/cmake/EvidenceGate.cmake")
 
 # Handoff lane (CI-01): the cartridge handoff option in its own tree, so the
 # option-off core below stays the one every other check tests. The cheap source
@@ -456,7 +460,7 @@ foreach(config IN LISTS configurations)
     message(FATAL_ERROR "Core-only scope unexpectedly requires native tests")
   endif()
   include("${binary}/GuestCheckers.cmake")
-  foreach(guest timed catch colorcard bitmap320 exceptions)
+  foreach(guest timed catch colorcard bitmap320 exceptions arith_ea)
     file(SHA256 "${JW_GUEST_CHECKER_${guest}}" checker_${guest}_before)
   endforeach()
   set_property(GLOBAL PROPERTY JW_CONFIG_EXECUTED_TESTS "")
@@ -468,7 +472,7 @@ foreach(config IN LISTS configurations)
   set(test_stages "${lower}-ctest")
   # Baseline's exact named-success union includes all guest/Core/diagnostic
   # fixture setup. Verify current guest identity before suppressing setup later.
-  foreach(guest timed catch colorcard bitmap320 exceptions development)
+  foreach(guest timed catch colorcard bitmap320 exceptions arith_ea development)
     jw_verify_manifest_value("${binary}/${guest}-guest-manifest.txt" canonical_run_id fixture_run)
     jw_verify_manifest_value("${binary}/${guest}-guest-manifest.txt" status fixture_status)
     if(NOT fixture_run STREQUAL canonical_run_id OR NOT fixture_status STREQUAL "success")
@@ -541,7 +545,7 @@ foreach(config IN LISTS configurations)
   file(COPY ${fixture_manifests} DESTINATION "${run_dir}/${lower}")
   get_property(receipt GLOBAL PROPERTY JW_RUN_RECEIPT)
   string(JSON receipt SET "${receipt}" "${lower}_guests" "{}")
-  foreach(guest timed catch colorcard bitmap320 exceptions)
+  foreach(guest timed catch colorcard bitmap320 exceptions arith_ea)
     set(manifest "${binary}/${guest}-guest-manifest.txt")
     jw_guest_manifest("${manifest}" "${guest}" "${canonical_run_id}" "${JW_REBUILD_DEVELOPMENT_GUEST}"
       "${binary}" "${JW_GUEST_CHECKER_${guest}}" "${checker_${guest}_before}" guest_json)

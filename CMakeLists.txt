@@ -30,7 +30,7 @@ else()
   set(JW_UNAVAILABLE_FILE_ROUTE_TESTS)
   list(APPEND JW_REQUIRED_TESTS ${JW_FILE_ROUTE_TESTS})
 endif()
-list(APPEND JW_REQUIRED_TESTS jw_timed_guest_rebuild jw_timed_guest jw_catch_guest_rebuild jw_catch_game jw_catch_limits jw_colorcard_guest_rebuild jw_colorcard_guest jw_game_replay jw_bitmap320_guest_rebuild jw_bitmap320_guest jw_exceptions_guest_rebuild jw_exceptions_guest jw_wrap_guest_controls jw_cpu_corpus jw_cpu_corpus_controls jw_cpu_pairs jw_cpu_breadth jw_cpu_breadth_audit jw_opcode_classes jw_opcode_classes_controls jw_compiled_devices jw_compiled_devices_controls jw_compiled_guest jw_compiled_guest_controls jw_compiled_image jw_gitattributes jw_support_docs jw_cpu_support_set jw_exceptions jw_exceptions_controls jw_exceptions_identity jw_exceptions_identity_control)
+list(APPEND JW_REQUIRED_TESTS jw_timed_guest_rebuild jw_timed_guest jw_catch_guest_rebuild jw_catch_game jw_catch_limits jw_colorcard_guest_rebuild jw_colorcard_guest jw_game_replay jw_bitmap320_guest_rebuild jw_bitmap320_guest jw_exceptions_guest_rebuild jw_exceptions_guest jw_arith_ea_guest_rebuild jw_arith_ea_guest jw_wrap_guest_controls jw_cpu_corpus jw_cpu_corpus_controls jw_cpu_pairs jw_cpu_breadth jw_cpu_breadth_audit jw_opcode_classes jw_opcode_classes_controls jw_compiled_devices jw_compiled_devices_controls jw_compiled_guest jw_compiled_guest_controls jw_compiled_image jw_gitattributes jw_support_docs jw_cpu_support_set jw_exceptions jw_exceptions_controls jw_exceptions_identity jw_exceptions_identity_control jw_evidence_gate jw_evidence_gate_controls)
 
 function(jw_c_target target)
   set_target_properties(${target} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
@@ -337,6 +337,19 @@ endif()
   set_tests_properties(jw_exceptions_guest_rebuild PROPERTIES TIMEOUT 60 FIXTURES_SETUP jw_exceptions_image)
   add_test(NAME jw_exceptions_guest COMMAND jw-test-exceptions-guest "${CMAKE_BINARY_DIR}/exceptions.jgd" --check)
   set_tests_properties(jw_exceptions_guest PROPERTIES TIMEOUT 60 FIXTURES_REQUIRED jw_exceptions_image)
+  add_executable(jw-test-arith-ea-guest tests/test_arith_ea_guest.c)
+  target_link_libraries(jw-test-arith-ea-guest PRIVATE jaggywar)
+  jw_c_target(jw-test-arith-ea-guest)
+  add_test(NAME jw_arith_ea_guest_rebuild COMMAND "${CMAKE_COMMAND}"
+    "-DJW_SOURCE_DIR=${CMAKE_SOURCE_DIR}" "-DJW_BINARY_DIR=${CMAKE_BINARY_DIR}"
+    "-DJW_DEVELOPMENT_REBUILD=${JW_REBUILD_DEVELOPMENT_GUEST}" "-DJW_GUEST_TOOLS_DIR=${JW_GUEST_TOOLS_DIR}"
+    "-DJW_CANONICAL_RUN_ID=${JW_VERIFICATION_RUN_ID}"
+    "-DJW_GUEST_SPEC=${CMAKE_SOURCE_DIR}/fixtures/development/arith_ea.cmake"
+    "-DJW_GUEST_CHECKER=$<TARGET_FILE:jw-test-arith-ea-guest>" "-DJW_WRAP_GUEST=$<TARGET_FILE:jaggywar-wrap-guest>"
+    -P "${CMAKE_SOURCE_DIR}/cmake/BuildDevelopmentGuest.cmake")
+  set_tests_properties(jw_arith_ea_guest_rebuild PROPERTIES TIMEOUT 60 FIXTURES_SETUP jw_arith_ea_image)
+  add_test(NAME jw_arith_ea_guest COMMAND jw-test-arith-ea-guest "${CMAKE_BINARY_DIR}/arith_ea.jgd" --check)
+  set_tests_properties(jw_arith_ea_guest PROPERTIES TIMEOUT 60 FIXTURES_REQUIRED jw_arith_ea_image)
   if(JW_HOST_FILE_ROUTE_AVAILABLE)
     add_test(NAME jw_exceptions_guest_headless COMMAND "${CMAKE_COMMAND}"
       "-DJW_CLI=$<TARGET_FILE:jaggywar-headless>" "-DJW_IMAGE=${CMAKE_BINARY_DIR}/exceptions.jgd"
@@ -415,6 +428,17 @@ endif()
     "-DJW_TEST_DIR=${CMAKE_BINARY_DIR}/cpu-support-set/${JW_VERIFICATION_RUN_ID}"
     -P "${CMAKE_SOURCE_DIR}/tests/TestCpuSupportSet.cmake")
   set_tests_properties(jw_cpu_support_set PROPERTIES TIMEOUT 60)
+  # The file-level evidence gate runs on the real tree; its controls run the same
+  # script over copied and mutated scratch trees.
+  add_test(NAME jw_evidence_gate COMMAND "${CMAKE_COMMAND}"
+    "-DJW_ROOT=${CMAKE_SOURCE_DIR}" "-DJW_MODE=check"
+    -P "${CMAKE_SOURCE_DIR}/cmake/EvidenceGate.cmake")
+  set_tests_properties(jw_evidence_gate PROPERTIES TIMEOUT 30)
+  add_test(NAME jw_evidence_gate_controls COMMAND "${CMAKE_COMMAND}"
+    "-DJW_ROOT=${CMAKE_SOURCE_DIR}"
+    "-DJW_TEST_DIR=${CMAKE_BINARY_DIR}/evidence-gate/${JW_VERIFICATION_RUN_ID}"
+    -P "${CMAKE_SOURCE_DIR}/tests/TestEvidenceGate.cmake")
+  set_tests_properties(jw_evidence_gate_controls PROPERTIES TIMEOUT 60)
   add_executable(jw-test-game tests/test_game.c)
   target_link_libraries(jw-test-game PRIVATE jaggywar)
   jw_c_target(jw-test-game)
@@ -555,7 +579,7 @@ endif()
   jw_c_target(jw-test-m68000)
   # Corpus slices in table order (tests/m68000_pins.h): each file name with the
   # SHA-256 of its committed bytes. Slices are additive and immutable.
-  set(JW_CPU_SLICE_FILES m68000-slice.bin m68000-breadth-1.bin m68000-breadth-2.bin m68000-breadth-3.bin m68000-breadth-4.bin m68000-breadth-5.bin m68000-exceptions-1.bin m68000-movem.bin)
+  set(JW_CPU_SLICE_FILES m68000-slice.bin m68000-breadth-1.bin m68000-breadth-2.bin m68000-breadth-3.bin m68000-breadth-4.bin m68000-breadth-5.bin m68000-exceptions-1.bin m68000-movem.bin m68000-arith-ea.bin)
   set(JW_CPU_SLICE_DIGESTS
     ceed8abf62bb5d4cc68058e2145e1250d7f0f4f2efc6687a3154eb7032596d01
     64d4024b373e9c9cadeb1cb6b3d4009d88e908722cf6ef0fe86343cf449a83f7
@@ -564,7 +588,8 @@ endif()
     e05a932bc605e07dddc2bd48fa6ab0168a43def2dc1505d585fdd434b96fc82c
     2c46ac6a3d2e877962747845c3e2f8f095724620bdc4ac94978a7b3f5bf3cf56
     166a838cb731782a59e378f8469f2dc2a565439b45b80eaf8b2fa3733d4f2349
-    919f8ed4c321a286d9302f9d85c034a00ffa2b671e3927c3485fc3395b11d909)
+    919f8ed4c321a286d9302f9d85c034a00ffa2b671e3927c3485fc3395b11d909
+    76eda3d483bdf70bc867be2cf2b26c82e651c54513494bcefa07825ad672e851)
   # Slices checked structurally but not replayed; a later plan lists a slice here
   # in the task that adds it and removes it in the task that lands its decoder.
   set(JW_CPU_STRUCTURE_ONLY_SLICES "")
@@ -628,8 +653,10 @@ rejected(--misclassify class_mismatch ${index})
   endif()
   # The MOVEM slice also replays on profile 2 and its pairs are matched by breadth
   # form rows, so it gets the same --drop-form control. Slice 6 is profile 4 and is
-  # not eligible.
+  # not eligible. The arith-ea slice (index 8) also replays on profile 2 and every
+  # pair is matched by a breadth form row, so it gets the same control.
   string(APPEND jw_drop_form_calls "rejected(--drop-form form_mismatch 7)\n")
+  string(APPEND jw_drop_form_calls "rejected(--drop-form form_mismatch 8)\n")
   file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/CpuCorpusControls.cmake" CONTENT "cmake_minimum_required(VERSION 3.20)
 # One control on one slice: the optional third argument aims it with --slice.
 function(rejected flag marker)
@@ -677,6 +704,8 @@ breadth_rejected(--wrong-bcc-word wrong_expectation)
 breadth_rejected(--wrong-move-post-disp wrong_expectation)
 breadth_rejected(--wrong-add-post wrong_expectation)
 breadth_rejected(--wrong-subb-d16 wrong_expectation)
+breadth_rejected(--wrong-add-ea wrong_expectation)
+breadth_rejected(--wrong-sub-ea wrong_expectation)
 breadth_rejected(--partial-commit not_atomic)
 breadth_rejected(--drop-form form_uncovered)
 ")
@@ -1348,7 +1377,8 @@ class_rejected(--p4-drop-evidence accepted_uncovered)
 class_rejected(--p4-misclassify p4_class_mismatch)
 class_rejected(--p4-wrong-vector p4_class_mismatch)
 class_rejected(--p4-drop-class-row p4_class_uncovered)
-foreach(name opcode_classes.c opcode_classes.h)
+class_rejected(--ratchet-mutate ratchet_mismatch)
+foreach(name opcode_classes.c opcode_classes.h expected_accepted_sets.h)
   file(READ \"${CMAKE_SOURCE_DIR}/tests/\${name}\" text)
   string(REGEX MATCHALL \"#include \\\"[^\\\"]*\\\"\" includes \"\${text}\")
   if(name STREQUAL \"opcode_classes.c\")
@@ -1498,9 +1528,9 @@ file(WRITE "${dir}/diagnostic-manifest.txt" "encoder_source_sha256=${source}\nim
     "-DJW_GUARD=${CMAKE_SOURCE_DIR}/cmake/TestInventory.cmake" "-DJW_TEST_DIR=${CMAKE_BINARY_DIR}/verification-controls" "-DJW_BINARY=${CMAKE_BINARY_DIR}"
     "-DJW_CANONICAL_RUN_ID=${JW_VERIFICATION_RUN_ID}" "-DJW_DEVELOPMENT_REBUILD=${JW_REBUILD_DEVELOPMENT_GUEST}"
     -P "${CMAKE_SOURCE_DIR}/tests/TestVerification.cmake")
-  set_tests_properties(jw_verification_controls PROPERTIES TIMEOUT 60 FIXTURES_REQUIRED "jw_timed_image;jw_catch_image;jw_colorcard_image;jw_bitmap320_image;jw_exceptions_image")
+  set_tests_properties(jw_verification_controls PROPERTIES TIMEOUT 60 FIXTURES_REQUIRED "jw_timed_image;jw_catch_image;jw_colorcard_image;jw_bitmap320_image;jw_exceptions_image;jw_arith_ea_image")
   file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/GuestCheckers.cmake" CONTENT
-    "set(JW_GUEST_CHECKER_timed [==[$<TARGET_FILE:jw-test-timed>]==])\nset(JW_GUEST_CHECKER_catch [==[$<TARGET_FILE:jw-test-game>]==])\nset(JW_GUEST_CHECKER_colorcard [==[$<TARGET_FILE:jw-test-colorcard>]==])\nset(JW_GUEST_CHECKER_bitmap320 [==[$<TARGET_FILE:jw-test-bitmap320>]==])\nset(JW_GUEST_CHECKER_exceptions [==[$<TARGET_FILE:jw-test-exceptions-guest>]==])\n")
+    "set(JW_GUEST_CHECKER_timed [==[$<TARGET_FILE:jw-test-timed>]==])\nset(JW_GUEST_CHECKER_catch [==[$<TARGET_FILE:jw-test-game>]==])\nset(JW_GUEST_CHECKER_colorcard [==[$<TARGET_FILE:jw-test-colorcard>]==])\nset(JW_GUEST_CHECKER_bitmap320 [==[$<TARGET_FILE:jw-test-bitmap320>]==])\nset(JW_GUEST_CHECKER_exceptions [==[$<TARGET_FILE:jw-test-exceptions-guest>]==])\nset(JW_GUEST_CHECKER_arith_ea [==[$<TARGET_FILE:jw-test-arith-ea-guest>]==])\n")
 endif()
 
 file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/RequiredTests.cmake" CONTENT "set(JW_REQUIRED_TESTS ${JW_REQUIRED_TESTS})\n")
@@ -1535,8 +1565,11 @@ install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/doc/jaggywar COMP
 install(DIRECTORY docs/ DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/doc/jaggywar COMPONENT Core
   FILES_MATCHING PATTERN "*.md" PATTERN "native-play.md" EXCLUDE PATTERN "libretro.md" EXCLUDE)
 
-# The timeouts above are for uninstrumented builds; jw_cpu_support_set has taken
-# 75 s instrumented against its 60 s.
+# The timeouts above are for uninstrumented builds. jw_cpu_support_set generates
+# the summary and forms once and passes them to every control; the Debug gate run
+# 20261220T222008Z-66b19df27118 (2026-12-20) measured 2 s against its 60 s bound,
+# down from 45 s before the reduction. It has taken 75 s instrumented, which the
+# 3x multiplier below covers.
 if(BUILD_TESTING AND JW_ENABLE_SANITIZERS)
   get_property(tests DIRECTORY PROPERTY TESTS)
   foreach(test IN LISTS tests)

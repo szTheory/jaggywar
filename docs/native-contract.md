@@ -125,7 +125,7 @@ with the same fault kind, fault record and unchanged state as before.
 
 ### What it adds
 
-Profile 4 accepts 24,716 of the 65,536 opcode words, 561 more than profiles 2 and
+Profile 4 accepts 32,279 of the 65,536 opcode words, 561 more than profiles 2 and
 3: TRAP #0 to #15 (16 words), CHK.W over the 11 data addressing modes (424),
 MOVE from SR over the 8 data-alterable modes (50), MOVE to SR over the 11 data
 modes besides the immediate form profile 2 already runs (52), MOVE USP in both
@@ -249,8 +249,8 @@ address fault in profile 4 as in the others, and the trace bit is refused.
   set is covered by the hand rows and the corpus slice instead.
 - The exceptions corpus slice described under [CPU evidence record](#cpu-evidence-record):
   1,600 compared cases, replayed with both stack pointers and the frame bytes
-  compared; the seven profile-2 slices replay a second time on profile 4 and give profile
-  2's results for all 20,746 cases. The corpus is one emulator's behavior and the slice
+  compared; the eight profile-2 slices replay a second time on profile 4 and give profile
+  2's results for all 21,946 cases. The corpus is one emulator's behavior and the slice
   holds almost no executed RTE case, so the RTE evidence is mostly the privilege
   violation.
 - The [exceptions guest](development-guest.md#exceptions-guest), an original assembly
@@ -1097,9 +1097,9 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `addal`: An,An; Dn,An; #imm,An
 - `addil`: #imm,Dn
 - `addiw`: #imm,Dn
-- `addl`: (An),Dn; An,Dn; Dn,Dn; d16(An),Dn
+- `addl`: (An),Dn; An,Dn; Dn,Dn; d16(An),Dn; Dn,(An); Dn,(An)+; Dn,-(An); Dn,d16(An); Dn,d8(An,Xn); Dn,abs.W; Dn,abs.L
 - `addql`: #imm,An; #imm,abs.l; #q,(An); #q,(An)+; #q,-(An); #q,d16(An); #q,d8(An,Xn); #q,abs.w; #imm,Dn
-- `addw`: Dn,Dn; d16(An),Dn; Dn,(An)+
+- `addw`: Dn,Dn; d16(An),Dn; Dn,(An); Dn,(An)+; Dn,-(An); Dn,d16(An); Dn,d8(An,Xn); Dn,abs.W; Dn,abs.L
 - `andil`: #imm,Dn; #imm,(An); #imm,(An)+; #imm,-(An); #imm,d16(An); #imm,d8(An,Xn); #imm,abs.W; #imm,abs.L
 - `andl`: Dn,Dn; d16(An),Dn; (An),Dn; (An)+,Dn; -(An),Dn; d8(An,Xn),Dn; abs.W,Dn; abs.L,Dn; d16(PC),Dn; d8(PC,Xn),Dn; #imm,Dn; Dn,(An); Dn,(An)+; Dn,-(An); Dn,d16(An); Dn,d8(An,Xn); Dn,abs.W; Dn,abs.L
 - `asrl`: #imm,Dn; Dn,Dn
@@ -1140,13 +1140,13 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `rts`
 - `stop`: #imm
 - `subal`: An,An; Dn,An
-- `subl`: An,Dn; Dn,Dn
+- `subl`: An,Dn; Dn,Dn; Dn,(An); Dn,(An)+; Dn,-(An); Dn,d16(An); Dn,d8(An,Xn); Dn,abs.W; Dn,abs.L
 - `subql`: #imm,An; #imm,Dn; #q,(An); #q,(An)+; #q,-(An); #q,d16(An); #q,d8(An,Xn); #q,abs.w; #q,abs.l
 - `swap`: Dn
 - `tstb`: Dn; (An); (An)+; d16(An); -(An); d8(An,Xn); abs.w; abs.l
 - `tstw`: Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.w; abs.l
 - `cmpb`: (An)+,Dn; #imm,Dn
-- `subw`: (An)+,Dn
+- `subw`: (An)+,Dn; Dn,(An); Dn,(An)+; Dn,-(An); Dn,d16(An); Dn,d8(An,Xn); Dn,abs.W; Dn,abs.L
 - `cmpw`: #imm,Dn; Dn,Dn; An,Dn; d16(An),Dn
 - `movemw`: regs,-(An); d16(An),regs; regs,d16(An)
 - `clrb`: d16(An); Dn; (An); (An)+; -(An); d8(An,Xn); abs.w; abs.l
@@ -1157,8 +1157,8 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `bmis`
 - `cmpmb`: (An)+,(An)+
 - `tstl`: Dn; (An); (An)+; -(An); d16(An); d8(An,Xn); abs.w; abs.l
-- `subb`: Dn,Dn; d16(An),Dn
-- `addb`: Dn,Dn
+- `subb`: Dn,Dn; Dn,(An); Dn,(An)+; Dn,-(An); Dn,d16(An); Dn,d8(An,Xn); Dn,abs.W; Dn,abs.L; d16(An),Dn
+- `addb`: Dn,Dn; Dn,(An); Dn,(An)+; Dn,-(An); Dn,d16(An); Dn,d8(An,Xn); Dn,abs.W; Dn,abs.L
 - `addaw`: #imm,An
 - `andiw`: #imm,Dn; #imm,(An); #imm,(An)+; #imm,-(An); #imm,d16(An); #imm,d8(An,Xn); #imm,abs.W; #imm,abs.L
 - `bhis`
@@ -1387,8 +1387,8 @@ files that belong to that pair are left out as addressing mode not listed. Every
 pair is one form and its compared count is pinned. Cases left out are raised
 address errors of the memory forms only: ASL.w 279, ASR.w 283, LSL.w 262, LSR.w
 288, ROL.w 291, ROR.w 297, ROXL.w 272 and ROXR.w 276; privilege, written status
-and divide by zero remove none. With the exceptions and MOVEM slices described
-below the slices together are 2,672,932 bytes (about 2.55 MiB). The cases are MAME-generated and MIT-licensed
+and divide by zero remove none. With the exceptions, MOVEM and arith-ea slices
+described below the slices together are 2,822,983 bytes (about 2.69 MiB). The cases are MAME-generated and MIT-licensed
 (`tests/SingleStepTests-MIT.txt`) like the other slices.
 
 The sixth addition is `tests/data/m68000-exceptions-1.bin` (SHA-256
@@ -1437,6 +1437,23 @@ not listed); privilege, written status and divide by zero remove none. The cases
 are MAME-generated and MIT-licensed (`tests/SingleStepTests-MIT.txt`) like the
 other slices.
 
+The eighth addition is `tests/data/m68000-arith-ea.bin` (SHA-256
+`76eda3d483bdf70bc867be2cf2b26c82e651c54513494bcefa07825ad672e851`) from the
+same upstream commit, written with `--set arith-ea`. It holds six families, 1,200
+compared cases in all: `ADD.b`, `ADD.w+` and `ADD.l+`, then `SUB.b`, `SUB.w` and
+`SUB.l+`, 200 cases each of the register-to-memory form `Dn,<ea>` over the seven
+memory-alterable destinations `(An)`, `(An)+`, `-(An)`, `d16(An)`, `d8(An,Xn)`,
+`abs.W` and `abs.L`. `ADD.w+`, `ADD.l+` and `SUB.l+` carry the plus suffix because
+the base slice already owns the `ADD.w`, `ADD.l` and `SUB.l` source files; they
+read those files again and leave out the pairs the base slice already lists, so
+no case is counted twice and every family name stays unique. The cases left out
+are 11,092 cases of pairs that belong to other forms (addressing mode not listed)
+and 1,190 raised address errors of the memory forms; privilege, written status
+and divide by zero remove none. It replays on profile 2 and again on profile 4.
+The cases are MAME-generated and MIT-licensed (`tests/SingleStepTests-MIT.txt`)
+like the other slices; they are sampling evidence, not independent silicon
+evidence.
+
 The shifts and rotates follow the manual's operation diagrams. A register count
 is the value of the count register modulo 64, an immediate count field of 0 means
 8, and a memory form shifts a word in RAM by one bit. A count of 0 leaves the
@@ -1462,8 +1479,8 @@ so they follow the corpus (N set, Z clear) and the hand vectors state them but d
 not present them as manual evidence. On profiles 1 to 3 a zero divisor raises the project's
 `JW_FAULT_DIVIDE_BY_ZERO` at the instruction address with no state change, not a
 68000 exception; profile 4 takes the exception. Read-modify-write destinations of OR, AND,
-EOR, NOT and their immediate forms are RAM only: a device address faults with
-`JW_FAULT_ADDRESS` and nothing is read or written.
+EOR, NOT, ADD and SUB, and the immediate forms of OR, AND and EOR, are RAM only: a device
+address faults with `JW_FAULT_ADDRESS` and nothing is read or written.
 
 The unary, bit and jump forms follow the same rule. NEGX, NBCD, Scc, TAS and the
 modifying bit operations (BCHG, BCLR, BSET) read and write a memory operand in one
@@ -1497,7 +1514,7 @@ The exceptions slice replays on profile 4 and keeps the initial status register,
 so S and the stack pointer in use come from the case. The slices that replay on
 profile 2 are replayed a second time on profile 4 with the same forced supervisor
 mode and the same pinned counts: their cases hold no exception, so profile 4 must
-give the result profile 2 gives, and it does for all 20,746 compared cases (the
+give the result profile 2 gives, and it does for all 21,946 compared cases (the
 second pass compares both stack pointers as well). Instruction bytes and RAM are used as recorded. It runs through a flat 24-bit memory that exists only in a test build
 and is not in the shipped library. To regenerate the slice, download the listed
 files into a new directory outside the repository and run
@@ -1511,6 +1528,7 @@ python3 -I tools/make_m68000_slice.py --set unary CORPUS_DIRECTORY tests/data/m6
 python3 -I tools/make_m68000_slice.py --set shifts CORPUS_DIRECTORY tests/data/m68000-breadth-5.bin
 python3 -I tools/make_m68000_slice.py --set exceptions CORPUS_DIRECTORY tests/data/m68000-exceptions-1.bin
 python3 -I tools/make_m68000_slice.py --set movem CORPUS_DIRECTORY tests/data/m68000-movem.bin
+python3 -I tools/make_m68000_slice.py --set arith-ea CORPUS_DIRECTORY tests/data/m68000-arith-ea.bin
 ```
 
 The script lists the files a set needs with `--list-sources SET`.
@@ -1587,9 +1605,10 @@ selection, by reason.
 | `m68000-breadth-5.bin` | 548,852 | `2c46ac6a3d2e877962747845c3e2f8f095724620bdc4ac94978a7b3f5bf3cf56` | 24 | 4,800 | 3,734, 0, 2,248, 0, 0 |
 | `m68000-exceptions-1.bin` | 211,753 | `166a838cb731782a59e378f8469f2dc2a565439b45b80eaf8b2fa3733d4f2349` | 16 | 1,600 | 3,733, 0, 3,013, 18,023, 0 |
 | `m68000-movem.bin` | 49,734 | `919f8ed4c321a286d9302f9d85c034a00ffa2b671e3927c3485fc3395b11d909` | 2 | 288 | 4,390, 0, 322, 0, 0 |
+| `m68000-arith-ea.bin` | 150,051 | `76eda3d483bdf70bc867be2cf2b26c82e651c54513494bcefa07825ad672e851` | 6 | 1,200 | 11,092, 0, 1,190, 0, 0 |
 
-The eight slices are 2,672,932 bytes in all. The exceptions slice replays on
-profile 4 only; the MOVEM slice replays on profile 2 and again on profile 4. The
+The nine slices are 2,822,983 bytes in all. The exceptions slice replays on
+profile 4 only; the MOVEM and arith-ea slices replay on profile 2 and again on profile 4. The
 rights note is the same for every slice: the SingleStepTests
 MIT notice shipped as `tests/SingleStepTests-MIT.txt` covers the vendored data.
 

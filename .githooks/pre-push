@@ -2,4 +2,9 @@
 # Checks the checked-out branch (HEAD), not other refs named on the command line.
 set -eu
 root=$(git rev-parse --show-toplevel)
-exec sh "$root/tools/check-public-tree" --history
+sh "$root/tools/check-public-tree" --history
+# The GNU C -Werror warning leg is opt-in. It runs after the fast history check
+# only when JW_VERIFY_GCC=1, and the canonical gate never invokes it (CI-03).
+if [ "${JW_VERIFY_GCC:-}" = "1" ]; then
+  cmake -P "$root/cmake/VerifyGcc.cmake"
+fi

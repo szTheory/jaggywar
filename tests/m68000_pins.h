@@ -326,6 +326,20 @@ static const family_rule movem_families[] = {
     {"MOVEM.l+", 143, 4, 0, {{0xfff8,0x48e8,143}}}
 };
 
+/* Slice 8: tests/data/m68000-arith-ea.bin (set arith-ea). Rows are copied from
+ * `make_m68000_slice.py --emit-pins arith-ea`. The ADD/SUB register-to-memory
+ * families, one per operation and size, over the seven memory-alterable
+ * destinations. ADD.w/ADD.l/SUB.l carry the + alias because the base slice owns
+ * those source files. */
+static const family_rule arith_ea_families[] = {
+    {"ADD.b", 200, 4, 0, {{0xf1f8,0xd110,32}, {0xf1f8,0xd118,32}, {0xf1f8,0xd120,32}, {0xf1f8,0xd128,32}, {0xf1f8,0xd130,31}, {0xf1ff,0xd138,14}, {0xf1ff,0xd139,27}}},
+    {"ADD.w+", 200, 4, 0, {{0xf1f8,0xd150,38}, {0xf1f8,0xd158,38}, {0xf1f8,0xd160,38}, {0xf1f8,0xd168,38}, {0xf1f8,0xd170,37}, {0xf1ff,0xd178,5}, {0xf1ff,0xd179,6}}},
+    {"ADD.l+", 200, 4, 0, {{0xf1f8,0xd190,37}, {0xf1f8,0xd198,37}, {0xf1f8,0xd1a0,36}, {0xf1f8,0xd1a8,36}, {0xf1f8,0xd1b0,36}, {0xf1ff,0xd1b8,8}, {0xf1ff,0xd1b9,10}}},
+    {"SUB.b", 200, 4, 0, {{0xf1f8,0x9110,32}, {0xf1f8,0x9118,32}, {0xf1f8,0x9120,32}, {0xf1f8,0x9128,32}, {0xf1f8,0x9130,32}, {0xf1ff,0x9138,16}, {0xf1ff,0x9139,24}}},
+    {"SUB.w", 200, 4, 0, {{0xf1f8,0x9150,37}, {0xf1f8,0x9158,37}, {0xf1f8,0x9160,37}, {0xf1f8,0x9168,36}, {0xf1f8,0x9170,36}, {0xf1ff,0x9178,10}, {0xf1ff,0x9179,7}}},
+    {"SUB.l+", 200, 4, 0, {{0xf1f8,0x9190,38}, {0xf1f8,0x9198,37}, {0xf1f8,0x91a0,37}, {0xf1f8,0x91a8,37}, {0xf1f8,0x91b0,37}, {0xf1ff,0x91b8,8}, {0xf1ff,0x91b9,6}}}
+};
+
 #define PIN_COUNT(table) ((unsigned)(sizeof(table)/sizeof((table)[0])))
 static const slice_rule slice_table[] = {
     {base_families, PIN_COUNT(base_families), 2, 200},
@@ -335,7 +349,8 @@ static const slice_rule slice_table[] = {
     {unary_families, PIN_COUNT(unary_families), 2, 200},
     {shift_families, PIN_COUNT(shift_families), 2, 200},
     {exceptions_families, PIN_COUNT(exceptions_families), 4, 100},
-    {movem_families, PIN_COUNT(movem_families), 2, 200}
+    {movem_families, PIN_COUNT(movem_families), 2, 200},
+    {arith_ea_families, PIN_COUNT(arith_ea_families), 2, 200}
 };
 #define SLICES PIN_COUNT(slice_table)
 
@@ -345,8 +360,8 @@ static const slice_rule slice_table[] = {
  * where no exception occurs, so its totals equal the first pass's for those slices. A
  * lower count fails. */
 static const uint32_t pass_totals[2][SLICES] = {
-    {6658, 400, 3600, 2600, 2400, 4800, 1600, 288},
-    {6658, 400, 3600, 2600, 2400, 4800, 0, 288}
+    {6658, 400, 3600, 2600, 2400, 4800, 1600, 288, 1200},
+    {6658, 400, 3600, 2600, 2400, 4800, 0, 288, 1200}
 };
 
 #endif

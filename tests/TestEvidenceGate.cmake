@@ -1,0 +1,88 @@
+cmake_minimum_required(VERSION 3.20)
+# Mutation controls for cmake/EvidenceGate.cmake.
+#   JW_ROOT      repository root (required)
+#   JW_TEST_DIR  scratch directory for the copied trees (required)
+# Each control copies the checked files into a scratch root, changes one thing,
+# and requires the gate to exit 1 with the JW_EVIDENCE_GATE: marker and the
+# expected reason text. A control that does not change its input fails here.
+if(NOT DEFINED JW_ROOT OR "${JW_ROOT}" STREQUAL "")
+  message(FATAL_ERROR "JW_EVIDENCE_GATE: JW_ROOT is required")
+endif()
+if(NOT DEFINED JW_TEST_DIR OR "${JW_TEST_DIR}" STREQUAL "")
+  message(FATAL_ERROR "JW_EVIDENCE_GATE: JW_TEST_DIR is required")
+endif()
+
+set(control_count 0)
+
+# Copy the documents, corpus slices and evidence headers into a scratch root,
+# preserving their relative paths, and return the root.
+function(stage_tree name out)
+  set(root "${JW_TEST_DIR}/evidence-gate/${name}")
+  file(REMOVE_RECURSE "${root}")
+  file(MAKE_DIRECTORY "${root}")
+  file(COPY "${JW_ROOT}/README.md" DESTINATION "${root}")
+  file(COPY "${JW_ROOT}/docs" DESTINATION "${root}")
+  file(MAKE_DIRECTORY "${root}/tests")
+  file(COPY "${JW_ROOT}/tests/data" DESTINATION "${root}/tests")
+  foreach(header cpu_pairs.h cpu_breadth.h cpu_exceptions.h cpu_rows.h)
+    file(COPY "${JW_ROOT}/tests/${header}" DESTINATION "${root}/tests")
+  endforeach()
+  set(${out} "${root}" PARENT_SCOPE)
+endfunction()
+
+# Run the gate over the scratch root and require exit 1 with the marker and the
+# expected reason text.
+function(require_gate_failure root expected)
+  execute_process(COMMAND "${CMAKE_COMMAND}" "-DJW_ROOT=${JW_ROOT}" "-DJW_DOC_ROOT=${root}" "-DJW_MODE=check"
+      -P "${JW_ROOT}/cmake/EvidenceGate.cmake"
+    RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE errors)
+  if(NOT result STREQUAL "1")
+    message(FATAL_ERROR "JW_EVIDENCE_GATE: control exited ${result}, expected 1: ${errors}")
+  endif()
+  string(REGEX REPLACE "[ \n\t]+" " " errors "${errors}")
+  string(FIND "${errors}" "JW_EVIDENCE_GATE:" marker)
+  string(FIND "${errors}" "${expected}" reason)
+  if(marker EQUAL -1 OR reason EQUAL -1)
+    message(FATAL_ERROR "JW_EVIDENCE_GATE: control failed without '${expected}': ${errors}")
+  endif()
+endfunction()
+
+# Replace one string in a copied file and require the gate to fail.
+function(control name file find replace expected)
+  stage_tree("${name}" root)
+  file(READ "${root}/${file}" before)
+  # Match read_file's CRLF normalization so a find string ending in "\n" also
+  # matches on a CRLF checkout.
+  string(REPLACE "\r\n" "\n" before "${before}")
+  string(REPLACE "${find}" "${replace}" after "${before}")
+  if(after STREQUAL before)
+    message(FATAL_ERROR "JW_EVIDENCE_GATE: control ${name} did not change ${file}")
+  endif()
+  file(WRITE "${root}/${file}" "${after}")
+  require_gate_failure("${root}" "${expected}")
+  math(EXPR count "${control_count} + 1")
+  set(control_count ${count} PARENT_SCOPE)
+endfunction()
+
+# Append bytes to a copied file (a binary corpus slice) and require a failure.
+function(control_append name file bytes expected)
+  stage_tree("${name}" root)
+  file(APPEND "${root}/${file}" "${bytes}")
+  require_gate_failure("${root}" "${expected}")
+  math(EXPR count "${control_count} + 1")
+  set(control_count ${count} PARENT_SCOPE)
+endfunction()
+
+# The independent native-contract figure drifts from the committed block.
+control(doc-line docs/native-contract.md "32,279" "32,280" "docs/native-contract.md")
+# One corpus byte changes, so its SHA-256 no longer matches the recorded row.
+control_append(corpus-byte tests/data/m68000-breadth-1.bin "X" "for tests/data/m68000-breadth-1.bin, but the file is")
+# One pair row is removed, so the row count no longer matches the block.
+control(row-line tests/cpu_pairs.h "    {\"addal An,An\", 0xf1f8, 0xd1c8, 1},\n" "" "row parity")
+# The canonical field-metric definition is mutated, so the term check fails.
+control(metric-definition docs/reproducible-evidence.md
+  "\"Last completed field\" is the highest field the run finished."
+  "\"Last completed field\" is the highest field the run reached."
+  "reproducible-evidence.md")
+
+message(STATUS "JW_EVIDENCE_GATE: ${control_count} controls ran")

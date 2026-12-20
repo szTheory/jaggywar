@@ -441,6 +441,27 @@ MOVEM = [
 SETS = {"base": BASE, "tracer": TRACER, "stack": STACK, "ea": EA, "unary": UNARY, "shifts": SHIFTS,
         "movem": MOVEM}
 
+# The ADD/SUB register-to-memory families: `ADD.B/W/L Dn,<ea>` and
+# `SUB.B/W/L Dn,<ea>` over the seven memory-alterable destinations, with the
+# source Dn field (bits 11-9) free. ADD.w, ADD.l and SUB.l are already owned by
+# the base slice, so those families carry the `+` alias and read the same source
+# file again; the plus suffix keeps every family name in the table unique.
+ARITH_EA = [
+    ("ADD.b", "3d76bf7b85fc237be7ef2015445e91490677443d2bd4d6e6d84886989322cae5",
+     named_pairs("add", "ADD", "Dn,ea", 0xD100, MALT, 1, True)),
+    ("ADD.w+", "ADD.w", "bd596a3d2ed49b0e9619643dd1d85b07b05993465fde440ab011221561e629a2",
+     named_pairs("add", "ADD", "Dn,ea", 0xD140, MALT, 2, True)),
+    ("ADD.l+", "ADD.l", "cc19a1d614a9ce4a68e3e85a108a3d88811348a748b38950372c09bd947e711e",
+     named_pairs("add", "ADD", "Dn,ea", 0xD180, MALT, 4, True)),
+    ("SUB.b", "3201511e0398f360a6b27fc8ef3b04e747d5298aacdfdced8d6aba6dc39782f9",
+     named_pairs("sub", "SUB", "Dn,ea", 0x9100, MALT, 1, True)),
+    ("SUB.w", "544902833ff09af419295b4a2bba70b5e55c2380b5444fe0107b89aa03fcb181",
+     named_pairs("sub", "SUB", "Dn,ea", 0x9140, MALT, 2, True)),
+    ("SUB.l+", "SUB.l", "564976803df46dca0db22fcbdcc8ddfbd87d10ad6dcf62ed63f7c963b13da0e8",
+     named_pairs("sub", "SUB", "Dn,ea", 0x9180, MALT, 4, True)),
+]
+SETS["arith-ea"] = ARITH_EA
+
 # The exceptions set: exception-taking and privileged forms, replayed with the mode of
 # the case kept. A family name ending in .frame keeps only cases that end in an
 # exception frame and one ending in .run only cases that execute; every other name

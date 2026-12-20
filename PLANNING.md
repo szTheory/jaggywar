@@ -51,3 +51,11 @@ time with `git config --local core.hooksPath .githooks`; the pre-push hook
 checks the history of the checked-out branch. If you already use custom hooks,
 call `sh tools/check-public-tree` from your existing pre-commit hook and
 `sh tools/check-public-tree --history` from your pre-push hook.
+
+A GNU C `-Werror` warning leg is available but opt-in. Set `JW_VERIFY_GCC=1`
+before pushing, and the pre-push hook runs it after the history check; or run
+`cmake -P cmake/VerifyGcc.cmake` directly. It is not part of the canonical gate
+and adds no job, cache, container or dependency. On a host without GNU GCC it
+prints `JW_GCC: skipped (no GNU C compiler)` and exits 0; set
+`JW_GCC_MUST_RUN=ON` to make that a failure. The hosted portable leg remains
+the required GCC `-Werror` surface.

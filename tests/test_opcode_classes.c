@@ -27,7 +27,7 @@
  *                                --grow-profile1 | --p4-flip-class |
  *                                --p4-drop-evidence | --p4-misclassify |
  *                                --p4-wrong-vector | --p4-drop-class-row |
- *                                --statement summary|forms]
+ *                                --ratchet-mutate | --statement summary|forms|ratchet]
  * The flags other than --statement are negative controls and must exit 1. */
 #include "opcode_classes.h"
 #include "cpu_rows.h"
@@ -35,6 +35,36 @@
 #include "cpu_breadth.h"
 #include "cpu_exceptions.h"
 #include <time.h>
+
+/* The accepted-set ratchet packs the measured uint8_t[65536] set one bit per
+ * word. Task 2 includes the generated fixture, which defines these too; the
+ * guards keep the emitter buildable before that header exists. */
+#ifndef JW_RATCHET_WORDS
+#define JW_RATCHET_WORDS 65536u
+#endif
+#ifndef JW_RATCHET_BYTES
+#define JW_RATCHET_BYTES 8192u
+#endif
+
+/* Standard FNV-1a 64 constants, defined once so the emitter and the checker
+ * cannot disagree. The digest is a change detector, not accuracy evidence. */
+#define JW_FNV1A64_OFFSET 14695981039346656037ull
+#define JW_FNV1A64_PRIME 1099511628211ull
+
+/* The generated expected set. */
+#include "expected_accepted_sets.h"
+
+/* The declared slice delta: the reviewed words by which the measured set may
+ * differ from the committed expected set, one list per profile (profile order 1
+ * to 4). It is hand-maintained test data, not generated, so regenerating the
+ * expected set never rewrites it. Phase 50 regenerated the expected set to the
+ * measured 1,952-word slice and reset this delta to empty; the maximum stays at
+ * the transient size so the reviewed list remains representable (D-08). */
+#define JW_DECLARED_DELTA_MAX 1952u
+static const unsigned jw_declared_delta_count[4] = {0u, 0u, 0u, 0u};
+static const uint16_t jw_declared_delta_words[4][JW_DECLARED_DELTA_MAX] = {
+    {0}, {0}, {0}, {0},
+};
 
 typedef struct { uint16_t word; jw_opcode_class expected; const char *cite; } spot;
 #define L JW_CLASS_LEGAL
@@ -698,6 +728,20 @@ static int p4_check_evidence(const uint8_t *accepted2, int drop_first_row, int d
     return 0;
 }
 
+/* The number of words the committed expected profile 4 set holds beyond the
+ * expected profile 2 set. Derived from the generated header, so regenerating the
+ * expected set updates this figure instead of leaving a hand-edited copy. */
+static unsigned expected_added_count(void)
+{
+    unsigned word, added = 0;
+    for (word = 0; word < JW_RATCHET_WORDS; ++word) {
+        const unsigned byte = word >> 3, bit = 1u << (word & 7u);
+        if ((jw_expected_accepted[3][byte] & bit) && !(jw_expected_accepted[1][byte] & bit))
+            ++added;
+    }
+    return added;
+}
+
 /* Runs profile 4 in both modes and checks it against the table and the evidence
  * rows. control: 0 none, 1 flip an illegal word's class, 2 misclassify an
  * accepted legal word, 3 expect line-A to use vector 11, 4 drop an evidence row,
@@ -724,11 +768,13 @@ static int run_profile4(jw_machine *m, jw_machine *snapshot, jw_machine *before,
     if (p4_check_classes()) return 1;
     if (p4_check_evidence(accepted2, control == 4, control == 5, &added, &accepted4)) return 1;
     {
+        const unsigned expected_added = expected_added_count();
         unsigned accepted2_count = 0;
         for (word = 0; word < 65536u; ++word) accepted2_count += accepted2[word];
         printf("accepted4: profile4=%u profile2=%u added=%u\n", accepted4, accepted2_count, added);
-        if (added != 561u || accepted4 != accepted2_count + 561u) {
-            fprintf(stderr, "p4_added_count: profile 4 accepts %u words beyond profile 2, expected 561\n", added);
+        if (added != expected_added || accepted4 != accepted2_count + expected_added) {
+            fprintf(stderr, "p4_added_count: profile 4 accepts %u words beyond profile 2, expected %u\n", added,
+                    expected_added);
             return 1;
         }
     }
@@ -760,6 +806,131 @@ static const char *grouped(unsigned value)
     }
     out[o] = 0;
     return out;
+}
+
+/* ---- Accepted-set ratchet --------------------------------------------- */
+
+/* The measured arrays hold one byte per word. The committed fixture packs the
+ * same set one bit per word, so comparison and digest cover the exact
+ * representation the header records. The destination is zeroed first so a
+ * reused buffer never ORs stale bits from another profile. */
+static void pack_bitmap(const uint8_t *accepted, uint8_t out[JW_RATCHET_BYTES])
+{
+    uint32_t word;
+    memset(out, 0, JW_RATCHET_BYTES);
+    for (word = 0; word < JW_RATCHET_WORDS; ++word)
+        if (accepted[word]) out[word >> 3] |= (uint8_t)(1u << (word & 7u));
+}
+
+static uint64_t fnv1a64(const uint8_t *bytes, size_t length)
+{
+    uint64_t hash = JW_FNV1A64_OFFSET;
+    size_t i;
+    for (i = 0; i < length; ++i) {
+        hash ^= bytes[i];
+        hash *= JW_FNV1A64_PRIME;
+    }
+    return hash;
+}
+
+/* The generated expected-set header. Emitted by --statement ratchet and pasted
+ * into tests/expected_accepted_sets.h; never typed from memory. */
+static void print_ratchet(const uint8_t *a1, const uint8_t *a2, const uint8_t *a3, const uint8_t *a4)
+{
+    static uint8_t packed[4][JW_RATCHET_BYTES];
+    const uint8_t *sets[4];
+    uint64_t digest[4];
+    unsigned profile, offset, i;
+
+    sets[0] = a1; sets[1] = a2; sets[2] = a3; sets[3] = a4;
+    for (profile = 0; profile < 4; ++profile) {
+        pack_bitmap(sets[profile], packed[profile]);
+        digest[profile] = fnv1a64(packed[profile], JW_RATCHET_BYTES);
+    }
+    printf("/* Generated by `jw-test-opcode-classes --statement ratchet` from the measured\n"
+           " * accepted set of profiles 1, 2, 3 and 4. Do not hand-edit; regenerate with the\n"
+           " * command above and review the diff. One bit per opcode word: bit (word & 7) of\n"
+           " * byte (word >> 3). */\n");
+    printf("#ifndef JW_TEST_EXPECTED_ACCEPTED_SETS_H\n#define JW_TEST_EXPECTED_ACCEPTED_SETS_H\n");
+    printf("#include <stdint.h>\n\n");
+    printf("#define JW_RATCHET_WORDS 65536u\n#define JW_RATCHET_BYTES 8192u\n\n");
+    printf("static const uint8_t jw_expected_accepted[4][JW_RATCHET_BYTES] = {\n");
+    for (profile = 0; profile < 4; ++profile) {
+        printf("    {\n");
+        for (offset = 0; offset < JW_RATCHET_BYTES; offset += 16u) {
+            printf("        ");
+            for (i = 0; i < 16u && offset + i < JW_RATCHET_BYTES; ++i)
+                printf("0x%02x,", (unsigned)packed[profile][offset + i]);
+            printf("\n");
+        }
+        printf("    },\n");
+    }
+    printf("};\n\n");
+    printf("static const uint64_t jw_expected_digest[4] = {\n");
+    for (profile = 0; profile < 4; ++profile)
+        printf("    0x%016llxull,\n", (unsigned long long)digest[profile]);
+    printf("};\n\n");
+    printf("#endif\n");
+}
+
+/* Compare the packed measured set to the committed expected set. Marker:
+ * ratchet_mismatch. Returns 0 when each committed expected bitmap matches its
+ * digest and the measured XOR expected for a profile equals that profile's
+ * declared delta; the differing words print in ascending order. An empty
+ * declared delta with an empty difference is valid, not missing data. */
+/* Flat row pointers keep the const conversion legal before C2X: a pointer to an
+ * array of bytes cannot be converted to a pointer to an array of const bytes
+ * under -Werror=pedantic, but a pointer to a byte can. The caller passes the
+ * first row of its 4xJW_RATCHET_BYTES block (measured and expected) or its
+ * 4xJW_DECLARED_DELTA_MAX block (declared_words); the rows stay contiguous. */
+static int ratchet_check(const uint8_t *measured, const uint8_t *expected,
+                         const uint64_t *expected_digest,
+                         const unsigned *declared_count,
+                         const uint16_t *declared_words)
+{
+    static uint16_t words[JW_RATCHET_WORDS];
+    unsigned profile, byte, bit;
+    int failed = 0;
+    for (profile = 0; profile < 4; ++profile) {
+        unsigned added = 0, removed = 0, differences = 0, i;
+        const uint8_t *measured_profile = measured + (size_t)profile * JW_RATCHET_BYTES;
+        const uint8_t *expected_profile = expected + (size_t)profile * JW_RATCHET_BYTES;
+        const uint16_t *declared_profile = declared_words + (size_t)profile * JW_DECLARED_DELTA_MAX;
+        const uint64_t digest = fnv1a64(expected_profile, JW_RATCHET_BYTES);
+        int delta_matches;
+        for (byte = 0; byte < JW_RATCHET_BYTES; ++byte) {
+            const uint8_t diff = (uint8_t)(measured_profile[byte] ^ expected_profile[byte]);
+            for (bit = 0; bit < 8u; ++bit)
+                if (diff & (1u << bit)) {
+                    const uint32_t word = byte * 8u + bit;
+                    words[differences++] = (uint16_t)word;
+                    if (expected_profile[byte] & (1u << bit)) ++removed; else ++added;
+                }
+        }
+        printf("ratchet: profile=%u added=%u removed=%u digest=0x%016llx expected=0x%016llx delta=%u\n",
+               profile + 1, added, removed, (unsigned long long)digest,
+               (unsigned long long)expected_digest[profile], declared_count[profile]);
+        if (digest != expected_digest[profile]) {
+            fprintf(stderr, "ratchet_mismatch: profile=%u digest=0x%016llx expected=0x%016llx\n",
+                    profile + 1, (unsigned long long)digest,
+                    (unsigned long long)expected_digest[profile]);
+            failed = 1;
+        }
+        delta_matches = differences == declared_count[profile];
+        for (i = 0; delta_matches && i < differences; ++i)
+            if (words[i] != declared_profile[i]) delta_matches = 0;
+        if (!delta_matches) {
+            for (i = 0; i < differences; ++i) {
+                const uint32_t word = words[i];
+                fprintf(stderr, "ratchet_mismatch: profile=%u word=0x%04x expected=%u measured=%u\n",
+                        profile + 1, (unsigned)word,
+                        (unsigned)((expected_profile[word >> 3] >> (word & 7u)) & 1u),
+                        (unsigned)((measured_profile[word >> 3] >> (word & 7u)) & 1u));
+            }
+            failed = 1;
+        }
+    }
+    return failed;
 }
 
 static int compare_names(const void *a, const void *b)
@@ -895,7 +1066,8 @@ static int p4_accepted_set(jw_machine *m, jw_machine *snapshot, jw_machine *befo
 
 /* ---- Agreement -------------------------------------------------------- */
 
-static int run_agreement(int drop_evidence, int misclassify, int grow_profile1, int p4_control, const char *statement)
+static int run_agreement(int drop_evidence, int misclassify, int grow_profile1, int p4_control,
+                         int ratchet_mutate, const char *statement)
 {
     jw_machine *m = NULL, *snapshot = malloc(sizeof(*snapshot)), *before = malloc(sizeof(*before));
     static profile_result results[4];
@@ -928,6 +1100,38 @@ static int run_agreement(int drop_evidence, int misclassify, int grow_profile1, 
         if (status) return status;
         (void)accepted4;
         if (p4_control) return 0;     /* the control was not rejected */
+        {
+            static uint8_t packed[4][JW_RATCHET_BYTES];
+            pack_bitmap(results[1].accepted, packed[0]);
+            pack_bitmap(results[2].accepted, packed[1]);
+            pack_bitmap(results[3].accepted, packed[2]);
+            pack_bitmap(p4.accepted, packed[3]);
+            if (ratchet_mutate) {
+                /* A planted difference between measured and expected: the empty
+                 * declared delta must reject it, and the same difference must
+                 * pass once declared, so the allowance is proven reachable. */
+                uint8_t expected[4][JW_RATCHET_BYTES];
+                unsigned declared_zero[4] = {0u, 0u, 0u, 0u};
+                unsigned declared_one[4] = {1u, 0u, 0u, 0u};
+                uint16_t declared_word[4][JW_DECLARED_DELTA_MAX] = {{0}, {0}, {0}, {0}};
+                memcpy(expected, jw_expected_accepted, sizeof(expected));
+                packed[0][0] ^= 1u;       /* word 0x0000 of profile 1 now differs */
+                if (!ratchet_check(packed[0], expected[0], jw_expected_digest, declared_zero, declared_word[0])) {
+                    fprintf(stderr, "ratchet_mutate: the empty declared delta accepted a planted difference\n");
+                    return 1;
+                }
+                if (ratchet_check(packed[0], expected[0], jw_expected_digest, declared_one, declared_word[0])) {
+                    fprintf(stderr, "ratchet_mutate: a matching declared delta was rejected\n");
+                    return 1;
+                }
+                return 1;                 /* the empty delta was rejected: the control passes */
+            }
+            /* The default path only: a control that skips a profile must never
+             * compare a partial or stale bitmap. */
+            if (!drop_evidence && !misclassify && !grow_profile1)
+                if (ratchet_check(packed[0], jw_expected_accepted[0], jw_expected_digest,
+                                  jw_declared_delta_count, jw_declared_delta_words[0])) return 1;
+        }
     }
     if (misclassify) {
         for (word = 0; word < 65536u; ++word)
@@ -1009,6 +1213,11 @@ static int run_agreement(int drop_evidence, int misclassify, int grow_profile1, 
             if (p4_accepted_set(m, snapshot, before, accepted4)) return 1;
             print_summary(accepted1, accepted2, privileged_accepted, unimplemented, results[2].accepted, accepted4);
         }
+        else if (!strcmp(statement, "ratchet")) {
+            static uint8_t accepted4[65536];
+            if (p4_accepted_set(m, snapshot, before, accepted4)) return 1;
+            print_ratchet(results[1].accepted, results[2].accepted, results[3].accepted, accepted4);
+        }
         else print_forms();
         jw_machine_destroy(m);
         free(snapshot);
@@ -1034,7 +1243,7 @@ static int run_agreement(int drop_evidence, int misclassify, int grow_profile1, 
 
 int main(int argc, char **argv)
 {
-    int flip = 0, drop = 0, mis = 0, grow = 0, p4_control = 0;
+    int flip = 0, drop = 0, mis = 0, grow = 0, p4_control = 0, ratchet_mutate = 0;
     const char *statement = NULL;
     if (argc > 3) { fprintf(stderr, "usage\n"); return 2; }
     if (argc >= 2) {
@@ -1047,11 +1256,16 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[1], "--p4-wrong-vector")) p4_control = 3;
         else if (!strcmp(argv[1], "--p4-drop-evidence")) p4_control = 4;
         else if (!strcmp(argv[1], "--p4-drop-class-row")) p4_control = 5;
+        else if (!strcmp(argv[1], "--ratchet-mutate")) ratchet_mutate = 1;
         else if (!strcmp(argv[1], "--statement") && argc == 3) statement = argv[2];
         else { fprintf(stderr, "usage\n"); return 2; }
+    }
+    if (statement && strcmp(statement, "summary") && strcmp(statement, "forms") && strcmp(statement, "ratchet")) {
+        fprintf(stderr, "usage: --statement summary|forms|ratchet\n");
+        return 2;
     }
     if (flip) jw_classify_flip(spots[0].word);
     if (class_mode()) return 1;
     (void)xrows; (void)xfails; (void)xrefusals; (void)xillegal; (void)xmove_sr_refused;
-    return run_agreement(drop, mis, grow, p4_control, statement);
+    return run_agreement(drop, mis, grow, p4_control, ratchet_mutate, statement);
 }
