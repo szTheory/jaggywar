@@ -12,8 +12,16 @@ cmake_minimum_required(VERSION 3.20)
 # hard failure, so the detection is provable.
 
 get_filename_component(JW_SOURCE "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+# Accept both the documented environment form (JW_GCC_MUST_RUN=ON cmake -P ...)
+# and the explicit -D form; the pre-push hook uses the environment.
+if(NOT DEFINED JW_GCC_MUST_RUN AND DEFINED ENV{JW_GCC_MUST_RUN})
+  set(JW_GCC_MUST_RUN "$ENV{JW_GCC_MUST_RUN}")
+endif()
 if(NOT DEFINED JW_GCC_MUST_RUN)
   set(JW_GCC_MUST_RUN OFF)
+endif()
+if(NOT DEFINED JW_GCC AND DEFINED ENV{JW_GCC})
+  set(JW_GCC "$ENV{JW_GCC}")
 endif()
 
 # An explicit JW_GCC path wins; otherwise look for a program literally named

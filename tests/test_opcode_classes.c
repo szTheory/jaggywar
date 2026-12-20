@@ -881,7 +881,8 @@ static void print_ratchet(const uint8_t *a1, const uint8_t *a2, const uint8_t *a
 /* Flat row pointers keep the const conversion legal before C2X: a pointer to an
  * array of bytes cannot be converted to a pointer to an array of const bytes
  * under -Werror=pedantic, but a pointer to a byte can. The caller passes the
- * first row of its 4xJW_RATCHET_BYTES block; the rows stay contiguous. */
+ * first row of its 4xJW_RATCHET_BYTES block (measured and expected) or its
+ * 4xJW_DECLARED_DELTA_MAX block (declared_words); the rows stay contiguous. */
 static int ratchet_check(const uint8_t *measured, const uint8_t *expected,
                          const uint64_t *expected_digest,
                          const unsigned *declared_count,
