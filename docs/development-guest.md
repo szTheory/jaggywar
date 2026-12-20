@@ -342,6 +342,63 @@ then run the same tests. `jw_exceptions_guest_headless` runs the image through
 The source, log words and generated image are original project material for local
 development and testing. They are licensed under Apache-2.0. External tool notices and obligations remain separate.
 
+## ADD/SUB memory-destination guest
+
+[`arith_ea.s`](../fixtures/development/arith_ea.s) is an original assembly guest
+for profile 4, `jaggywar-development-direct-load-exceptions`. It runs on profile 4, jaggywar-development-direct-load-exceptions. It loads and enters at
+`0x1000` with supervisor stack `0x200000` and exercises 42 cases in six families
+× seven memory-alterable destinations: ADD.B, ADD.W, ADD.L, SUB.B, SUB.W and
+SUB.L with a data-register source (D0) and A0 as the destination base, over
+`(An)`, `(An)+`, `-(An)`, `d16(An)`, `d8(An,Xn)`, `abs.W` and `abs.L`. Profile 4
+is the public route because the guest logs the status register and MOVE from SR
+is a profile-4 addition. Each case adds or subtracts and logs the sized result,
+the captured status register and the destination memory.
+
+The 42-entry log starts at `0x3000`; each entry is four 32-bit `move.l` slots in
+memory order: the case index, the captured SR, the value read back at operand
+size after D3 is cleared, and A0 after the instruction. The stride is 16 bytes,
+so the log ends at `0x32a0`, where A5 finishes. The guest ends with
+`STOP #0x2700`. The oracle, `tests/test_arith_ea_guest.c`, holds the whole
+168-word log as literals worked from the assembler listing and the manual's
+ADD/SUB rules, not copied from machine output. The checker also requires
+identical end states when the same image runs in chunks of 1, 17, 257 and
+1,000,000 steps and after a reset. `IMAGE --expect-wrong` runs with one logged
+word wrongly expected and must exit 1 with the `JW_GUEST_SEMANTIC_MISMATCH`
+marker.
+
+| Input or output | Identity |
+|---|---|
+| Assembly source | `arith_ea.s`, SHA256 `095085274a9f3b9c91f19e2e39e3f28c75d064dbf3d64b45fac7db708f600f39` |
+| Linker layout | `layout.ld`, SHA256 `31d2d8128ed0623ed26f858d4c2d3f29bfafaf733456993c3b93a6265849a582` |
+| Readable payload | `arith_ea.hex`, SHA256 `c0effdb1a2f875a2b0ed7aa469a25b9b07e0667f30ecb3d628eb9f7eab7314f3` |
+| Raw payload | 2032 bytes, SHA256 `e5e6291ea7fe46717c8d4922a6bc9374744424a6485f36251dfd7a8b9195b997` |
+| Wrapped envelope | 2064 bytes, SHA256 `59557c852c8916b9df7f540e273efc2f3c524354bd1d6313e8f0b2cde77311d9` |
+
+The [spec](../fixtures/development/arith_ea.cmake) is the authoritative record.
+The recorded route checks the source, layout and hex identities and wraps the
+readable bytes without running an assembler:
+
+```sh
+cmake -S . -B build/guest-recorded -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON
+cmake --build build/guest-recorded
+ctest --test-dir build/guest-recorded --output-on-failure --no-tests=error \
+  -R '^jw_arith_ea_guest(_rebuild)?$'
+```
+
+The actual route assembles and links the source twice with the same pinned tools
+as the other guests. Configure it with `-DJW_REBUILD_DEVELOPMENT_GUEST=ON` and
+`-DJW_GUEST_TOOLS_DIR=<tools directory>` as in [rebuild routes](#rebuild-routes),
+then run the same tests. Both clean builds must equal each other and the
+recorded raw and envelope.
+
+The two-operand ADD/SUB matrix is not closed. Register-destination ADD/SUB,
+ADDA/SUBA, CMP and the immediate forms remain unimplemented and are not
+exercised or claimed by this guest. The register-destination ADD/SUB cells are
+the remaining source-form matrix, not part of this guest.
+
+The source, log words and generated image are original project material for local
+development and testing. They are licensed under Apache-2.0. External tool notices and obligations remain separate.
+
 ## Original catch game and packaged evidence
 
 The later original catch guest extends the same profile without embedding game
