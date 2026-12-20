@@ -348,6 +348,42 @@ function(check_row_parity root)
   endif()
 endfunction()
 
+# The canonical field-metric terms are defined once in
+# docs/reproducible-evidence.md#measured-replay-progress, and docs/supported.md
+# uses both terms and keeps the pointer to that section. A missing canonical
+# phrase or public term fails naming the document and term, so the public and
+# private records cannot drift while a later phase advances the figures.
+function(check_metric_terms root)
+  set(failures "")
+  read_file("${root}" docs/reproducible-evidence.md evidence)
+  set(definitions
+      "\"Last completed field\" is the highest field the run finished."
+      "\"Last changed field\" is the field whose state changed before the stop, entered but not completed.")
+  foreach(definition IN LISTS definitions)
+    string(FIND "${evidence}" "${definition}" at)
+    if(at EQUAL -1)
+      list(APPEND failures "docs/reproducible-evidence.md: ${definition}")
+    endif()
+  endforeach()
+
+  read_file("${root}" docs/supported.md page)
+  set(terms
+      "last completed field"
+      "last changed field"
+      "reproducible-evidence.md#measured-replay-progress")
+  foreach(term IN LISTS terms)
+    string(FIND "${page}" "${term}" at)
+    if(at EQUAL -1)
+      list(APPEND failures "docs/supported.md: ${term}")
+    endif()
+  endforeach()
+
+  if(NOT "${failures}" STREQUAL "")
+    string(REPLACE ";" ", " joined "${failures}")
+    message(FATAL_ERROR "JW_EVIDENCE_GATE: the field metric terms are missing: ${joined}")
+  endif()
+endfunction()
+
 function(run_checks root)
   read_file("${root}" docs/supported.md page)
   block_of("${page}" cpu-summary docs/supported.md block)
@@ -355,6 +391,7 @@ function(run_checks root)
   check_doc_numbers("${root}")
   check_corpus_digests("${root}")
   check_row_parity("${root}")
+  check_metric_terms("${root}")
 endfunction()
 
 if(JW_MODE STREQUAL "check")
