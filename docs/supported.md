@@ -25,6 +25,14 @@ ELF files. No firmware, retail game, save or vendor SDK material is bundled or
 needed. The compiled C guest does ship third-party MIT-0 sources; the
 [development guide](development-guest.md#compiled-c-guest) names them.
 
+### Measured progress
+
+The measured replay reaches field 222 of the reference run and ends at the
+20-stop budget. The next measured access is a 68000 instruction form. The
+reference run's title marker is near field 1838 and its playable marker is at
+field 3060; both are beyond field 222. Neither marker is reached, and this page
+makes no title-screen or playable claim.
+
 ## Video standard
 
 **Supported:** raw software output fields from the selected Object Processor
