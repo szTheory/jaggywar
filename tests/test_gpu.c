@@ -176,6 +176,81 @@ static int g_ctrl_read(void)
     return 0;
 }
 
+/* The measured cartridge stop: a 32-bit nonzero G_CTRL write with GPUGO clear
+ * is accepted, stores the documented control bits and must not start the GPU. */
+static int g_ctrl_measured_stop(void)
+{
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    uint32_t value = 0;
+    CHECK(machine);
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    CHECK(jw_devices_writable(machine, JW_GPU_CTRL_ADDRESS, 4, 0x00000008u) == 1);
+    jw_devices_write(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, 0x00000008u);
+    CHECK(machine->gpu.go == 0);
+    CHECK(jw_devices_read(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, &value) == 1);
+    CHECK(value == 0x00002008u);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* Write `written` to G_CTRL on a fresh profile-5 machine and check the live GO
+ * gate and the composed read-back. A fresh machine per case keeps a GO-set
+ * write from making a later write fault. */
+static int ctrl_write_read(uint32_t written, uint32_t expected_go, uint32_t expected_read)
+{
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    uint32_t value = 0;
+    CHECK(machine);
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    CHECK(jw_devices_writable(machine, JW_GPU_CTRL_ADDRESS, 4, written) == 1);
+    jw_devices_write(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, written);
+    CHECK(machine->gpu.go == expected_go);
+    CHECK(jw_devices_read(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, &value) == 1);
+    CHECK(value == expected_read);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* Every documented control bit is stored and readable, high bits and VERSION
+ * writes are dropped, and a GO-set write still starts the GPU. */
+static int g_ctrl_control_bits(void)
+{
+    jw_machine *machine;
+    uint32_t value = 0;
+    /* Bits 1-4 and 6-11 are stored and read back with VERSION 2. */
+    CHECK(ctrl_write_read(0x00000fdeu, 0, 0x00002fdeu) == 0);
+    /* Undocumented high bits are accepted, not refused, and dropped. */
+    machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    CHECK(machine);
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    CHECK(jw_devices_writable(machine, JW_GPU_CTRL_ADDRESS, 4, 0xdeadbeefu) == 1);
+    jw_machine_destroy(machine);
+    CHECK(ctrl_write_read(0xdeadbeecu, 0, 0x00002eccu) == 0);
+    /* A VERSION write is accepted and does not change the read-back. */
+    CHECK(ctrl_write_read(0x00001000u, 0, 0x00002000u) == 0);
+    /* The unused bit 5 is discarded. */
+    CHECK(ctrl_write_read(0x00000020u, 0, 0x00002000u) == 0);
+    /* The stop is clearing GPUGO; there is no separate STOP bit. */
+    CHECK(ctrl_write_read(0, 0, 0x00002000u) == 0);
+    /* A repeated idle write keeps the same stored bits and read-back. */
+    machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    CHECK(machine);
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    CHECK(jw_devices_writable(machine, JW_GPU_CTRL_ADDRESS, 4, 0x00000008u) == 1);
+    jw_devices_write(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, 0x00000008u);
+    CHECK(jw_devices_read(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, &value) == 1);
+    CHECK(value == 0x00002008u);
+    CHECK(jw_devices_writable(machine, JW_GPU_CTRL_ADDRESS, 4, 0x00000008u) == 1);
+    jw_devices_write(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, 0x00000008u);
+    CHECK(jw_devices_read(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, &value) == 1);
+    CHECK(value == 0x00002008u && machine->gpu.go == 0);
+    jw_machine_destroy(machine);
+    /* GO-set writes still start the GPU, exactly as before. */
+    CHECK(ctrl_write_read(0x00000009u, 1, 0x00002009u) == 0);
+    CHECK(ctrl_write_read(1u, 1, 0x00002001u) == 0);
+    return 0;
+}
+
 /* Place `word` in the GPU instance's own local RAM at `address`. BIG_INSTR makes
  * the lower address the high half. */
 static void poke_gpu(jw_risc *gpu, uint32_t address, uint16_t word)
@@ -244,8 +319,9 @@ static int gpu_matrix_register_refusal(void)
 }
 
 /* The GPU local RAM's external view: 16-bit read/write at 0xf03000 with the
- * high half at offset 0, 32-bit write-only at 0xf0b000, and every other width,
- * direction or boundary refused. */
+ * high half at offset 0, the measured 32-bit write at the same view, 32-bit
+ * write-only at 0xf0b000, and every other width, direction or boundary
+ * refused. */
 static int local_ram_view(void)
 {
     jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
@@ -271,9 +347,24 @@ static int local_ram_view(void)
           value == 0x9abcu);
     CHECK(jw_devices_read(machine, &machine->state, JW_GPU_RAM_BASE + 2, 2, &value) == 1 &&
           value == 0xdef0u);
-    /* Widths and directions outside the documented views. */
-    CHECK(!jw_devices_writable(machine, JW_GPU_RAM_BASE, 4, 0));
-    CHECK(jw_devices_read(machine, &machine->state, JW_GPU_RAM_BASE, 4, &value) == 0);
+    /* The measured 32-bit write at the 16-bit view stores the whole long, and
+     * the measured 32-bit read returns it: the aligned base and its four bytes
+     * must stay inside the window. */
+    CHECK(jw_devices_writable(machine, JW_GPU_RAM_BASE, 4, 0x13572468u) == 1);
+    jw_devices_write(machine, &machine->state, JW_GPU_RAM_BASE, 4, 0x13572468u);
+    CHECK(machine->gpu.ram[0] == 0x13572468u);
+    CHECK(jw_devices_read(machine, &machine->state, JW_GPU_RAM_BASE, 2, &value) == 1 &&
+          value == 0x1357u);
+    CHECK(jw_devices_read(machine, &machine->state, JW_GPU_RAM_BASE + 2, 2, &value) == 1 &&
+          value == 0x2468u);
+    CHECK(!jw_devices_writable(machine, JW_GPU_RAM_BASE + 2, 4, 0));
+    CHECK(!jw_devices_writable(machine, last, 4, 0));
+    CHECK(jw_devices_writable(machine, last - 4u, 4, 0) == 1);
+    CHECK(jw_devices_read(machine, &machine->state, JW_GPU_RAM_BASE, 4, &value) == 1 &&
+          value == 0x13572468u);
+    CHECK(!jw_devices_read(machine, &machine->state, JW_GPU_RAM_BASE + 2, 4, &value));
+    CHECK(!jw_devices_read(machine, &machine->state, last, 4, &value));
+    CHECK(jw_devices_read(machine, &machine->state, last - 4u, 4, &value) == 1);
     CHECK(jw_devices_read(machine, &machine->state, JW_GPU_RAM_ALIAS, 4, &value) == 0);
     CHECK(jw_devices_read(machine, &machine->state, JW_GPU_RAM_ALIAS, 2, &value) == 0);
     CHECK(!jw_devices_writable(machine, JW_GPU_RAM_BASE, 1, 0));
@@ -524,14 +615,31 @@ static int gpu_fetch_refusals(void)
     return 0;
 }
 
-/* Every GPU register write the 68000 makes while the GPU runs faults and
- * changes no GPU field. */
+/* A 68000 long write the 68000 makes while the GPU runs is accepted and stops
+ * the GPU, clearing the execution state like the GPU's own stop. A pending
+ * delay slot and jump target are set first so the clear is observable. */
+static int accepted_running_stop(jw_machine *machine, uint32_t address, uint32_t value)
+{
+    machine->gpu.slot = 2;
+    machine->gpu.target = JW_GPU_RAM_BASE + 0x10u;
+    machine->gpu.last_ls = 1;
+    put_be(machine->ram + 0x2000, 2, PROBE_WRITE_LONG);
+    machine->state.pc = 0x2000;
+    machine->state.a[1] = address;
+    machine->state.d[0] = value;
+    return step(machine, 1) == JW_OK && machine->state.fault == JW_FAULT_NONE &&
+        machine->gpu.go == 0 && machine->gpu.pc == 0 && machine->gpu.slot == 0 &&
+        machine->gpu.target == 0 && machine->gpu.last_ls == 0 && machine->gpu.pc_set == 0;
+}
+
+/* A nonzero GPU register write the 68000 makes while the GPU runs faults and
+ * changes no GPU field; the measured zero G_CTRL write is accepted and stops
+ * the GPU. */
 static int running_refusals(void)
 {
     jw_machine *machine = running_gpu_machine();
     uint32_t first = 0, second = 0;
     CHECK(machine);
-    CHECK(refused(machine, PROBE_WRITE_LONG, JW_GPU_CTRL_ADDRESS, 0));
     CHECK(refused(machine, PROBE_WRITE_LONG, JW_GPU_CTRL_ADDRESS, 1));
     CHECK(refused(machine, PROBE_WRITE_LONG, JW_GPU_CTRL_ADDRESS, 2));
     CHECK(refused(machine, PROBE_WRITE_LONG, JW_GPU_END_ADDRESS, 0x00040004u));
@@ -541,21 +649,49 @@ static int running_refusals(void)
     CHECK(jw_devices_read(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, &first) == 1);
     CHECK(jw_devices_read(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, &second) == 1);
     CHECK(first == 0x2001u && second == first && machine->gpu.go == 1);
+    /* The measured zero long write while running is accepted and stops the GPU,
+     * clearing a pending delay slot and jump target. */
+    CHECK(accepted_running_stop(machine, JW_GPU_CTRL_ADDRESS, 0));
     jw_machine_destroy(machine);
     return 0;
 }
 
-/* While the GPU is stopped, every write, width and read outside the accepted
- * set faults and changes nothing. */
+/* A zero G_CTRL write while the GPU is already stopped is not the measured
+ * running-stop access, so it must not clear the program-counter state: a later
+ * start still uses the G_PC the 68000 wrote. */
+static int stopped_zero_ctrl_keeps_pc(void)
+{
+    jw_machine *machine = loaded_machine();
+    CHECK(machine);
+    CHECK(jw_devices_writable(machine, JW_GPU_PC_ADDRESS, 4, JW_GPU_RAM_BASE) == 1);
+    jw_devices_write(machine, &machine->state, JW_GPU_PC_ADDRESS, 4, JW_GPU_RAM_BASE);
+    CHECK(machine->gpu.pc_set == 1);
+    CHECK(jw_devices_writable(machine, JW_GPU_CTRL_ADDRESS, 4, 0) == 1);
+    jw_devices_write(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, 0);
+    CHECK(machine->gpu.go == 0);
+    CHECK(machine->gpu.pc == JW_GPU_RAM_BASE);
+    CHECK(machine->gpu.pc_set == 1);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* While the GPU is stopped, the 16-bit view and every unaccepted write or read
+ * faults and changes nothing; a 32-bit nonzero control write is accepted. */
 static int stopped_refusals(void)
 {
     jw_machine *machine = loaded_machine();
+    uint32_t value = 0;
     CHECK(machine);
     CHECK(refused(machine, PROBE_WRITE_WORD, JW_GPU_CTRL_ADDRESS, 0));
     CHECK(refused(machine, PROBE_WRITE_WORD, JW_GPU_FLAGS_ADDRESS, 0));
     CHECK(refused(machine, PROBE_WRITE_LONG, JW_GPU_FLAGS_ADDRESS, 1));
     CHECK(refused(machine, PROBE_WRITE_LONG, JW_GPU_FLAGS_ADDRESS, 0x4000));
-    CHECK(refused(machine, PROBE_WRITE_LONG, JW_GPU_CTRL_ADDRESS, 2));
+    /* The long control write is accepted while stopped and reads back. */
+    CHECK(jw_devices_writable(machine, JW_GPU_CTRL_ADDRESS, 4, 2) == 1);
+    jw_devices_write(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, 2);
+    CHECK(machine->gpu.go == 0);
+    CHECK(jw_devices_read(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, &value) == 1);
+    CHECK(value == 0x2002u);
     CHECK(refused(machine, PROBE_READ_LONG, JW_GPU_FLAGS_ADDRESS, 0));
     CHECK(refused(machine, PROBE_READ_LONG, JW_GPU_PC_ADDRESS, 0));
     jw_machine_destroy(machine);
@@ -941,6 +1077,95 @@ static int expect_wrong_isolation(void)
     return equal ? 0 : wrong_expectation("isolation");
 }
 
+/* The old acceptance: a 32-bit nonzero G_CTRL write while the GPU is stopped
+ * is refused. The control expects the refusal and exits 1 once the widened
+ * acceptance stores the measured write. */
+static int expect_wrong_ctrl_refusal(void)
+{
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    int accepted;
+    CHECK(machine);
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    accepted = jw_devices_writable(machine, JW_GPU_CTRL_ADDRESS, 4, 0x00000008u) == 1;
+    jw_machine_destroy(machine);
+    return accepted ? wrong_expectation("ctrl-accept") : 0;
+}
+
+/* The old read-back: with the acceptance gate refusing the measured write, the
+ * read stays 0x2000. The control is differential: under the pre-fix contract
+ * the gate refuses 0x00000008 and this returns 0; with the widened contract the
+ * gate accepts and it exits 1 only when the stored control bit reads 0x2008. */
+static int expect_wrong_ctrl_read_back(void)
+{
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    int accepted;
+    uint32_t value = 0;
+    CHECK(machine);
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    accepted = jw_devices_writable(machine, JW_GPU_CTRL_ADDRESS, 4, 0x00000008u);
+    if (accepted == 0) {
+        jw_machine_destroy(machine);
+        return 0;
+    }
+    jw_devices_write(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, 0x00000008u);
+    if (jw_devices_read(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, &value) != 1)
+        value = 0;
+    jw_machine_destroy(machine);
+    return value == 0x00002008u ? wrong_expectation("ctrl-read-back") : 0;
+}
+
+/* The old GO handling: a nonzero control write stored a truthy go. The control
+ * expects go to stay clear for the measured 0x00000008 stop write. */
+static int expect_wrong_go_split(void)
+{
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    int split;
+    CHECK(machine);
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    jw_devices_write(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, 0x00000008u);
+    split = machine->gpu.go == 0;
+    jw_machine_destroy(machine);
+    return split ? wrong_expectation("go-split") : 0;
+}
+
+/* The old single-step handling: a truthy go from bit 4 and a read that drops
+ * the stored SINGLE_GO bit. The control expects a stopped GPU and the stored
+ * bits read back as 0x2018. */
+static int expect_wrong_single_go(void)
+{
+    jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    int split, stored;
+    uint32_t value = 0;
+    CHECK(machine);
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    jw_devices_write(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, 0x00000018u);
+    if (jw_devices_read(machine, &machine->state, JW_GPU_CTRL_ADDRESS, 4, &value) != 1)
+        value = 0;
+    split = machine->gpu.go == 0;
+    stored = value == 0x00002018u;
+    jw_machine_destroy(machine);
+    return split && stored ? wrong_expectation("single-go") : 0;
+}
+
+/* The measured zero running write must stop the GPU and clear the execution
+ * state; the control expects the old refusal or a stale delay slot. */
+static int expect_wrong_ctrl_running_zero(void)
+{
+    jw_machine *machine = running_gpu_machine();
+    int wrong;
+    CHECK(machine);
+    machine->gpu.slot = 2;
+    machine->gpu.target = JW_GPU_RAM_BASE + 0x10u;
+    machine->gpu.last_ls = 1;
+    put_be(machine->ram + 0x2000, 2, PROBE_WRITE_LONG);
+    machine->state.pc = 0x2000;
+    machine->state.a[1] = JW_GPU_CTRL_ADDRESS;
+    machine->state.d[0] = 0;
+    wrong = step(machine, 1) == JW_GUEST_FAULT || machine->gpu.slot != 0;
+    jw_machine_destroy(machine);
+    return wrong ? 0 : wrong_expectation("ctrl-running-zero");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-result")) return expect_wrong_result();
@@ -952,14 +1177,26 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-order")) return expect_wrong_order();
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-isolation"))
         return expect_wrong_isolation();
+    if (argc == 2 && !strcmp(argv[1], "--expect-wrong-ctrl-refusal"))
+        return expect_wrong_ctrl_refusal();
+    if (argc == 2 && !strcmp(argv[1], "--expect-wrong-ctrl-read-back"))
+        return expect_wrong_ctrl_read_back();
+    if (argc == 2 && !strcmp(argv[1], "--expect-wrong-go-split"))
+        return expect_wrong_go_split();
+    if (argc == 2 && !strcmp(argv[1], "--expect-wrong-single-go"))
+        return expect_wrong_single_go();
+    if (argc == 2 && !strcmp(argv[1], "--expect-wrong-ctrl-running-zero"))
+        return expect_wrong_ctrl_running_zero();
     if (argc != 1) return 2;
-    return end_to_end_program() || g_ctrl_read() || cross_processor_refusal() ||
+    return end_to_end_program() || g_ctrl_read() || g_ctrl_measured_stop() ||
+        g_ctrl_control_bits() || cross_processor_refusal() ||
         gpu_matrix_register_refusal() ||
-        local_ram_view() || cpu_read_faults(JW_GPU_RAM_BASE) ||
+        local_ram_view() || cpu_read_faults(JW_GPU_RAM_BASE + 2) ||
+        cpu_read_faults(JW_GPU_RAM_ALIAS) ||
         cpu_read_faults(JW_GPU_PC_ADDRESS) || gpu_flags_store() ||
         gpu_flags_load() || gpu_bus_refusals() || gpu_fetch_refusals() ||
         running_refusals() ||
-        stopped_refusals() || start_faults() || immediate_self_stop() ||
+        stopped_refusals() || stopped_zero_ctrl_keeps_pc() || start_faults() || immediate_self_stop() ||
         same_step_start() || dsp_gpu_order() || stopped_68000_idles() ||
         gpu_budgets_agree() || gpu_reset_replay() || instance_isolation() ||
         cleared_fault_keeps_68000_label();

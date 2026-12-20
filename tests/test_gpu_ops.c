@@ -154,7 +154,8 @@ static int row_holds(const row *r)
     return held;
 }
 
-/* One literal-word row per subset opcode. */
+/* Literal-word rows for the subset opcodes that take one; MOVETA and MOVEFA
+ * are covered by their direct tests instead. */
 static const row gpu_rows[] = {
     /* ADD R1,R2 (TRM p.46): a carry out sets C. */
     {0x0022, 1, 0xffffffffu, 0, 0, Z | C, 2, 0, 0},
@@ -204,6 +205,39 @@ static const row gpu_rows[] = {
     {0xd45f, 0, 0xdeadbeefu, 0, 0xdeadbeefu, 0, 2, 0, 0},
     /* NOP (TRM p.51). */
     {0xe400, 0, 0xdeadbeefu, ALL_FLAGS, 0xdeadbeefu, ALL_FLAGS, 2, 0, 0},
+    /* SUBQT #1,R2 (TRM p.108): as SUBQ, flags unchanged. */
+    {0x1c22, 1, 10, ALL_FLAGS, 9, ALL_FLAGS, 2, 0, 0},
+    /* SHRQ #1,R2 (TRM p.107): logical right; C is the old bit 0. */
+    {0x6422, 1, 3, ALL_FLAGS, 1, C, 2, 0, 0},
+    /* ADDQT #1,R2 (TRM p.101): as ADDQ, flags unchanged. */
+    {0x0c22, 1, 10, ALL_FLAGS, 11, ALL_FLAGS, 2, 0, 0},
+    /* BTST #8,R2 (TRM p.101): bit set clears Z; R2 unchanged. */
+    {0x3502, 8, 0x100, ALL_FLAGS, 0x100, 0, 2, 0, 0},
+    /* XOR R1,R2 (TRM p.108): Z, N and C from the result and both operands. */
+    {0x2c22, 0xf0f0f0f0u, 0x0f0f0f0fu, ALL_FLAGS, 0xffffffffu, N, 2, 0, 0},
+    /* LOADB (R1),R2 (TRM p.49): local RAM reads the aligned long (policy). */
+    {0x9c22, JW_GPU_RAM_BASE + 0x100u, 0, ALL_FLAGS, 0x89abcdefu, ALL_FLAGS, 2,
+     0x89abcdefu, 1},
+    /* SHLQ #8,R2 (TRM p.107): the field holds 32 - n; C is the old bit 31. */
+    {0x6302, 24, 0x80000000u, ALL_FLAGS, 0, Z | C, 2, 0, 0},
+    /* OR R1,R2 (TRM p.105): Z, N and C from the result and both operands. */
+    {0x2822, 0xf0f0f0f0u, 0x0000000fu, ALL_FLAGS, 0xf0f0f0ffu, N, 2, 0, 0},
+    /* AND R1,R2 (TRM p.101): Z, N and C from the result and both operands. */
+    {0x2422, 0xf0f0f0f0u, 0xffff0000u, ALL_FLAGS, 0xf0f00000u, N | C, 2, 0, 0},
+    /* SH R1,R2 (TRM p.106): logical shift by the signed count; C is the
+     * shifted-out bit. */
+    {0x5c22, 1, 3, ALL_FLAGS, 1, C, 2, 0, 0},
+    /* RORQ #1,R2 (TRM p.106): rotate right; C is the old bit 31. */
+    {0x7422, 1, 3, ALL_FLAGS, 0x80000001u, N, 2, 0, 0},
+    /* NEG R2 (TRM p.105): 0 - Rd; C is Rd != 0. */
+    {0x2002, 0, 5, ALL_FLAGS, 0xfffffffbu, N | C, 2, 0, 0},
+    /* ADDC R1,R2 (TRM p.100): Rd + Rs + C. */
+    {0x0422, 1, 2, C, 4, 0, 2, 0, 0},
+    /* NOT R2 (TRM p.105): complement; C is Rd != 0. */
+    {0x3002, 0, 0, ALL_FLAGS, 0xffffffffu, N, 2, 0, 0},
+    /* STOREB R2,(R1) (TRM p.56): local RAM writes the aligned long (policy). */
+    {0xb422, JW_GPU_RAM_BASE + 0x100u, 0x11223344u, ALL_FLAGS, 0x11223344u, ALL_FLAGS, 2,
+     0x89abcdefu, 2},
 };
 
 static int gpu_subset_rows(void)
@@ -241,7 +275,7 @@ static int opcode_faults_in_step(uint16_t word)
     return 0;
 }
 
-/* ADDC is outside the locked subset: the 68000 stages it at the GPU RAM base
+/* SUBC is outside the locked subset: the 68000 stages it at the GPU RAM base
  * through the alias, starts the GPU, and the public API must report a distinct
  * GPU fault that changes nothing but the fault record. */
 static int non_subset_opcode_faults_end_to_end(void)
@@ -252,8 +286,8 @@ static int non_subset_opcode_faults_end_to_end(void)
     CHECK(machine);
 
     memset(&g, 0, sizeof(g));
-    /* ADDC word 0x0422 in the high half, so it lands at JW_GPU_RAM_BASE. */
-    emit_move_long(&g, 0x04220000u, JW_GPU_RAM_ALIAS);
+    /* SUBC word 0x1422 in the high half, so it lands at JW_GPU_RAM_BASE. */
+    emit_move_long(&g, 0x14220000u, JW_GPU_RAM_ALIAS);
     emit_move_long(&g, 5, 0x2000);
     emit_move_long(&g, 0x00040004u, JW_GPU_END_ADDRESS);
     emit_move_long(&g, 0, JW_GPU_FLAGS_ADDRESS);
@@ -267,22 +301,26 @@ static int non_subset_opcode_faults_end_to_end(void)
     CHECK(machine->state.fault_processor == JW_PROCESSOR_GPU);
     CHECK(machine->state.fault_pc == JW_GPU_RAM_BASE);
     CHECK(machine->state.fault_address == JW_GPU_RAM_BASE);
-    CHECK(machine->state.fault_opcode == 0x0422u);
+    CHECK(machine->state.fault_opcode == 0x1422u);
     CHECK(machine->state.fault_opcode_valid == 1u);
 
     jw_machine_destroy(machine);
     return 0;
 }
 
-/* The 49 non-subset opcodes all fault with the whole-machine diff: only the
+/* The non-subset opcodes all fault with the whole-machine diff: only the
  * fault record changes. The subset list is the literal one, not the decoder. */
 static int gpu_fault_sweep(void)
 {
     for (uint32_t opcode = 0; opcode < 64u; ++opcode) {
-        if (opcode == 0u || opcode == 2u || opcode == 4u || opcode == 6u ||
-            opcode == 30u || opcode == 31u || opcode == 34u || opcode == 35u ||
-            opcode == 38u || opcode == 41u || opcode == 47u || opcode == 51u ||
-            opcode == 52u || opcode == 53u || opcode == 57u)
+        if (opcode == 0u || opcode == 1u || opcode == 2u || opcode == 3u ||
+            opcode == 4u || opcode == 6u || opcode == 7u || opcode == 8u ||
+            opcode == 9u || opcode == 10u || opcode == 11u || opcode == 12u ||
+            opcode == 13u || opcode == 23u || opcode == 24u || opcode == 25u ||
+            opcode == 29u || opcode == 30u || opcode == 31u || opcode == 34u ||
+            opcode == 35u || opcode == 36u || opcode == 37u || opcode == 38u ||
+            opcode == 39u || opcode == 41u || opcode == 45u || opcode == 47u ||
+            opcode == 51u || opcode == 52u || opcode == 53u || opcode == 57u)
             continue;
         if (opcode_faults_in_step((uint16_t)(opcode << 10 | 2u))) return 1;
     }
@@ -298,6 +336,48 @@ static int unused_field_faults(void)
         opcode_faults_in_step(0xcc22u) ||    /* MOVE PC with reg1 = 1 */
         opcode_faults_in_step(0xe420u) ||    /* NOP with reg1 = 1 */
         opcode_faults_in_step(0xe401u);      /* NOP with reg2 = 1 */
+}
+
+/* MOVETA R1,R2 (TRM p.104) writes R2 of the other register bank and leaves
+ * bank 0 unchanged. The literal word is checked directly because the row
+ * harness reads bank 0. */
+static int moveta_moves_to_bank1(void)
+{
+    jw_machine *machine = gpu_machine();
+    CHECK(machine);
+    machine->gpu.r[1] = 0x12345678u;
+    machine->gpu.r[2] = 0xffffffffu;
+    machine->gpu.bank1[2] = 0;
+    machine->gpu.flags = 0x5u;
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE, 0x9022u); /* MOVETA R1,R2 */
+    CHECK(jw_risc_step(machine, &machine->gpu) == 1);
+    CHECK(machine->gpu.bank1[2] == 0x12345678u);
+    CHECK(machine->gpu.r[2] == 0xffffffffu);
+    CHECK(machine->gpu.flags == 0x5u);
+    CHECK(machine->gpu.pc == JW_GPU_RAM_BASE + 2u);
+    CHECK(machine->state.fault == JW_FAULT_NONE);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* MOVEFA R1,R2 (TRM p.104) reads R1 of the other register bank into bank 0.
+ * The literal word is checked directly because the row harness reads bank 0. */
+static int movefa_moves_from_bank1(void)
+{
+    jw_machine *machine = gpu_machine();
+    CHECK(machine);
+    machine->gpu.bank1[1] = 0x12345678u;
+    machine->gpu.r[2] = 0xffffffffu;
+    machine->gpu.flags = 0x5u;
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE, 0x9422u); /* MOVEFA R1,R2 */
+    CHECK(jw_risc_step(machine, &machine->gpu) == 1);
+    CHECK(machine->gpu.r[2] == 0x12345678u);
+    CHECK(machine->gpu.bank1[1] == 0x12345678u);
+    CHECK(machine->gpu.flags == 0x5u);
+    CHECK(machine->gpu.pc == JW_GPU_RAM_BASE + 2u);
+    CHECK(machine->state.fault == JW_FAULT_NONE);
+    jw_machine_destroy(machine);
+    return 0;
 }
 
 /* A taken JR executes its delay-slot instruction, then reaches +6. */
@@ -481,17 +561,17 @@ static int expect_wrong_fault(void)
     jw_machine *machine = gpu_machine();
     int wrong;
     CHECK(machine);
-    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE, 0x0402u); /* ADDC */
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE, 0x1402u); /* SUBC */
     wrong = jw_risc_step(machine, &machine->gpu) == 0 &&
         machine->state.fault_processor == JW_PROCESSOR_DSP;
     jw_machine_destroy(machine);
     return wrong ? 0 : wrong_expectation("fault");
 }
 
-/* Opcode 1 is outside the subset; the control expects its GPU row shared. */
+/* Opcode 5 is outside the subset; the control expects its GPU row shared. */
 static int expect_wrong_subset(void)
 {
-    const int shared = jw_risc_op_handler(JW_RISC_GPU, 1) == JW_RISC_HANDLER_SHARED;
+    const int shared = jw_risc_op_handler(JW_RISC_GPU, 5) == JW_RISC_HANDLER_SHARED;
     return shared ? 0 : wrong_expectation("subset");
 }
 
@@ -525,10 +605,203 @@ static int expect_wrong_jump(void)
     return wrong ? 0 : wrong_expectation("jump");
 }
 
+/* Copy the literal row for `word` into `out`; 0 when the row is absent. */
+static int find_row(uint16_t word, row *out)
+{
+    for (unsigned i = 0; i < COUNT(gpu_rows); ++i)
+        if (gpu_rows[i].word == word) { *out = gpu_rows[i]; return 1; }
+    return 0;
+}
+
+/* The SUBQT row's expected result is off by one; the correct step rejects it. */
+static int wrong_subqt(void)
+{
+    row changed;
+    if (!find_row(0x1c22u, &changed)) return 0;
+    ++changed.result;
+    return row_holds(&changed) ? 0 : wrong_expectation("subqt");
+}
+
+/* The SHRQ row's expected flags are wrong; the correct step rejects it. */
+static int wrong_shrq(void)
+{
+    row changed;
+    if (!find_row(0x6422u, &changed)) return 0;
+    changed.flags = 0;
+    return row_holds(&changed) ? 0 : wrong_expectation("shrq");
+}
+
+/* The ADDQT row's expected result is off by one; the correct step rejects it. */
+static int wrong_addqt(void)
+{
+    row changed;
+    if (!find_row(0x0c22u, &changed)) return 0;
+    ++changed.result;
+    return row_holds(&changed) ? 0 : wrong_expectation("addqt");
+}
+
+/* The BTST row's expected flags are wrong; the correct step rejects it. */
+static int wrong_btst(void)
+{
+    row changed;
+    if (!find_row(0x3502u, &changed)) return 0;
+    changed.flags = ALL_FLAGS;
+    return row_holds(&changed) ? 0 : wrong_expectation("btst");
+}
+
+/* MOVETA must write the other bank; the control expects bank 0 to change. */
+static int wrong_moveta(void)
+{
+    jw_machine *machine = gpu_machine();
+    int wrong;
+    CHECK(machine);
+    machine->gpu.r[1] = 0x12345678u;
+    machine->gpu.r[2] = 0xffffffffu;
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE, 0x9022u); /* MOVETA R1,R2 */
+    CHECK(jw_risc_step(machine, &machine->gpu) == 1);
+    wrong = machine->gpu.r[2] == 0x12345678u;
+    jw_machine_destroy(machine);
+    return wrong ? 0 : wrong_expectation("moveta");
+}
+
+/* The XOR row's expected result is wrong; the correct step rejects it. */
+static int wrong_xor(void)
+{
+    row changed;
+    if (!find_row(0x2c22u, &changed)) return 0;
+    changed.result = 0;
+    return row_holds(&changed) ? 0 : wrong_expectation("xor");
+}
+
+/* The LOADB row's expected value is wrong; the correct step rejects it. */
+static int wrong_loadb(void)
+{
+    row changed;
+    if (!find_row(0x9c22u, &changed)) return 0;
+    changed.result = 0x89abcdeeu;
+    return row_holds(&changed) ? 0 : wrong_expectation("loadb");
+}
+
+/* The SHLQ row's expected result is wrong; the correct step rejects it. */
+static int wrong_shlq(void)
+{
+    row changed;
+    if (!find_row(0x6302u, &changed)) return 0;
+    changed.result = 1;
+    return row_holds(&changed) ? 0 : wrong_expectation("shlq");
+}
+
+/* The OR row's expected result is wrong; the correct step rejects it. */
+static int wrong_or(void)
+{
+    row changed;
+    if (!find_row(0x2822u, &changed)) return 0;
+    changed.result = 0;
+    return row_holds(&changed) ? 0 : wrong_expectation("or");
+}
+
+/* The AND row's expected result is wrong; the correct step rejects it. */
+static int wrong_and(void)
+{
+    row changed;
+    if (!find_row(0x2422u, &changed)) return 0;
+    changed.result = 0;
+    return row_holds(&changed) ? 0 : wrong_expectation("and");
+}
+
+/* The SH row's expected flags are wrong; the correct step rejects it. */
+static int wrong_sh(void)
+{
+    row changed;
+    if (!find_row(0x5c22u, &changed)) return 0;
+    changed.flags = 0;
+    return row_holds(&changed) ? 0 : wrong_expectation("sh");
+}
+
+/* The RORQ row's expected result is wrong; the correct step rejects it. */
+static int wrong_rorq(void)
+{
+    row changed;
+    if (!find_row(0x7422u, &changed)) return 0;
+    changed.result = 1;
+    return row_holds(&changed) ? 0 : wrong_expectation("rorq");
+}
+
+/* The NEG row's expected result is wrong; the correct step rejects it. */
+static int wrong_neg(void)
+{
+    row changed;
+    if (!find_row(0x2002u, &changed)) return 0;
+    changed.result = 5;
+    return row_holds(&changed) ? 0 : wrong_expectation("neg");
+}
+
+/* The ADDC row's expected result ignores the carry-in; the correct step
+ * rejects it. */
+static int wrong_addc(void)
+{
+    row changed;
+    if (!find_row(0x0422u, &changed)) return 0;
+    changed.result = 3;
+    return row_holds(&changed) ? 0 : wrong_expectation("addc");
+}
+
+/* The NOT row's expected result is wrong; the correct step rejects it. */
+static int wrong_not(void)
+{
+    row changed;
+    if (!find_row(0x3002u, &changed)) return 0;
+    changed.result = 0;
+    return row_holds(&changed) ? 0 : wrong_expectation("not");
+}
+
+/* The STOREB row's stored value is wrong; the correct step rejects it. */
+static int wrong_storeb(void)
+{
+    row changed;
+    if (!find_row(0xb422u, &changed)) return 0;
+    changed.d = 0;
+    return row_holds(&changed) ? 0 : wrong_expectation("storeb");
+}
+
+/* MOVEFA must read the other bank; the control expects bank 0 to be the
+ * source and bank 1 unchanged. */
+static int wrong_movefa(void)
+{
+    jw_machine *machine = gpu_machine();
+    int wrong;
+    CHECK(machine);
+    machine->gpu.bank1[1] = 0x12345678u;
+    machine->gpu.r[1] = 0xffffffffu;
+    machine->gpu.r[2] = 0;
+    poke_gpu(&machine->gpu, JW_GPU_RAM_BASE, 0x9422u); /* MOVEFA R1,R2 */
+    CHECK(jw_risc_step(machine, &machine->gpu) == 1);
+    wrong = machine->gpu.r[2] == 0xffffffffu;
+    jw_machine_destroy(machine);
+    return wrong ? 0 : wrong_expectation("movefa");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-result")) return expect_wrong_result();
     if (argc == 2 && !strcmp(argv[1], "--wrong-word")) return wrong_word();
+    if (argc == 2 && !strcmp(argv[1], "--wrong-subqt")) return wrong_subqt();
+    if (argc == 2 && !strcmp(argv[1], "--wrong-shrq")) return wrong_shrq();
+    if (argc == 2 && !strcmp(argv[1], "--wrong-addqt")) return wrong_addqt();
+    if (argc == 2 && !strcmp(argv[1], "--wrong-btst")) return wrong_btst();
+    if (argc == 2 && !strcmp(argv[1], "--wrong-xor")) return wrong_xor();
+    if (argc == 2 && !strcmp(argv[1], "--wrong-moveta")) return wrong_moveta();
+    if (argc == 2 && !strcmp(argv[1], "--wrong-loadb")) return wrong_loadb();
+    if (argc == 2 && !strcmp(argv[1], "--wrong-shlq")) return wrong_shlq();
+    if (argc == 2 && !strcmp(argv[1], "--wrong-or")) return wrong_or();
+    if (argc == 2 && !strcmp(argv[1], "--wrong-movefa")) return wrong_movefa();
+    if (argc == 2 && !strcmp(argv[1], "--wrong-and")) return wrong_and();
+    if (argc == 2 && !strcmp(argv[1], "--wrong-sh")) return wrong_sh();
+    if (argc == 2 && !strcmp(argv[1], "--wrong-rorq")) return wrong_rorq();
+    if (argc == 2 && !strcmp(argv[1], "--wrong-neg")) return wrong_neg();
+    if (argc == 2 && !strcmp(argv[1], "--wrong-addc")) return wrong_addc();
+    if (argc == 2 && !strcmp(argv[1], "--wrong-not")) return wrong_not();
+    if (argc == 2 && !strcmp(argv[1], "--wrong-storeb")) return wrong_storeb();
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-fault")) return expect_wrong_fault();
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-subset")) return expect_wrong_subset();
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-delay-slot")) return expect_wrong_delay_slot();
@@ -536,6 +809,7 @@ int main(int argc, char **argv)
     if (argc != 1) return 2;
 
     return non_subset_opcode_faults_end_to_end() || gpu_subset_rows() ||
+        moveta_moves_to_bank1() || movefa_moves_from_bank1() ||
         gpu_fault_sweep() || unused_field_faults() ||
         taken_jr_runs_slot() || never_jr_runs_slot() ||
         taken_jump_runs_slot() || never_jump_runs_slot() ||

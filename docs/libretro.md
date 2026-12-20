@@ -43,10 +43,12 @@ silence outside cue spans. A short batch write drops the unaccepted tail.
 
 The core accepts an in-memory JGD1 span up to 65,568 bytes. The native
 machine owns the copied content. Failed content load leaves the core
-unloaded. A guest fault or incompatible output suspends machine work and
-delivers black video and silence until reset or unload. A run bounds guest
-work, video renders and output storage. There are no background emulation
-threads.
+unloaded. A refused content load and a guest fault each also produce a
+user-visible frontend message, distinct from each other; the existing
+frontend log line is kept. A guest fault or incompatible output suspends
+machine work and delivers black video and silence until reset or unload. A
+run bounds guest work, video renders and output storage. There are no
+background emulation threads.
 
 ## Diagnostic cartridge handoff
 

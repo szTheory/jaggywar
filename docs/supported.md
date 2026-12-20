@@ -102,8 +102,10 @@ reads and writes main DRAM and, with a handoff, reads the cartridge. Profile 5,
 with or without a handoff, also runs the GPU through its documented register
 route: the guest loads a program into GPU local RAM, sets `G_END`, a zero
 `G_FLAGS` and a fresh `G_PC`, starts it with `G_CTRL` and reads its results from
-main RAM. The GPU runs exactly 15 instructions: `MOVEI`, `MOVEQ`, `MOVE`,
-`ADD`/`ADDQ`, `SUB`/`SUBQ`, `CMP`/`CMPQ`, `JR`/`JUMP` with their conditions and
+main RAM. In this route the 68000 may write any 32-bit value to `G_CTRL` while the GPU is stopped;
+documented control bits are stored and readable, `VERSION` reads 2, the 16-bit view faults, and a stop clears `GPUGO`. A zero long write to G_CTRL while the GPU runs is accepted and stops the GPU; a nonzero running write still faults (TRM rev. 8 pages 61–62). The GPU runs
+exactly 32 instructions: `MOVEI`, `MOVEQ`, `MOVE`, `MOVETA`, `MOVEFA`,
+`ADD`/`ADDC`/`ADDQ`/`ADDQT`, `SUB`/`SUBQ`/`SUBQT`, `CMP`/`CMPQ`, `NEG`, `NOT`, `AND`, `BTST`, `OR`, `XOR`, `SH`, `SHLQ`, `SHRQ`, `RORQ`, `LOADB`, `STOREB`, `JR`/`JUMP` with their conditions and
 delay slot, `LOAD` and `STORE` long (a store of 0 to `G_CTRL` is the stop),
 `NOP` and `MOVE PC`. Every other opcode faults `JW_FAULT_UNSUPPORTED_OPCODE`
 as the GPU. The GPU's register
@@ -118,9 +120,9 @@ profiles 1 to 4 keep the software rate. See the
 [profile 5 serial clock](av-diagnostic.md#profile-5-serial-clock).
 
 **Not supported:** the six GPU-only opcodes (`SAT8`, `SAT16`, `LOADP`, `STOREP`,
-`SAT24`, `PACK`/`UNPACK`), every other GPU opcode not in the 15-instruction
-subset, the GPU matrix and divide register route, GPU interrupts, GPU
-single-step, blitter behavior, external-RAM execution, DSP interrupt sources other than
+`SAT24`, `PACK`/`UNPACK`), every other GPU opcode not in the 32-instruction
+subset, the GPU matrix and divide register route, GPU interrupts, GPU single-step
+execution (the control bits are stored and readable but execute nothing), blitter behavior, external-RAM execution, DSP interrupt sources other than
 the sound interrupt, DSP timers, the DSP wave table ROM, DSP timing, interrupt arbitration or bus stalls, background color outside the profile-5 BGEN fill, and
 physical audio or video accuracy. Profile 5's one-value STOP fill does not model the general
 background generator. Its programmed VI values and field rollover are software
@@ -192,3 +194,16 @@ refused as unavailable), display timing, and any other host.
 Software semantics and repeatability are separate from physical accuracy. See
 [reproducible evidence](reproducible-evidence.md) for what each check does and
 does not establish.
+
+## Measured progress
+
+In the software replay of one reference cartridge image — not confirmed on
+hardware — the emulated machine reaches field 222 of that image's video field
+sequence — the last field it completes — and the continuation ends at its
+20-stop budget. The next access the
+emulator does not model is a 68000 instruction form. The same image's title
+marker is near field 1838 and its playable marker is at field 3060; both are
+beyond field 222. Neither marker is reached, and this page makes no
+title-screen or playable claim. See
+[reproducible evidence](reproducible-evidence.md#measured-replay-progress) for
+what the measurement does and does not establish.

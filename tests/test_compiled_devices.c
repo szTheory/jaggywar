@@ -73,6 +73,15 @@ static const row refused[] = {
     {"move.l D_CTRL,D0", {0x2039, 0x00f1, 0xa114}, 3, 0, UINT32_C(0xf1a114), 0},
 };
 
+/* The GPU local RAM long write is accepted only when the aligned base and its
+ * four bytes are inside the 4 KiB window; the measured long read is pinned by
+ * check_gpu_ram_read. Each row faults at the row address and leaves the machine
+ * unchanged. */
+static const row refused_gpu_ram[] = {
+    {"move.l #0,$F03002", L(UINT32_C(0xf03002), UINT32_C(0)), 0},
+    {"move.l #0,$F04000", L(UINT32_C(0xf04000), UINT32_C(0)), 0},
+};
+
 /* The palette words an accepted long write stores: the high word at the base
  * address and the low word at the next entry. */
 static struct { uint32_t address; uint16_t word[2]; } palette_writes[] = {
@@ -222,11 +231,155 @@ done:
     return ok;
 }
 
+/* The measured GPU local-RAM stop: the 68000 copies a long from main RAM into
+ * the GPU local RAM through the shared move_step path. The setup writes a long
+ * to RAM and loads A0 with its address and A1 with the GPU local-RAM base; the
+ * measured MOVE.L (A0)+,(A1)+ then post-increments both registers by four and
+ * stores the whole long, so the 16-bit view reads `high` at offset 0 and `low`
+ * at offset 2. `high` and `low` are the two words the write must leave, so a
+ * wrong expectation (the negative control) fails. */
+static int check_move_step_gpu_ram(uint32_t profile, uint16_t high, uint16_t low)
+{
+    static const uint16_t program[] = {
+        0x23fc, 0x1234, 0x5678, 0x0000, 0x1800, /* move.l #$12345678,$1800 */
+        0x41f9, 0x0000, 0x1800,                 /* lea $1800,A0 */
+        0x43f9, 0x00f0, 0x3000,                 /* lea $F03000,A1 */
+        0x22d8,                                 /* move.l (A0)+,(A1)+ */
+    };
+    uint8_t image[32 + sizeof(program)] = {'J', 'G', 'D', '1', 0, 1, 0, 32};
+    jw_config config = {JW_API_VERSION, profile};
+    jw_input input = {{0, 0}};
+    jw_advance_result result;
+    jw_machine *machine = NULL, *expected = NULL;
+    uint32_t view_high = 0, view_low = 0;
+    size_t i;
+    int ok = 0;
+    put_be32(image + 8, profile);
+    put_be32(image + 12, ORIGIN);
+    put_be32(image + 16, ORIGIN);
+    put_be32(image + 20, UINT32_C(0x200000));
+    put_be32(image + 24, (uint32_t)sizeof(program));
+    for (i = 0; i < sizeof(program) / sizeof(program[0]); ++i) {
+        image[32 + 2 * i] = (uint8_t)(program[i] >> 8);
+        image[33 + 2 * i] = (uint8_t)program[i];
+    }
+    if (jw_machine_create(&config, &machine) != JW_OK ||
+        jw_machine_load(machine, image, 32 + sizeof(program)) != JW_OK ||
+        jw_machine_advance(machine, 3, &input, &result) != JW_OK ||
+        result.actual_steps != 3)
+        goto done;
+    expected = malloc(sizeof(*expected));
+    if (!expected) goto done;
+    memcpy(expected, machine, sizeof(*expected));
+    expected->state.pc = ORIGIN + (uint32_t)sizeof(program);
+    expected->state.sr = 0x2700;
+    expected->state.a[0] = UINT32_C(0x1804);
+    expected->state.a[1] = UINT32_C(0xf03004);
+    expected->gpu.ram[0] = ((uint32_t)high << 16) | low;
+    ++expected->state.total_steps;
+    ++expected->state.retired_instructions;
+    ++expected->state.virtual_ticks;
+    ok = jw_machine_advance(machine, 1, &input, &result) == JW_OK &&
+         result.actual_steps == 1 && same_machine(expected, machine) &&
+         jw_devices_read(machine, &machine->state, UINT32_C(0xf03000), 2, &view_high) &&
+         jw_devices_read(machine, &machine->state, UINT32_C(0xf03002), 2, &view_low) &&
+         view_high == high && view_low == low;
+    if (!ok)
+        fprintf(stderr, "profile %u: move.l (A0)+,(A1)+ to GPU RAM was not accepted (fault %d at $%06X, pc $%06X, sr $%04X)\n",
+                (unsigned)profile, machine ? (int)machine->state.fault : -1,
+                machine ? (unsigned)machine->state.fault_address : 0u,
+                machine ? (unsigned)machine->state.pc : 0u,
+                machine ? (unsigned)machine->state.sr : 0u);
+done:
+    jw_machine_destroy(machine);
+    free(expected);
+    return ok;
+}
+
+/* The measured GPU local-RAM long read: the 68000 loads A0 with the local-RAM
+ * base and executes MOVE.L (A0),D0, which must return the whole aligned long.
+ * `expected` is the long the read must return, so a wrong expectation (the
+ * negative control) fails. */
+static int check_gpu_ram_read(uint32_t profile, uint32_t expected)
+{
+    static const uint16_t program[] = {
+        0x41f9, 0x00f0, 0x3000, /* lea $F03000,A0 */
+        0x2010,                 /* move.l (A0),D0 */
+    };
+    uint8_t image[32 + sizeof(program)] = {'J', 'G', 'D', '1', 0, 1, 0, 32};
+    jw_config config = {JW_API_VERSION, profile};
+    jw_input input = {{0, 0}};
+    jw_advance_result result;
+    jw_machine *machine = NULL, *want = NULL;
+    size_t i;
+    int ok = 0;
+    put_be32(image + 8, profile);
+    put_be32(image + 12, ORIGIN);
+    put_be32(image + 16, ORIGIN);
+    put_be32(image + 20, UINT32_C(0x200000));
+    put_be32(image + 24, (uint32_t)sizeof(program));
+    for (i = 0; i < sizeof(program) / sizeof(program[0]); ++i) {
+        image[32 + 2 * i] = (uint8_t)(program[i] >> 8);
+        image[33 + 2 * i] = (uint8_t)program[i];
+    }
+    if (jw_machine_create(&config, &machine) != JW_OK ||
+        jw_machine_load(machine, image, 32 + sizeof(program)) != JW_OK ||
+        jw_machine_advance(machine, 1, &input, &result) != JW_OK ||
+        result.actual_steps != 1)
+        goto done;
+    machine->gpu.ram[0] = UINT32_C(0x12345678);
+    want = malloc(sizeof(*want));
+    if (!want) goto done;
+    memcpy(want, machine, sizeof(*want));
+    want->state.pc = ORIGIN + (uint32_t)sizeof(program);
+    want->state.sr = 0x2700;
+    want->state.d[0] = expected;
+    ++want->state.total_steps;
+    ++want->state.retired_instructions;
+    ++want->state.virtual_ticks;
+    ok = jw_machine_advance(machine, 1, &input, &result) == JW_OK &&
+         result.actual_steps == 1 && same_machine(want, machine);
+    if (!ok)
+        fprintf(stderr, "profile %u: move.l (A0),D0 from GPU RAM was not accepted (fault %d at $%06X, pc $%06X, sr $%04X)\n",
+                (unsigned)profile, machine ? (int)machine->state.fault : -1,
+                machine ? (unsigned)machine->state.fault_address : 0u,
+                machine ? (unsigned)machine->state.pc : 0u,
+                machine ? (unsigned)machine->state.sr : 0u);
+done:
+    jw_machine_destroy(machine);
+    free(want);
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
     uint32_t profile;
     size_t i;
     int failed = 0;
+    if (argc == 2 && !strcmp(argv[1], "--wrong-gpu-ram-long")) {
+        /* The measured GPU local-RAM long write against a wrong expectation: an
+         * implementation that stores only the high word, only the low word, or
+         * the two words reversed must not hold. The correct expectation must
+         * hold on profile 5 first, and every wrong one must fail. */
+        if (!check_move_step_gpu_ram(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM, 0x1234, 0x5678)) return 2;
+        if (check_move_step_gpu_ram(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM, 0, 0x5678)) return 0;
+        if (check_move_step_gpu_ram(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM, 0x1234, 0)) return 0;
+        if (check_move_step_gpu_ram(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM, 0x5678, 0x1234)) return 0;
+        fprintf(stderr, "wrong_expectation: gpu-ram-long\n");
+        return 1;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--wrong-gpu-ram-read")) {
+        /* The measured GPU local-RAM long read against a wrong expectation: an
+         * implementation that returns only the high word, only the low word, or
+         * the two words reversed must not hold. The correct expectation must
+         * hold on profile 5 first, and every wrong one must fail. */
+        if (!check_gpu_ram_read(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM, UINT32_C(0x12345678))) return 2;
+        if (check_gpu_ram_read(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM, UINT32_C(0x12340000))) return 0;
+        if (check_gpu_ram_read(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM, UINT32_C(0x00005678))) return 0;
+        if (check_gpu_ram_read(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM, UINT32_C(0x56781234))) return 0;
+        fprintf(stderr, "wrong_expectation: gpu-ram-read\n");
+        return 1;
+    }
     if (argc == 2 && !strcmp(argv[1], "--wrong-palette-long")) {
         /* The accepted long palette write against a wrong expectation: an
          * implementation that stores only the low word loses the high word at
@@ -252,6 +405,12 @@ int main(int argc, char **argv)
         for (i = 0; i < sizeof(refused) / sizeof(refused[0]); ++i)
             failed |= !check(&refused[i], profile, 0);
     }
+    /* The GPU local-RAM view exists only on profile 5, so the measured long
+     * write and its refusals run there. */
+    failed |= !check_move_step_gpu_ram(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM, 0x1234, 0x5678);
+    failed |= !check_gpu_ram_read(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM, UINT32_C(0x12345678));
+    for (i = 0; i < sizeof(refused_gpu_ram) / sizeof(refused_gpu_ram[0]); ++i)
+        failed |= !check(&refused_gpu_ram[i], JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM, 0);
     for (i = 0; i < sizeof(accepted) / sizeof(accepted[0]); ++i)
         failed |= !check(&accepted[i], 1, 0);
     /* Profile 1's diagnostic decoder accepts the immediate long form but not

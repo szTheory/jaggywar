@@ -1,6 +1,7 @@
 #include "libretro.h"
 
 #include <dlfcn.h>
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -58,6 +59,44 @@ typedef struct consumer {
     char failure[256];
 } consumer;
 
+/* The locked frontend messages, compared byte for byte. U+2014 EM DASH is
+ * e2 80 94 in each. The refusal text is build-aware, matching the core this
+ * binary loads: the handoff build also admits JWH cartridge images. */
+#ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
+static const char refusal_text[] =
+    "Jaggywar: content refused \xe2\x80\x94 this core accepts JGD or JWH images only";
+#else
+static const char refusal_text[] =
+    "Jaggywar: content refused \xe2\x80\x94 this core accepts JGD images only";
+#endif
+static const char fault_text[] =
+    "Jaggywar: guest fault \xe2\x80\x94 the emulated machine stopped";
+
+typedef struct message_record {
+    unsigned ext_calls;
+    unsigned legacy_calls;
+    bool ext_supported;
+    char ext_text[128];
+    unsigned ext_duration;
+    unsigned ext_priority;
+    enum retro_log_level ext_level;
+    enum retro_message_target ext_target;
+    enum retro_message_type ext_type;
+    int ext_progress;
+    char legacy_text[128];
+    unsigned legacy_frames;
+} message_record;
+
+static message_record messages;
+static unsigned error_log_lines;
+static char last_error_line[256];
+
+static void message_reset(void)
+{
+    memset(&messages, 0, sizeof(messages));
+    messages.ext_supported = true;
+}
+
 typedef struct core_api {
     unsigned (*api_version)(void);
     void (*set_environment)(retro_environment_t);
@@ -99,6 +138,19 @@ static void fail_callback(const char *message)
         snprintf(current.failure, sizeof(current.failure), "%s", message);
 }
 
+static void log_message(enum retro_log_level level, const char *format, ...)
+{
+    char message[256];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(message, sizeof(message), format, args);
+    va_end(args);
+    if (level == RETRO_LOG_ERROR) {
+        ++error_log_lines;
+        snprintf(last_error_line, sizeof(last_error_line), "%s", message);
+    }
+}
+
 static bool environment(unsigned command, void *data)
 {
     if (command == RETRO_ENVIRONMENT_SET_PIXEL_FORMAT) {
@@ -112,6 +164,30 @@ static bool environment(unsigned command, void *data)
         return !*(bool *)data;
     if (command == RETRO_ENVIRONMENT_GET_CAN_DUPE) {
         *(bool *)data = false;
+        return true;
+    }
+    if (command == RETRO_ENVIRONMENT_GET_LOG_INTERFACE) {
+        struct retro_log_callback *callback = data;
+        callback->log = log_message;
+        return true;
+    }
+    if (command == RETRO_ENVIRONMENT_SET_MESSAGE_EXT) {
+        const struct retro_message_ext *ext = data;
+        ++messages.ext_calls;
+        snprintf(messages.ext_text, sizeof(messages.ext_text), "%s", ext->msg);
+        messages.ext_duration = ext->duration;
+        messages.ext_priority = ext->priority;
+        messages.ext_level = ext->level;
+        messages.ext_target = ext->target;
+        messages.ext_type = ext->type;
+        messages.ext_progress = ext->progress;
+        return messages.ext_supported;
+    }
+    if (command == RETRO_ENVIRONMENT_SET_MESSAGE) {
+        const struct retro_message *legacy = data;
+        ++messages.legacy_calls;
+        snprintf(messages.legacy_text, sizeof(messages.legacy_text), "%s", legacy->msg);
+        messages.legacy_frames = legacy->frames;
         return true;
     }
     return false;
@@ -331,6 +407,72 @@ static int check(bool condition, const char *message)
     return 1;
 }
 
+/* The full locked refusal payload: one extended message with the fixed fields,
+ * no legacy call, and one new error log line. */
+static int check_refusal_message(unsigned error_lines_before)
+{
+    if (check(messages.ext_calls == 1,
+              "content refusal did not emit exactly one extended message"))
+        return 1;
+    if (check(strcmp(messages.ext_text, refusal_text) == 0,
+              "content refusal text differs from the locked contract"))
+        return 1;
+    if (check(messages.ext_duration == 3000u, "content refusal duration differs"))
+        return 1;
+    if (check(messages.ext_priority == 3u, "content refusal priority differs"))
+        return 1;
+    if (check(messages.ext_level == RETRO_LOG_ERROR, "content refusal level differs"))
+        return 1;
+    if (check(messages.ext_target == RETRO_MESSAGE_TARGET_OSD,
+              "content refusal target differs"))
+        return 1;
+    if (check(messages.ext_type == RETRO_MESSAGE_TYPE_NOTIFICATION,
+              "content refusal type differs"))
+        return 1;
+    if (check(messages.ext_progress == -1, "content refusal progress differs"))
+        return 1;
+    if (check(messages.legacy_calls == 0, "content refusal used the legacy message"))
+        return 1;
+    if (check(error_log_lines == error_lines_before + 1,
+              "content refusal did not keep one error log line"))
+        return 1;
+    return 0;
+}
+
+/* The full locked fault payload, distinct from the refusal text. */
+static int check_fault_message(unsigned error_lines_before)
+{
+    if (check(messages.ext_calls == 1,
+              "guest fault did not emit exactly one extended message"))
+        return 1;
+    if (check(strcmp(messages.ext_text, fault_text) == 0,
+              "guest fault text differs from the locked contract"))
+        return 1;
+    if (check(strcmp(messages.ext_text, refusal_text) != 0,
+              "guest fault text is indistinguishable from the refusal"))
+        return 1;
+    if (check(messages.ext_duration == 3000u, "guest fault duration differs"))
+        return 1;
+    if (check(messages.ext_priority == 3u, "guest fault priority differs"))
+        return 1;
+    if (check(messages.ext_level == RETRO_LOG_ERROR, "guest fault level differs"))
+        return 1;
+    if (check(messages.ext_target == RETRO_MESSAGE_TARGET_OSD,
+              "guest fault target differs"))
+        return 1;
+    if (check(messages.ext_type == RETRO_MESSAGE_TYPE_NOTIFICATION,
+              "guest fault type differs"))
+        return 1;
+    if (check(messages.ext_progress == -1, "guest fault progress differs"))
+        return 1;
+    if (check(messages.legacy_calls == 0, "guest fault used the legacy message"))
+        return 1;
+    if (check(error_log_lines == error_lines_before + 1,
+              "guest fault did not keep one error log line"))
+        return 1;
+    return 0;
+}
+
 static int run_checked(core_api *api, run_oracle *expected, unsigned buttons,
                        bool connected, bool black)
 {
@@ -431,9 +573,18 @@ static bool load_bytes(core_api *api, const uint8_t *data, size_t size)
 
 static int failed_load(core_api *api, const uint8_t *data, size_t size, const char *message)
 {
+    unsigned error_lines = error_log_lines;
+    unsigned ext_calls;
+    message_reset();
     if (check(!load_bytes(api, data, size), message))
         return 1;
-    return run_without_content(api);
+    if (check_refusal_message(error_lines))
+        return 1;
+    ext_calls = messages.ext_calls;
+    if (run_without_content(api))
+        return 1;
+    return check(messages.ext_calls == ext_calls,
+                 "a refused core emitted a message outside load");
 }
 
 static void make_fault_guest(uint8_t image[34])
@@ -473,6 +624,7 @@ int main(int argc, char **argv)
 
     memset(&api, 0, sizeof(api));
     memset(&current, 0, sizeof(current));
+    message_reset();
     if (argc != 3) {
         fprintf(stderr, "usage: %s MODULE CATCH\n", argv[0]);
         return 2;
@@ -536,9 +688,20 @@ int main(int argc, char **argv)
               api.get_memory_size(RETRO_MEMORY_SYSTEM_RAM) == 0,
               "unsupported memory regions were exposed"))
         goto done;
-    if (check(!api.load_game(NULL), "no-content loading was accepted") ||
-        run_without_content(&api))
-        goto done;
+    {
+        unsigned error_lines = error_log_lines;
+        unsigned ext_calls;
+        message_reset();
+        if (check(!api.load_game(NULL), "no-content loading was accepted") ||
+            check_refusal_message(error_lines))
+            goto done;
+        ext_calls = messages.ext_calls;
+        if (run_without_content(&api))
+            goto done;
+        if (check(messages.ext_calls == ext_calls,
+                  "a refused core emitted a message outside load"))
+            goto done;
+    }
 
     if (check(load_bytes(&api, content, content_size), "valid catch guest was refused") ||
         check(current.pixel_format_set, "core did not negotiate XRGB8888"))
@@ -622,6 +785,34 @@ int main(int argc, char **argv)
         free(large);
     }
 
+    /* The legacy fallback: a refused extended call still shows the same text,
+     * with the 60 Hz frame count. */
+    {
+        unsigned error_lines = error_log_lines;
+        message_reset();
+        messages.ext_supported = false;
+        if (check(!load_bytes(&api, bad, content_size),
+                  "profile-1 content was accepted in fallback mode"))
+            goto done;
+        if (check(messages.ext_calls == 1,
+                  "fallback refusal did not try the extended message"))
+            goto done;
+        if (check(messages.legacy_calls == 1,
+                  "fallback refusal did not emit exactly one legacy message"))
+            goto done;
+        if (check(strcmp(messages.legacy_text, refusal_text) == 0,
+                  "fallback refusal text differs from the locked contract"))
+            goto done;
+        if (check(messages.legacy_frames == 180u,
+                  "fallback refusal frame count differs"))
+            goto done;
+        if (check(error_log_lines == error_lines + 1,
+                  "fallback refusal did not keep one error log line"))
+            goto done;
+        if (run_without_content(&api))
+            goto done;
+    }
+
     if (check(load_bytes(&api, content, content_size), "catch guest reload failed"))
         goto done;
     memset(&expected, 0, sizeof(expected));
@@ -651,14 +842,42 @@ int main(int argc, char **argv)
 
     {
         uint8_t fault_guest[34];
+        unsigned error_lines;
         make_fault_guest(fault_guest);
         api.unload_game();
         if (check(load_bytes(&api, fault_guest, sizeof(fault_guest)),
                   "well-formed fault guest was refused"))
             goto done;
         expected.run_index = 0;
+        message_reset();
+        error_lines = error_log_lines;
         if (run_checked(&api, &expected, 0, true, true) ||
-            run_checked(&api, &expected, 0, true, true))
+            check_fault_message(error_lines))
+            goto done;
+        /* A repeated run must not re-emit the message or the log line. */
+        if (run_checked(&api, &expected, 0, true, true) ||
+            check(messages.ext_calls == 1, "a repeated run re-emitted the fault message") ||
+            check(error_log_lines == error_lines + 1,
+                  "a repeated run wrote another error log line"))
+            goto done;
+        /* A reset re-arms the once flag for a new occurrence. */
+        api.reset();
+        expected.run_index = 0;
+        message_reset();
+        error_lines = error_log_lines;
+        if (run_checked(&api, &expected, 0, true, true) ||
+            check_fault_message(error_lines))
+            goto done;
+        /* An unload and reload re-arms it too. */
+        api.unload_game();
+        if (check(load_bytes(&api, fault_guest, sizeof(fault_guest)),
+                  "fault guest reload was refused"))
+            goto done;
+        expected.run_index = 0;
+        message_reset();
+        error_lines = error_log_lines;
+        if (run_checked(&api, &expected, 0, true, true) ||
+            check_fault_message(error_lines))
             goto done;
     }
 

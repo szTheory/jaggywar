@@ -1,4 +1,5 @@
 #include "jaggywar/jaggywar.h"
+#include "jw_libretro_message.h"
 #include "libretro.h"
 
 #ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
@@ -68,6 +69,7 @@ typedef struct jw_libretro_core {
     bool loaded;
     bool runtime_fault;
     bool error_logged;
+    bool message_shown;
 #ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
     unsigned video_width, video_height;
     uint64_t video_mask;
@@ -132,6 +134,7 @@ static void destroy_machine(void)
     core.machine = NULL;
     core.loaded = false;
     core.runtime_fault = false;
+    core.message_shown = false;
 #ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
     core.cartridge_handoff = false;
 #endif
@@ -145,6 +148,44 @@ static void report_error(const char *message)
     core.error_logged = true;
     if (core.log)
         core.log(RETRO_LOG_ERROR, "Jaggywar: %s\n", message);
+}
+
+/* One user-visible message per occurrence. The extended call is preferred; a
+ * refused extended call falls back to the legacy message. Both results are
+ * advisory: a frontend that refuses messages must not fault the core. */
+static void notify_user(enum jw_libretro_message_kind kind)
+{
+    const char *text = jw_libretro_message_text(kind);
+    struct retro_message_ext ext;
+    struct retro_message legacy;
+    bool ext_accepted;
+
+    if (!text || !core.environment ||
+        !jw_libretro_message_take(&core.message_shown))
+        return;
+
+    memset(&ext, 0, sizeof(ext));
+    ext.msg = text;
+    ext.duration = 3000u;
+    ext.priority = 3u;
+    ext.level = RETRO_LOG_ERROR;
+    ext.target = RETRO_MESSAGE_TARGET_OSD;
+    ext.type = RETRO_MESSAGE_TYPE_NOTIFICATION;
+    ext.progress = -1;
+    ext_accepted = core.environment(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &ext);
+    if (jw_libretro_message_api(ext_accepted) == JW_LIBRETRO_MESSAGE_API_LEGACY) {
+        legacy.msg = text;
+        legacy.frames = 180u;
+        (void)core.environment(RETRO_ENVIRONMENT_SET_MESSAGE, &legacy);
+    }
+}
+
+/* Only the two content-admission sites claim a content refusal; internal
+ * failures keep the log line alone. */
+static void report_content_refusal(const char *message)
+{
+    report_error(message);
+    notify_user(JW_LIBRETRO_MESSAGE_CONTENT_REFUSAL);
 }
 
 static void register_input_descriptors(void)
@@ -309,6 +350,7 @@ static bool accept_audio_output(const jw_audio *audio)
 static void fail_run(const char *message)
 {
     core.runtime_fault = true;
+    notify_user(JW_LIBRETRO_MESSAGE_GUEST_FAULT);
 #ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
     if (core.cartridge_handoff && core.video_ready)
         memset(core.audio, 0, sizeof(core.audio));
@@ -552,6 +594,7 @@ RETRO_API void retro_reset(void)
     }
     core.runtime_fault = false;
     core.error_logged = false;
+    core.message_shown = false;
     reset_timeline();
 }
 
@@ -678,6 +721,7 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game)
 #endif
     destroy_machine();
     core.error_logged = false;
+    core.message_shown = false;
     if (!core.environment ||
         !core.environment(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &pixel_format)) {
         report_error("frontend did not accept XRGB8888 video");
@@ -690,7 +734,7 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game)
             return false;
         }
 #endif
-        report_error("content must be a bounded in-memory JGD1 image");
+        report_content_refusal("content must be a bounded in-memory JGD1 image");
         return false;
     }
     status = jw_machine_create(&config, &core.machine);
@@ -713,7 +757,12 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game)
     }
 #endif
     if (status != JW_OK) {
-        report_error(jw_status_string(status));
+        /* An allocation or argument failure is not a content refusal; only a
+         * load refusal is. Both keep the log line. */
+        if (status == JW_OUT_OF_MEMORY || status == JW_INVALID_ARGUMENT)
+            report_error(jw_status_string(status));
+        else
+            report_content_refusal(jw_status_string(status));
         destroy_machine();
         return false;
     }

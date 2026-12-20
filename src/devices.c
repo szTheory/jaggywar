@@ -107,15 +107,22 @@ int jw_devices_read(const jw_machine *machine,const jw_state *candidate,uint32_t
     if(width==4 && address==JW_DSP_CTRL_ADDRESS && machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM) {
         *value=0x2000u|machine->dsp.latch<<7|machine->dsp.go;return 1;
     }
-    /* TRM rev. 8 pp.60-61 "GPU Control/Status Register": version 2 in bits
-     * 12-15 and the live GPUGO in bit 0. No other bit is modeled. */
+    /* TRM rev. 8 printed pp.61-62 "GPU Control/Status Register": VERSION 2 in
+     * bits 12-15, the stored control bits and the live GPUGO in bit 0. The
+     * broad read-back of the strobe and status bits is emulator policy. */
     if(width==4 && address==JW_GPU_CTRL_ADDRESS && machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM) {
-        *value=0x2000u|machine->gpu.go;return 1;
+        *value=(JW_GPU_CTRL_VERSION<<12)|machine->gpu.ctrl|machine->gpu.go;return 1;
     }
     /* TRM rev. 8 "External CPU Access": the GPU local RAM is 16-bit read/write
      * at 0xf03000. Offset 0 is the high half and offset 2 the low half, the
-     * order BIG_INSTR fetches in. A long read here is not the documented
-     * external view and stays refused. */
+     * order BIG_INSTR fetches in. The measured 32-bit read at this view returns
+     * the whole aligned long; it is accepted only when the address and its four
+     * bytes are inside the 4 KiB window, so the last long is 0xf03ffc. */
+    if(width==4 && !(address&3) && address>=JW_GPU_RAM_BASE &&
+       address-JW_GPU_RAM_BASE<4u*JW_GPU_RAM_WORDS &&
+       machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM) {
+        *value=machine->gpu.ram[(address-JW_GPU_RAM_BASE)/4u];return 1;
+    }
     if(width==2 && !(address&1) && address>=JW_GPU_RAM_BASE &&
        address-JW_GPU_RAM_BASE<4u*JW_GPU_RAM_WORDS &&
        machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM) {
@@ -159,18 +166,25 @@ int jw_devices_writable(const jw_machine *machine,uint32_t address,uint32_t widt
             if(address==JW_DSP_CTRL_ADDRESS) return idle && value<=1;
         }
         /* The GPU's end, flags, program counter and control registers. The
-         * 68000 may set them only while the GPU is stopped; a 68000 G_CTRL
-         * write while running faults, because only the GPU clears GPUGO. */
+         * 68000 may set them only while the GPU is stopped, except the measured
+         * zero long G_CTRL write, which is accepted while the GPU runs and
+         * stops it; a nonzero running write still faults. */
         if(width==4) {
             const int idle=!machine->gpu.go;
             if(address==JW_GPU_END_ADDRESS || address==JW_GPU_PC_ADDRESS) return idle;
             if(address==JW_GPU_FLAGS_ADDRESS) return idle && !value;
-            if(address==JW_GPU_CTRL_ADDRESS) return idle && !(value & ~1u);
+            if(address==JW_GPU_CTRL_ADDRESS) return idle || value==0;
         }
         /* The GPU local RAM: the 32-bit write-only alias. A read, a narrower
          * write and an unaligned write fall through to refusal. */
         if(width==4 && !(address&3) && address>=JW_GPU_RAM_ALIAS &&
            address-JW_GPU_RAM_ALIAS<4u*JW_GPU_RAM_WORDS) return 1;
+        /* The measured 32-bit write at the 16-bit external view: two word
+         * cycles at the base and the next word. Accepted only when aligned and
+         * wholly inside the 4 KiB window; the last long is 0xf03ffc. The read
+         * at this view is pinned by the matching read branch. */
+        if(width==4 && !(address&3) && address>=JW_GPU_RAM_BASE &&
+           address-JW_GPU_RAM_BASE<4u*JW_GPU_RAM_WORDS) return 1;
         /* The 16-bit external view at 0xf03000: even addresses only. The last
          * word is 0xf03ffe; 0xf03fff and 0xf04000 are outside. */
         if(width==2 && !(address&1) && address>=JW_GPU_RAM_BASE &&
@@ -263,7 +277,30 @@ void jw_devices_write(jw_machine *machine,jw_state *candidate,uint32_t address,u
         machine->gpu.pc=value;machine->gpu.pc_set=1;
     }
     else if(address==JW_GPU_FLAGS_ADDRESS) jw_risc_write_flags(&machine->gpu,0);
-    else if(address==JW_GPU_CTRL_ADDRESS) machine->gpu.go=value;
+    else if(address==JW_GPU_CTRL_ADDRESS) {
+        /* GPUGO is the execution gate; the documented control bits are stored
+         * for read-back. Assigning the whole value to go would start the GPU on
+         * a stop write such as the measured 0x00000008. The measured zero long
+         * write while the GPU runs is accepted and stops it, clearing the
+         * execution state like the GPU's own stop so a stale delay slot cannot
+         * survive; a nonzero running write is refused above. The clear runs only
+         * when the write actually stopped a running GPU, so a zero write while
+         * stopped keeps its pre-measurement behavior. */
+        const uint32_t was_running=machine->gpu.go;
+        machine->gpu.go=value&1u;
+        machine->gpu.ctrl=value&JW_GPU_CTRL_CONTROL_MASK;
+        if(value==0 && was_running) {
+            machine->gpu.pc=0;
+            machine->gpu.slot=0;
+            machine->gpu.target=0;
+            machine->gpu.last_ls=0;
+            machine->gpu.pc_set=0;
+        }
+    }
+    else if(width==4 && !(address&3) && address>=JW_GPU_RAM_BASE &&
+            address-JW_GPU_RAM_BASE<4u*JW_GPU_RAM_WORDS &&
+            machine->profile_id==JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM)
+        machine->gpu.ram[(address-JW_GPU_RAM_BASE)/4u]=value;
     else if(width==2 && !(address&1) && address>=JW_GPU_RAM_BASE &&
             address-JW_GPU_RAM_BASE<4u*JW_GPU_RAM_WORDS) {
         const uint32_t offset=address-JW_GPU_RAM_BASE;

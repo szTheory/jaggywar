@@ -25,6 +25,34 @@ static struct {
     int16_t samples[2 * AUDIO_CAPTURE_FRAMES];
 } audio;
 
+/* The locked guest-fault message, compared byte for byte. U+2014 EM DASH is
+ * e2 80 94. */
+static const char fault_text[] =
+    "Jaggywar: guest fault \xe2\x80\x94 the emulated machine stopped";
+
+typedef struct message_record {
+    unsigned ext_calls;
+    unsigned legacy_calls;
+    bool ext_supported;
+    char ext_text[128];
+    unsigned ext_duration;
+    unsigned ext_priority;
+    enum retro_log_level ext_level;
+    enum retro_message_target ext_target;
+    enum retro_message_type ext_type;
+    int ext_progress;
+    char legacy_text[128];
+    unsigned legacy_frames;
+} message_record;
+
+static message_record messages;
+
+static void message_reset(void)
+{
+    memset(&messages, 0, sizeof(messages));
+    messages.ext_supported = true;
+}
+
 static size_t audio_batch(const int16_t *data, size_t frames)
 {
     ++audio.batches;
@@ -64,6 +92,25 @@ static bool environment(unsigned command, void *data)
 {
     if (command == RETRO_ENVIRONMENT_GET_LOG_INTERFACE) {
         ((struct retro_log_callback *)data)->log = log_message;
+        return true;
+    }
+    if (command == RETRO_ENVIRONMENT_SET_MESSAGE_EXT) {
+        const struct retro_message_ext *ext = data;
+        ++messages.ext_calls;
+        snprintf(messages.ext_text, sizeof(messages.ext_text), "%s", ext->msg);
+        messages.ext_duration = ext->duration;
+        messages.ext_priority = ext->priority;
+        messages.ext_level = ext->level;
+        messages.ext_target = ext->target;
+        messages.ext_type = ext->type;
+        messages.ext_progress = ext->progress;
+        return messages.ext_supported;
+    }
+    if (command == RETRO_ENVIRONMENT_SET_MESSAGE) {
+        const struct retro_message *legacy = data;
+        ++messages.legacy_calls;
+        snprintf(messages.legacy_text, sizeof(messages.legacy_text), "%s", legacy->msg);
+        messages.legacy_frames = legacy->frames;
         return true;
     }
     return command == RETRO_ENVIRONMENT_SET_PIXEL_FORMAT &&
@@ -306,6 +353,20 @@ static void emit_nops(program_writer *out, unsigned count)
 {
     while (count--)
         emit_word(out, 0x4e71);
+}
+
+/* OLP, border and background, then display enable, then more than two field
+ * periods (2 * 80 * 240 = 38,400 steps) so the latched background is in the
+ * last field, then a ROM write, which faults. The display-enable write is
+ * width 2 because jw_devices_writable accepts 0xf00028 only as a word. */
+static void render_then_fault_guest(program_writer *out)
+{
+    emit_move_long(out, 0x10000000, 0x00f00020);
+    emit_move_long(out, 0x44ff0077, 0x00f0002a);
+    emit_move_long(out, 0xf8000000, 0x00f00058);
+    emit_move(out, 0x0087, 0x00f00028);
+    emit_nops(out, 40000);
+    emit_absolute(out, 0x23c0, JW_HANDOFF_ROM_BASE);
 }
 
 /* A square wave. The loop is 2005 instructions: 1000 NOPs, the left and right
@@ -813,6 +874,32 @@ int main(int argc, char **argv)
     CHECK(observed.faults == faults + 1);
     CHECK(strstr(observed.fault, "fault=3 processor=1") &&
           strstr(observed.fault, "address=00f1a10c"));
+
+    /* A guest that renders two fields before faulting keeps the last field,
+     * sends the distinct fault message once and keeps the checkpoint line. */
+    faults = observed.faults;
+    build_handoff(content, render_then_fault_guest);
+    game.size = JW_HANDOFF_CONTENT_BYTES;
+    CHECK(load_game(&game));
+    message_reset();
+    run();
+    CHECK(observed.faults == faults + 1);
+    CHECK(observed.valid_geometry && observed.border == 0x00ff4477 &&
+          observed.interior == 0x00f80000);
+    CHECK(messages.ext_calls == 1 && messages.legacy_calls == 0);
+    CHECK(strcmp(messages.ext_text, fault_text) == 0);
+    CHECK(messages.ext_duration == 3000u && messages.ext_priority == 3u);
+    CHECK(messages.ext_level == RETRO_LOG_ERROR &&
+          messages.ext_target == RETRO_MESSAGE_TARGET_OSD &&
+          messages.ext_type == RETRO_MESSAGE_TYPE_NOTIFICATION &&
+          messages.ext_progress == -1);
+    CHECK(strstr(observed.fault, "checkpoint=guest-fault"));
+    /* A later run returns without re-emitting the message, and the preserved
+     * last field is re-sent unchanged. */
+    run();
+    CHECK(observed.faults == faults + 1 && messages.ext_calls == 1);
+    CHECK(observed.valid_geometry && observed.border == 0x00ff4477 &&
+          observed.interior == 0x00f80000);
     result = 0;
 
 done:

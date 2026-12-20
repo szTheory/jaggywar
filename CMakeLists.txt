@@ -77,6 +77,11 @@ if(JW_BUILD_LIBRETRO)
   if(BUILD_TESTING)
     add_executable(jw-test-libretro tests/test_libretro.c)
     target_include_directories(jw-test-libretro PRIVATE src/libretro)
+    if(JW_LIBRETRO_CARTRIDGE_HANDOFF)
+      # The test binary loads the handoff core, whose refusal text also names
+      # JWH, so its expected literal must be built the same way.
+      target_compile_definitions(jw-test-libretro PRIVATE JW_LIBRETRO_CARTRIDGE_HANDOFF)
+    endif()
     target_link_libraries(jw-test-libretro PRIVATE ${CMAKE_DL_LIBS})
     jw_c_target(jw-test-libretro)
     add_test(NAME jw_libretro_gameplay COMMAND jw-test-libretro
@@ -1042,7 +1047,10 @@ endif()
   set(JW_GPU_CONTROL_SCRIPT "cmake_minimum_required(VERSION 3.20)\n")
   foreach(control IN ITEMS "--expect-wrong-result|result" "--expect-wrong-start-policy|start-policy"
       "--expect-wrong-fault|fault" "--expect-wrong-half-order|half-order"
-      "--expect-wrong-order|order" "--expect-wrong-isolation|isolation")
+      "--expect-wrong-order|order" "--expect-wrong-isolation|isolation"
+      "--expect-wrong-ctrl-refusal|ctrl-accept" "--expect-wrong-ctrl-read-back|ctrl-read-back"
+      "--expect-wrong-go-split|go-split" "--expect-wrong-single-go|single-go"
+      "--expect-wrong-ctrl-running-zero|ctrl-running-zero")
     string(REPLACE "|" ";" control_parts "${control}")
     list(GET control_parts 0 control_mode)
     list(GET control_parts 1 control_marker)
@@ -1057,7 +1065,7 @@ endif()
   add_test(NAME jw_gpu_controls COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_BINARY_DIR}/GpuControls.cmake")
   set_tests_properties(jw_gpu_controls PROPERTIES TIMEOUT 30)
   list(APPEND JW_REQUIRED_TESTS jw_gpu_controls)
-  # The GPU instruction subset: literal-word rows for the 15 shared opcodes and
+  # The GPU instruction subset: literal-word rows for the 32 shared opcodes and
   # the exhaustive 64-opcode fault sweep.
   add_executable(jw-test-gpu-ops tests/test_gpu_ops.c)
   target_include_directories(jw-test-gpu-ops PRIVATE src)
@@ -1070,6 +1078,12 @@ endif()
   # exit 1 with its marker.
   set(JW_GPU_OPS_CONTROL_SCRIPT "cmake_minimum_required(VERSION 3.20)\n")
   foreach(control IN ITEMS "--expect-wrong-result|result" "--wrong-word|word"
+      "--wrong-subqt|subqt" "--wrong-shrq|shrq" "--wrong-addqt|addqt"
+      "--wrong-btst|btst" "--wrong-xor|xor" "--wrong-moveta|moveta"
+      "--wrong-loadb|loadb" "--wrong-shlq|shlq" "--wrong-or|or"
+      "--wrong-movefa|movefa" "--wrong-and|and" "--wrong-sh|sh"
+      "--wrong-rorq|rorq" "--wrong-neg|neg" "--wrong-addc|addc"
+      "--wrong-not|not" "--wrong-storeb|storeb"
       "--expect-wrong-fault|fault" "--expect-wrong-subset|subset"
       "--expect-wrong-delay-slot|delay-slot" "--expect-wrong-jump|jump")
     string(REPLACE "|" ";" control_parts "${control}")
@@ -1110,6 +1124,32 @@ endif()
   add_test(NAME jw_dsp_ops_controls COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_BINARY_DIR}/DspOpsControls.cmake")
   set_tests_properties(jw_dsp_ops_controls PROPERTIES TIMEOUT 30)
   list(APPEND JW_REQUIRED_TESTS jw_dsp_ops_controls)
+  # The libretro message policy: the two fixed strings, the once-only predicate
+  # and the extended-versus-legacy choice, proven on every host without the
+  # Linux-only core module. The helper is header-only, so nothing is linked.
+  add_executable(jw-test-libretro-message tests/test_libretro_message.c)
+  target_include_directories(jw-test-libretro-message PRIVATE src/libretro)
+  jw_c_target(jw-test-libretro-message)
+  add_test(NAME jw_libretro_message COMMAND jw-test-libretro-message)
+  set_tests_properties(jw_libretro_message PROPERTIES TIMEOUT 30)
+  list(APPEND JW_REQUIRED_TESTS jw_libretro_message)
+  set(JW_LIBRETRO_MESSAGE_CONTROL_SCRIPT "cmake_minimum_required(VERSION 3.20)\n")
+  foreach(control IN ITEMS "--wrong-refusal-text|refusal-text" "--wrong-duplicate|duplicate"
+      "--wrong-fallback|fallback" "--wrong-em-dash|em-dash")
+    string(REPLACE "|" ";" control_parts "${control}")
+    list(GET control_parts 0 control_mode)
+    list(GET control_parts 1 control_marker)
+    string(APPEND JW_LIBRETRO_MESSAGE_CONTROL_SCRIPT "execute_process(COMMAND \"$<TARGET_FILE:jw-test-libretro-message>\" ${control_mode}
+  RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 30)
+if(NOT result STREQUAL \"1\" OR NOT error MATCHES \"wrong_expectation: ${control_marker}\")
+  message(FATAL_ERROR \"Control ${control_mode} was not rejected: \${result}: \${output}\${error}\")
+endif()
+")
+  endforeach()
+  file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/LibretroMessageControls.cmake" CONTENT "${JW_LIBRETRO_MESSAGE_CONTROL_SCRIPT}")
+  add_test(NAME jw_libretro_message_controls COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_BINARY_DIR}/LibretroMessageControls.cmake")
+  set_tests_properties(jw_libretro_message_controls PROPERTIES TIMEOUT 30)
+  list(APPEND JW_REQUIRED_TESTS jw_libretro_message_controls)
   # The shared RISC seam: one opcode on both instances, the GPU RAM boundary and
   # the reset contract, through the internal step.
   add_executable(jw-test-risc-seam tests/test_risc_seam.c)
@@ -1340,6 +1380,16 @@ execute_process(COMMAND "$<TARGET_FILE:jw-test-compiled-devices>" --wrong-palett
   RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 15)
 if(NOT result STREQUAL "1" OR NOT error MATCHES "wrong_expectation: palette-long")
   message(FATAL_ERROR "Compiled-device control --wrong-palette-long was not rejected: ${result}: ${output}${error}")
+endif()
+execute_process(COMMAND "$<TARGET_FILE:jw-test-compiled-devices>" --wrong-gpu-ram-long
+  RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 15)
+if(NOT result STREQUAL "1" OR NOT error MATCHES "wrong_expectation: gpu-ram-long")
+  message(FATAL_ERROR "Compiled-device control --wrong-gpu-ram-long was not rejected: ${result}: ${output}${error}")
+endif()
+execute_process(COMMAND "$<TARGET_FILE:jw-test-compiled-devices>" --wrong-gpu-ram-read
+  RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 15)
+if(NOT result STREQUAL "1" OR NOT error MATCHES "wrong_expectation: gpu-ram-read")
+  message(FATAL_ERROR "Compiled-device control --wrong-gpu-ram-read was not rejected: ${result}: ${output}${error}")
 endif()
 ]=])
   add_test(NAME jw_compiled_devices_controls COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_BINARY_DIR}/CompiledDevicesControls.cmake")

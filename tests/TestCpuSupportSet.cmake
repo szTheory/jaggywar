@@ -36,7 +36,8 @@ set(JW_CPU_DOCUMENTS README.md docs/supported.md docs/native-contract.md docs/de
 # Documents that mention the 68000 without describing the CPU, each with the reason.
 set(JW_INCIDENTAL_DOCUMENTS
   "docs/av-diagnostic.md|mentions the real 68000 only to disclaim modelling of its bus hazards and cycles"
-  "docs/diagnostic.md|cites the manual for the hand-derived values of one diagnostic program, not for CPU coverage")
+  "docs/diagnostic.md|cites the manual for the hand-derived values of one diagnostic program, not for CPU coverage"
+  "docs/reproducible-evidence.md|names the 68000 only to classify the next unmodeled access in the measured replay progress, not for CPU coverage")
 
 function(read_doc root relative out)
   if(NOT EXISTS "${root}/${relative}")
