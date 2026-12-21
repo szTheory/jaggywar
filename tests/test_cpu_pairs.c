@@ -1383,6 +1383,8 @@ static const failure failures[] = {
      .fault = JW_FAULT_ADDRESS, .address = 0x1801},
     {.name = "lea abs.w whose extension word is outside RAM", .words = {0x43f8}, .pc = 0x1ffffe,
      .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "subi.w whose extension word is outside RAM", .words = {0x0440}, .pc = 0x1ffffe,
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
     {.name = "movem push below address zero", .words = {0x48e7, 0xe000}, .regs = {{A7, 8}},
      .fault = JW_FAULT_ADDRESS, .address = 0xfffffffc},
     {.name = "movem pop past the end of RAM", .words = {0x4cd8, 0x0007}, .regs = {{A0, 0x1ffff8}},
