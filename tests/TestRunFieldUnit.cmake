@@ -87,6 +87,41 @@ function(validate_projection file expected_runs expected_fields)
     message(FATAL_ERROR "run_field_unit: fields_per_run")
   endif()
 
+  # The display ratio is load-bearing, not cosmetic: units.fields_per_run must
+  # equal the measured fields/runs ratio rounded to two decimals. string(JSON)
+  # returns a JSON number as a float string (2.66 -> "2.6600000000000001"), so
+  # parse it to integer hundredths rather than comparing the text.
+  projection_get(fields_per_run fields_per_run "${json}" units fields_per_run)
+  if(NOT "${fields_per_run}" MATCHES "^[0-9]+[.][0-9]+$")
+    message(FATAL_ERROR "run_field_unit: fields_per_run")
+  endif()
+  string(REGEX MATCH "^([0-9]+)[.]([0-9]+)$" ratio_parts "${fields_per_run}")
+  set(ratio_whole "${CMAKE_MATCH_1}")
+  set(ratio_frac "${CMAKE_MATCH_2}000")
+  string(SUBSTRING "${ratio_frac}" 0 3 ratio_milli)
+  math(EXPR ratio_hundredths "(${ratio_whole} * 1000 + ${ratio_milli} + 5) / 10")
+  math(EXPR expected_hundredths
+    "(${expected_fields} * 100 + ${expected_runs} / 2) / ${expected_runs}")
+  if(NOT ratio_hundredths EQUAL expected_hundredths)
+    message(FATAL_ERROR "run_field_unit: fields_per_run")
+  endif()
+
+  # The basis and source fields must be present, and the source must name the
+  # harness that produced the ratio, so the public figure stays traceable.
+  projection_get(field_basis field_basis "${json}" units field_basis)
+  if("${field_basis}" STREQUAL "")
+    message(FATAL_ERROR "run_field_unit: field_basis")
+  endif()
+  projection_get(fields_per_run_source fields_per_run_source "${json}"
+    units fields_per_run_source)
+  if(NOT "${fields_per_run_source}" MATCHES "jw_run_field_unit")
+    message(FATAL_ERROR "run_field_unit: fields_per_run_source")
+  endif()
+  projection_get(run_seconds run_seconds "${json}" units run_seconds)
+  if(NOT "${run_seconds}" MATCHES "^[0-9]+[.][0-9]+$")
+    message(FATAL_ERROR "run_field_unit: run_seconds")
+  endif()
+
   projection_get(native_completed schema "${json}" native_run last_completed)
   projection_get(native_changed schema "${json}" native_run last_changed)
   if(NOT native_completed EQUAL 222 OR NOT native_changed EQUAL 231)
@@ -106,6 +141,11 @@ function(validate_projection file expected_runs expected_fields)
   math(EXPR expected_changed "(${native_changed} * ${expected_fields} + 50) / 100")
   if(NOT guest_changed EQUAL expected_changed)
     message(FATAL_ERROR "run_field_unit: run_in_field_slot")
+  endif()
+
+  projection_get(guest_basis guest_field_basis "${json}" guest_field_estimate basis)
+  if("${guest_basis}" STREQUAL "")
+    message(FATAL_ERROR "run_field_unit: guest_field_basis")
   endif()
 
   projection_get(title_marker unlike_units "${json}"
@@ -301,5 +341,12 @@ control(stale_fields "\"fields_measured\": 266" "\"fields_measured\": 267"
 control_missing(missing_projection "projection_missing")
 # An oversized projection is rejected.
 control_oversized(oversized_projection "projection_size")
+# The display ratio drifts from the measured 266/100.
+control(fields_per_run "\"fields_per_run\": 2.66" "\"fields_per_run\": 2.67"
+  "fields_per_run")
+# The ratio source no longer names the harness.
+control(fields_per_run_source
+  "\"fields_per_run_source\": \"jw_run_field_unit\""
+  "\"fields_per_run_source\": \"other\"" "fields_per_run_source")
 
 message(STATUS "run_field_unit: runs=${measured_runs} fields=${measured_fields} scaled=${measured_scaled} controls=${control_count}")
