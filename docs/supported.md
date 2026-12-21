@@ -199,10 +199,11 @@ does not establish.
 
 In the software replay of one reference cartridge image — not confirmed on
 hardware — the emulated machine's last completed run is 222 and its
-last changed run is 231. The v0.17 continuation ends at a non-family 68000
-instruction form after one replay and no fixed stops, within its 12-stop /
-40-replay ceiling; the next access the emulator does not model is that 68000
-instruction form. The same
+last changed run is 231. The v0.17 continuation ended at a non-family 68000
+instruction form; the v0.18 continuation accepts that form and the measured
+follow-on form, and now stops at a DSP execution/halt-state access the emulator
+does not model. That access class is recorded for the next milestone; no
+address or opcode is published. The same
 image's title marker is near guest field 1838 and its playable marker is at
 guest field 3060; both are beyond the estimated guest field 591 for the last
 completed run. Neither marker is reached, and this page makes no title-screen
