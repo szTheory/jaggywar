@@ -90,5 +90,26 @@ control(metric-unlike-units docs/reproducible-evidence.md
   "both are beyond the estimated guest field 591 for the last completed run"
   "both are beyond the last completed run (222)"
   "a guest-field marker is compared to a bare run index")
+# A stale figure in the canonical marked block: 222 -> 223 fails the projection
+# figure check (the changed block also moves the digest, but progress_figure is
+# the named reason under test).
+control(progress-figure docs/reproducible-evidence.md
+  "last completed run is 222" "last completed run is 223"
+  "progress_figure")
+# The block changes inside the marked section without a gated phrase or figure
+# changing, so only the frozen digest catches it.
+control(progress-digest-drift docs/reproducible-evidence.md
+  "does not establish\ncycle accuracy"
+  "does not establish\ncycle fidelity"
+  "progress_section_digest")
+# The frozen digest itself is wrong, so it cannot match the recomputed block.
+control(progress-digest-field docs/progress-projection.json
+  "50f362edc5d35adf97ab9fffe16f993959d10f21a3b1948b148c90d3ae2bbcbd"
+  "0000000000000000000000000000000000000000000000000000000000000000"
+  "progress_section_digest")
+# A true title claim is rejected even though the prose still says otherwise.
+control(progress-claim docs/progress-projection.json
+  "\"title\": false" "\"title\": true"
+  "progress_claim")
 
 message(STATUS "JW_EVIDENCE_GATE: ${control_count} controls ran")
