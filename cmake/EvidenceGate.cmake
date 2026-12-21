@@ -498,46 +498,63 @@ function(progress_projection_type out json reason)
 endfunction()
 
 # Compare one integer capture in a flattened document to a projection value.
+# Every occurrence is checked, so a second stale figure appended to the same
+# document cannot pass on the strength of the first one.
 function(progress_expect_figure flat document pattern label expected)
-  string(REGEX MATCH "${pattern}" whole "${flat}")
-  if("${whole}" STREQUAL "")
+  string(REGEX MATCHALL "${pattern}" wholes "${flat}")
+  if("${wholes}" STREQUAL "")
     list(APPEND failures "${document}: progress_figure ${label} (missing)")
     set(failures "${failures}" PARENT_SCOPE)
     return()
   endif()
-  string(REPLACE "," "" shown "${CMAKE_MATCH_1}")
-  if(NOT "${shown}" STREQUAL "${expected}")
-    list(APPEND failures "${document}: progress_figure ${label}")
-    set(failures "${failures}" PARENT_SCOPE)
-  endif()
+  foreach(whole IN LISTS wholes)
+    string(REGEX MATCH "${pattern}" _ "${whole}")
+    string(REPLACE "," "" shown "${CMAKE_MATCH_1}")
+    if(NOT "${shown}" STREQUAL "${expected}")
+      list(APPEND failures "${document}: progress_figure ${label}")
+      set(failures "${failures}" PARENT_SCOPE)
+      return()
+    endif()
+  endforeach()
 endfunction()
 
 # Compare a rendered two-decimal ratio to the measured fields/runs ratio, using
 # the same integer-hundredths arithmetic as tests/TestRunFieldUnit.cmake.
 function(progress_expect_ratio flat document pattern label fields_measured runs_measured)
-  string(REGEX MATCH "${pattern}" whole "${flat}")
-  if("${whole}" STREQUAL "")
+  if(NOT "${fields_measured}" MATCHES "^[0-9]+$" OR
+     NOT "${runs_measured}" MATCHES "^[0-9]+$" OR
+     "${runs_measured}" EQUAL 0)
+    list(APPEND failures "${document}: progress_figure ${label} (measurement)")
+    set(failures "${failures}" PARENT_SCOPE)
+    return()
+  endif()
+  string(REGEX MATCHALL "${pattern}" wholes "${flat}")
+  if("${wholes}" STREQUAL "")
     list(APPEND failures "${document}: progress_figure ${label} (missing)")
     set(failures "${failures}" PARENT_SCOPE)
     return()
   endif()
-  set(shown_ratio "${CMAKE_MATCH_1}")
-  string(REGEX MATCH "^([0-9]+)[.]([0-9]+)$" parts "${shown_ratio}")
-  if("${parts}" STREQUAL "")
-    list(APPEND failures "${document}: progress_figure ${label}")
-    set(failures "${failures}" PARENT_SCOPE)
-    return()
-  endif()
-  set(ratio_whole "${CMAKE_MATCH_1}")
-  set(ratio_frac "${CMAKE_MATCH_2}000")
-  string(SUBSTRING "${ratio_frac}" 0 3 ratio_milli)
-  math(EXPR shown_hundredths "(${ratio_whole} * 1000 + ${ratio_milli} + 5) / 10")
-  math(EXPR expected_hundredths
-    "(${fields_measured} * 100 + ${runs_measured} / 2) / ${runs_measured}")
-  if(NOT shown_hundredths EQUAL expected_hundredths)
-    list(APPEND failures "${document}: progress_figure ${label}")
-    set(failures "${failures}" PARENT_SCOPE)
-  endif()
+  foreach(whole IN LISTS wholes)
+    string(REGEX MATCH "${pattern}" _ "${whole}")
+    set(shown_ratio "${CMAKE_MATCH_1}")
+    string(REGEX MATCH "^([0-9]+)[.]([0-9][0-9])$" parts "${shown_ratio}")
+    if("${parts}" STREQUAL "")
+      list(APPEND failures "${document}: progress_figure ${label}")
+      set(failures "${failures}" PARENT_SCOPE)
+      return()
+    endif()
+    set(ratio_whole "${CMAKE_MATCH_1}")
+    set(ratio_frac "${CMAKE_MATCH_2}0")
+    string(SUBSTRING "${ratio_frac}" 0 3 ratio_milli)
+    math(EXPR shown_hundredths "(${ratio_whole} * 1000 + ${ratio_milli} + 5) / 10")
+    math(EXPR expected_hundredths
+      "(${fields_measured} * 100 + ${runs_measured} / 2) / ${runs_measured}")
+    if(NOT shown_hundredths EQUAL expected_hundredths)
+      list(APPEND failures "${document}: progress_figure ${label}")
+      set(failures "${failures}" PARENT_SCOPE)
+      return()
+    endif()
+  endforeach()
 endfunction()
 
 # Require a language phrase in a flattened document.
@@ -658,7 +675,7 @@ function(check_progress_projection root)
   progress_expect_figure("${flat_block}" docs/reproducible-evidence.md
     "([0-9,]+)-tick work budget" units.run_ticks "${run_ticks}")
   progress_expect_ratio("${flat_block}" docs/reproducible-evidence.md
-    "([0-9]+[.][0-9]+) guest fields per run" units.fields_per_run
+    "([0-9]+[.][0-9][0-9]) guest fields per run" units.fields_per_run
     "${fields_measured}" "${runs_measured}")
 
   # Both run/guest-field pairs must be present and agree, so a lost or swapped
@@ -727,7 +744,7 @@ function(check_progress_projection root)
     progress_expect_figure("${flat_page}" docs/supported.md
       "([0-9,]+)-tick work budget" units.run_ticks "${run_ticks}")
     progress_expect_ratio("${flat_page}" docs/supported.md
-      "measured ([0-9]+[.][0-9]+) guest fields per run" units.fields_per_run
+      "measured ([0-9]+[.][0-9][0-9]) guest fields per run" units.fields_per_run
       "${fields_measured}" "${runs_measured}")
 
     set(saw_page_completed FALSE)

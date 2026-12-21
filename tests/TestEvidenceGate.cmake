@@ -111,5 +111,11 @@ control(progress-digest-field docs/progress-projection.json
 control(progress-claim docs/progress-projection.json
   "\"title\": false" "\"title\": true"
   "progress_claim")
+# The run-as-field language is removed from the supported page, so the
+# projection's language requirement fails with its own named reason.
+control(progress-language docs/supported.md
+  "131,072-tick work budget, not a guest field"
+  "131,072-tick work budget, not a field"
+  "progress_language")
 
 message(STATUS "JW_EVIDENCE_GATE: ${control_count} controls ran")
