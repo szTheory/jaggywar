@@ -1610,6 +1610,13 @@ static const row rows[] = {
     {.name = "subi.w #1,D1 overflows and keeps the upper word", .diagnostic = OPCODE,
      .words = {0x0441, 0x0001}, .sr = 0x2700, .sr_after = 0x2702, .pc_after = 0x1004,
      .regs = {{D1, 0x55668000}}, .regs_after = {{D1, 0x55667fff}}},
+    /* MOVE.L (An)+,abs.L, PRM section 4 MOVE: the source longword is read at A0
+     * and A0 advances by 4 before the absolute-long destination is stored. MOVE
+     * sets N and Z from the value and clears V and C, leaving X untouched. */
+    {.name = "move.l (A0)+,abs.l stores the longword and postincrements A0", .diagnostic = OPCODE,
+     .words = {0x23d8, 0x0000, 0x2000}, .sr = 0x2700, .sr_after = 0x2708, .pc_after = 0x1006,
+     .ram = {{0x1800, 4, 0x89abcdef}}, .ram_after = {{0x2000, 4, 0x89abcdef}},
+     .regs_after = {{A0, 0x1804}}},
     /* BPL.W and BMI.W, PRM section 4 Bcc: the 16-bit displacement follows the
      * opcode word (the byte form has a non-zero low byte). N is the only
      * condition used, the flags are unchanged, and a not-taken branch resumes
@@ -2345,6 +2352,26 @@ static int wrong_subi(jw_machine *m, jw_machine *before)
     return 1;
 }
 
+/* The MOVE.L (An)+,abs.L row against a wrong expectation: the postincrement
+ * misread as no advance (A0 stays 0x1800). The correct expectation must hold on
+ * profiles 2 and 3 first, and the wrong one must not. */
+static int wrong_move_post_absl(jw_machine *m, jw_machine *before)
+{
+    const row *found = NULL;
+    row checked;
+    size_t j;
+    for (j = 0; j < sizeof(rows)/sizeof(rows[0]); ++j)
+        if (rows[j].words[0] == 0x23d8) { found = &rows[j]; break; }
+    if (!found) return 2;
+    checked = *found;
+    for (uint32_t profile = 2; profile <= 3; ++profile)
+        if (run_row(m, before, &checked, profile)) return 2;
+    checked.regs_after[0].value = 0x1800;   /* deliberately wrong */
+    if (!run_row(m, before, &checked, 2) || !run_row(m, before, &checked, 3)) return 0;
+    fprintf(stderr, "wrong_expectation: move-post-absl\n");
+    return 1;
+}
+
 /* The SUB.B d16(A4),D0 row against two wrong expectations. An implementation
  * that treats the displacement source as plain (An) consumes no extension word
  * (PC 0x1002) and reads at A4 itself (0x1c00, zero), so D0 is unchanged and no
@@ -2917,13 +2944,15 @@ int main(int argc, char **argv)
     int wrong_add_ea_flag = argc == 2 && !strcmp(argv[1], "--wrong-add-ea");
     int wrong_sub_ea_flag = argc == 2 && !strcmp(argv[1], "--wrong-sub-ea");
     int wrong_subi_flag = argc == 2 && !strcmp(argv[1], "--wrong-subi");
+    int wrong_move_post_absl_flag = argc == 2 && !strcmp(argv[1], "--wrong-move-post-absl");
     int drop_form = argc == 2 && !strcmp(argv[1], "--drop-form");
     int dropped = -1;
     if (argc >= 2 && !strcmp(argv[1], "--audit")) return audit(argc, argv);
     CHECK(argc == 1 || expect_wrong || wrong_form || wrong_divs || wrong_tas || wrong_shift || drop_form || partial ||
           wrong_immediate || wrong_jsr || wrong_cmpw_flag || wrong_movem || wrong_movem_store_flag ||
           wrong_bcc_word_flag || wrong_move_post_disp_flag || wrong_add_post_flag || wrong_subb_d16_flag ||
-          wrong_add_ea_flag || wrong_sub_ea_flag || wrong_subi_flag);
+          wrong_add_ea_flag || wrong_sub_ea_flag || wrong_subi_flag ||
+          wrong_move_post_absl_flag);
     other = malloc(sizeof(*other)); /* after the audit dispatch, which allocates its own */
     CHECK(other && jw_machine_create(&config, &m) == JW_OK);
     if (partial) return partial_commit(m, other);
@@ -2939,6 +2968,7 @@ int main(int argc, char **argv)
     if (wrong_add_ea_flag) return wrong_add_ea(m, other);
     if (wrong_sub_ea_flag) return wrong_sub_ea(m, other);
     if (wrong_subi_flag) return wrong_subi(m, other);
+    if (wrong_move_post_absl_flag) return wrong_move_post_absl(m, other);
     for (i = 0; i < sizeof(rows)/sizeof(rows[0]) && first_addx < 0; ++i)
         if (!strncmp(rows[i].name, "addx", 4)) first_addx = (int)i;
     CHECK(first_addx >= 0);

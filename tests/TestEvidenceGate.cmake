@@ -74,7 +74,7 @@ function(control_append name file bytes expected)
 endfunction()
 
 # The independent native-contract figure drifts from the committed block.
-control(doc-line docs/native-contract.md "32,287" "32,288" "docs/native-contract.md")
+control(doc-line docs/native-contract.md "32,295" "32,296" "docs/native-contract.md")
 # One corpus byte changes, so its SHA-256 no longer matches the recorded row.
 control_append(corpus-byte tests/data/m68000-breadth-1.bin "X" "for tests/data/m68000-breadth-1.bin, but the file is")
 # One pair row is removed, so the row count no longer matches the block.
