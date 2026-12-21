@@ -104,8 +104,10 @@ fi
 
 # Prepare (network allowed): clone the commit and build the libretro core and
 # the menu_input.jgd fixture as linux/amd64 objects the run container can load.
-git clone --quiet --no-local --no-hardlinks "$repository" "$work/source" >&2
-git -C "$work/source" checkout --quiet --detach "$commit" >&2
+git clone --quiet --no-local --no-hardlinks "$repository" "$work/source" >&2 \
+    || print_outcome error 1
+git -C "$work/source" checkout --quiet --detach "$commit" >&2 \
+    || print_outcome error 1
 docker run --rm --platform linux/amd64 -v "$work/source:/mnt/source" -w /mnt/source \
     "$route_image" sh -c '
         cmake -S /mnt/source -B /mnt/source/build -DCMAKE_BUILD_TYPE=Release \
@@ -122,8 +124,8 @@ if [ ! -f "$core" ] || [ ! -f "$fixture" ]; then
     echo 'prepare did not produce the core and fixture' >&2
     print_outcome error 1
 fi
-core_sha=$(sha256_file "$core")
-fixture_sha=$(sha256_file "$fixture")
+core_sha=$(sha256_file "$core") || print_outcome error 1
+fixture_sha=$(sha256_file "$fixture") || print_outcome error 1
 
 # Fetch and cache the pinned RetroArch archive (network allowed). The run has
 # no network, so the verified archive is copied into the writable run dir.
@@ -134,8 +136,8 @@ if [ ! -f "$archive" ]; then
         --proto-redir '=https' --max-time 900 -o "$archive.part" "$ra_url" >&2 &&
         mv "$archive.part" "$archive" || print_outcome error 1
 fi
-mkdir -p "$work/run"
-cp "$archive" "$work/run/RetroArch.7z"
+mkdir -p "$work/run" || print_outcome error 1
+cp "$archive" "$work/run/RetroArch.7z" || print_outcome error 1
 
 # Run (network none, read-only root, no capabilities, non-root): only the core,
 # the fixture, the scenario and a writable run directory are mounted.
