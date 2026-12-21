@@ -30,7 +30,7 @@ else()
   set(JW_UNAVAILABLE_FILE_ROUTE_TESTS)
   list(APPEND JW_REQUIRED_TESTS ${JW_FILE_ROUTE_TESTS})
 endif()
-list(APPEND JW_REQUIRED_TESTS jw_timed_guest_rebuild jw_timed_guest jw_catch_guest_rebuild jw_catch_game jw_catch_limits jw_colorcard_guest_rebuild jw_colorcard_guest jw_game_replay jw_bitmap320_guest_rebuild jw_bitmap320_guest jw_exceptions_guest_rebuild jw_exceptions_guest jw_arith_ea_guest_rebuild jw_arith_ea_guest jw_wrap_guest_controls jw_cpu_corpus jw_cpu_corpus_controls jw_cpu_pairs jw_cpu_breadth jw_cpu_breadth_audit jw_opcode_classes jw_opcode_classes_controls jw_compiled_devices jw_compiled_devices_controls jw_compiled_guest jw_compiled_guest_controls jw_compiled_image jw_gitattributes jw_support_docs jw_cpu_support_set jw_exceptions jw_exceptions_controls jw_exceptions_identity jw_exceptions_identity_control jw_evidence_gate jw_evidence_gate_controls jw_run_field_unit)
+list(APPEND JW_REQUIRED_TESTS jw_timed_guest_rebuild jw_timed_guest jw_catch_guest_rebuild jw_catch_game jw_catch_limits jw_menu_input_guest_rebuild jw_menu_input_guest jw_colorcard_guest_rebuild jw_colorcard_guest jw_game_replay jw_bitmap320_guest_rebuild jw_bitmap320_guest jw_exceptions_guest_rebuild jw_exceptions_guest jw_arith_ea_guest_rebuild jw_arith_ea_guest jw_wrap_guest_controls jw_cpu_corpus jw_cpu_corpus_controls jw_cpu_pairs jw_cpu_breadth jw_cpu_breadth_audit jw_opcode_classes jw_opcode_classes_controls jw_compiled_devices jw_compiled_devices_controls jw_compiled_guest jw_compiled_guest_controls jw_compiled_image jw_gitattributes jw_support_docs jw_cpu_support_set jw_exceptions jw_exceptions_controls jw_exceptions_identity jw_exceptions_identity_control jw_evidence_gate jw_evidence_gate_controls jw_run_field_unit)
 
 function(jw_c_target target)
   set_target_properties(${target} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
@@ -465,6 +465,19 @@ endif()
   add_test(NAME jw_catch_game COMMAND jw-test-game "${CMAKE_BINARY_DIR}/catch.jgd" --check)
   add_test(NAME jw_catch_limits COMMAND jw-test-game "${CMAKE_BINARY_DIR}/catch.jgd" --limits "${CMAKE_BINARY_DIR}/catch-guest-manifest.txt")
   set_tests_properties(jw_catch_game jw_catch_limits PROPERTIES TIMEOUT 60 FIXTURES_REQUIRED jw_catch_image)
+  add_executable(jw-test-menu-input tests/test_menu_input.c)
+  target_link_libraries(jw-test-menu-input PRIVATE jaggywar)
+  jw_c_target(jw-test-menu-input)
+  add_test(NAME jw_menu_input_guest_rebuild COMMAND "${CMAKE_COMMAND}"
+    "-DJW_SOURCE_DIR=${CMAKE_SOURCE_DIR}" "-DJW_BINARY_DIR=${CMAKE_BINARY_DIR}"
+    "-DJW_DEVELOPMENT_REBUILD=${JW_REBUILD_DEVELOPMENT_GUEST}" "-DJW_GUEST_TOOLS_DIR=${JW_GUEST_TOOLS_DIR}"
+    "-DJW_CANONICAL_RUN_ID=${JW_VERIFICATION_RUN_ID}"
+    "-DJW_GUEST_SPEC=${CMAKE_SOURCE_DIR}/fixtures/development/menu_input.cmake"
+    "-DJW_GUEST_CHECKER=$<TARGET_FILE:jw-test-menu-input>" "-DJW_WRAP_GUEST=$<TARGET_FILE:jaggywar-wrap-guest>"
+    -P "${CMAKE_SOURCE_DIR}/cmake/BuildDevelopmentGuest.cmake")
+  set_tests_properties(jw_menu_input_guest_rebuild PROPERTIES TIMEOUT 60 FIXTURES_SETUP jw_menu_input_image)
+  add_test(NAME jw_menu_input_guest COMMAND jw-test-menu-input "${CMAKE_BINARY_DIR}/menu_input.jgd" --check)
+  set_tests_properties(jw_menu_input_guest PROPERTIES TIMEOUT 60 FIXTURES_REQUIRED jw_menu_input_image)
   add_executable(jw-test-guest tests/test_guest.c)
   target_link_libraries(jw-test-guest PRIVATE jaggywar)
   jw_c_target(jw-test-guest)
@@ -1544,7 +1557,7 @@ file(WRITE "${dir}/diagnostic-manifest.txt" "encoder_source_sha256=${source}\nim
     -P "${CMAKE_SOURCE_DIR}/tests/TestVerification.cmake")
   set_tests_properties(jw_verification_controls PROPERTIES TIMEOUT 60 FIXTURES_REQUIRED "jw_timed_image;jw_catch_image;jw_colorcard_image;jw_bitmap320_image;jw_exceptions_image;jw_arith_ea_image")
   file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/GuestCheckers.cmake" CONTENT
-    "set(JW_GUEST_CHECKER_timed [==[$<TARGET_FILE:jw-test-timed>]==])\nset(JW_GUEST_CHECKER_catch [==[$<TARGET_FILE:jw-test-game>]==])\nset(JW_GUEST_CHECKER_colorcard [==[$<TARGET_FILE:jw-test-colorcard>]==])\nset(JW_GUEST_CHECKER_bitmap320 [==[$<TARGET_FILE:jw-test-bitmap320>]==])\nset(JW_GUEST_CHECKER_exceptions [==[$<TARGET_FILE:jw-test-exceptions-guest>]==])\nset(JW_GUEST_CHECKER_arith_ea [==[$<TARGET_FILE:jw-test-arith-ea-guest>]==])\n")
+    "set(JW_GUEST_CHECKER_timed [==[$<TARGET_FILE:jw-test-timed>]==])\nset(JW_GUEST_CHECKER_catch [==[$<TARGET_FILE:jw-test-game>]==])\nset(JW_GUEST_CHECKER_menu_input [==[$<TARGET_FILE:jw-test-menu-input>]==])\nset(JW_GUEST_CHECKER_colorcard [==[$<TARGET_FILE:jw-test-colorcard>]==])\nset(JW_GUEST_CHECKER_bitmap320 [==[$<TARGET_FILE:jw-test-bitmap320>]==])\nset(JW_GUEST_CHECKER_exceptions [==[$<TARGET_FILE:jw-test-exceptions-guest>]==])\nset(JW_GUEST_CHECKER_arith_ea [==[$<TARGET_FILE:jw-test-arith-ea-guest>]==])\n")
 endif()
 
 file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/RequiredTests.cmake" CONTENT "set(JW_REQUIRED_TESTS ${JW_REQUIRED_TESTS})\n")
