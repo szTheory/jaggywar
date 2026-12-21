@@ -596,6 +596,7 @@ static const breadth_form breadth_forms[] = {
     {"subl Dn,d8(An,Xn)", 0xf1f8, 0x91b0, 2, "PRM SUB; corpus SUB.l+", FORM_CORPUS},
     {"subl Dn,abs.W", 0xf1ff, 0x91b8, 2, "PRM SUB; corpus SUB.l+", FORM_CORPUS},
     {"subl Dn,abs.L", 0xf1ff, 0x91b9, 3, "PRM SUB; corpus SUB.l+", FORM_CORPUS},
+    {"subiw #imm,Dn", 0xfff8, 0x0440, 2, "PRM SUBI; measured replay form", FORM_VECTOR},
     {"bplw", 0xffff, 0x6a00, 2, "PRM Bcc; 16-bit displacement hand vector", FORM_VECTOR},
     {"bmiw", 0xffff, 0x6b00, 2, "PRM Bcc; 16-bit displacement hand vector", FORM_VECTOR},
     {"subb d16(An),Dn", 0xf1f8, 0x9028, 2, "PRM SUB; hand vector", FORM_VECTOR},

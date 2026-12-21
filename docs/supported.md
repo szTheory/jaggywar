@@ -142,7 +142,7 @@ On profile 4 the 11,529 illegal words raise vector 4, the 4,096 line-A words vec
 The 13,528 legal or privileged words it does not accept in supervisor mode, RESET among them, still fault with `JW_FAULT_UNSUPPORTED_OPCODE` and change nothing but the fault record.
 The 561 words it adds are covered by 35 form rows of `tests/cpu_exceptions.h` besides 7 rows for the exception classes, and each added word matches exactly one form row.
 
-The accepted set is covered by 883 form rows: 86 pairs of `tests/cpu_pairs.h` and 797 further rows, of which 550 carry a pinned corpus case and 458 a hand-derived vector.
+The accepted set is covered by 884 form rows: 86 pairs of `tests/cpu_pairs.h` and 798 further rows, of which 550 carry a pinned corpus case and 459 a hand-derived vector.
 Every accepted word matches a row, every row matches an accepted word, and the classification is the manual-derived table described under Opcode classification in the native contract.
 
 Not-implemented instructions, meaning manual instruction names with at least one legal or privileged word that is not accepted (an instruction listed here may still be partly implemented): ADD, ADDA, ADDI, ANDI to SR, Bcc, CHK, CMP, CMPA, CMPI, CMPM, DBcc, DIVU, EORI to SR, JSR, MOVE, MOVE USP, MOVE from SR, MOVE to SR, MOVEM, MULU, NEG, ORI to SR, PEA, RESET, SUB, SUBA, SUBI, SUBQ, TRAP.
