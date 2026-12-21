@@ -62,7 +62,7 @@ set(check "${JW_CHECKER}" "${raw}" ${JW_COMPILED_LOAD} ${JW_COMPILED_ENTRY} ${JW
 
 execute_process(COMMAND ${check}
   RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE errors TIMEOUT 20)
-if(NOT result STREQUAL "0" OR NOT output MATCHES "251 instructions" OR NOT output MATCHES "85 of 85 pairs")
+if(NOT result STREQUAL "0" OR NOT output MATCHES "251 instructions" OR NOT output MATCHES "85 of 86 pairs")
   message(FATAL_ERROR "Compiled image inventory failed: ${result}\n${output}${errors}")
 endif()
 string(STRIP "${output}" output)
