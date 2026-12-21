@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Installed-route checker for the public input fixture.
+
+Runs the fixture through the pinned RetroArch and compares the native 160x120
+screenshots. Diagnostics go to stderr; the host entry (run.sh) prints the
+single `outcome:` line and owns the exit-code contract.
+
+The observable is the frame, because JGD1 content logs no checkpoint lines.
+"""
+
+import argparse
+import hashlib
+import os
+import signal
+import stat
+import subprocess
+import sys
+from contextlib import contextmanager
+from pathlib import Path
+from time import monotonic, sleep
+
+WIDTH = 160
+HEIGHT = 120
+NEUTRAL_MARKER_X = 8
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+@contextmanager
+def regular_input(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise RuntimeError(f"Expected a regular input file: {path}")
+        yield stream
+
+
+def file_digest(path):
+    with regular_input(path) as stream:
+        return digest(stream.read())
+
+
+def command(*args, check=True):
+    return subprocess.run(args, capture_output=True, check=check, timeout=20)
+
+
+def wait_until(check, message, seconds=20):
+    limit = monotonic() + seconds
+    while monotonic() < limit:
+        result = check()
+        if result:
+            return result
+        sleep(0.05)
+    raise TimeoutError(message)
+
+
+@contextmanager
+def application(args, environment, log):
+    with log.open("wb") as output:
+        process = subprocess.Popen(args, env=environment, start_new_session=True,
+                                   stdout=output, stderr=subprocess.STDOUT)
+        try:
+            yield process
+        finally:
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait(timeout=5)
+
+
+def window(name="RetroArch"):
+    result = command("xdotool", "search", "--onlyvisible", "--name", name,
+                     check=False)
+    if result.returncode == 0:
+        return result.stdout.decode().splitlines()[0]
+    return None
+
+
+def decode_png(path):
+    result = command("convert", str(path), "-depth", "8", "rgb:-")
+    data = result.stdout
+    if len(data) != WIDTH * HEIGHT * 3:
+        raise RuntimeError("screenshot did not decode to 160x120 RGB")
+    return data
+
+
+def is_cyan(pixel):
+    red, green, blue = pixel
+    return green > 100 and blue > 100 and red < 100
+
+
+def marker_x(frame):
+    xs = [x for y in range(HEIGHT) for x in range(WIDTH)
+          if is_cyan(frame[3 * (y * WIDTH + x):3 * (y * WIDTH + x) + 3])]
+    return min(xs) if xs else None
+
+
+def read_scenario(path):
+    cases = []
+    with regular_input(path) as stream:
+        for line in stream.read().decode("utf-8").splitlines():
+            line = line.split("#", 1)[0].strip()
+            if not line:
+                continue
+            fields = line.split()
+            if len(fields) != 3:
+                raise RuntimeError(f"Malformed scenario line: {line!r}")
+            name, key, marker = fields
+            cases.append((name, None if key == "-" else key, int(marker)))
+    if not cases:
+        raise RuntimeError("Scenario is empty")
+    return cases
+
+
+CONFIG = '''video_gpu_screenshot = "false"
+video_smooth = "false"
+config_save_on_exit = "false"
+input_driver = "x"
+input_player1_a = "x"
+input_player1_left = "Left"
+input_player1_right = "Right"
+video_fullscreen = "false"
+audio_driver = "null"
+'''
+
+
+def run_case(case, run_root, retroarch, core, fixture):
+    name, key, _ = case
+    base = Path(run_root) / "cases" / name
+    for sub in ("home", "config", "data", "system", "save", "screens"):
+        (base / sub).mkdir(parents=True, exist_ok=True)
+    config = base / "config.cfg"
+    config.write_text(CONFIG)
+    shot = base / "screens" / "frame.png"
+    environment = dict(os.environ, HOME=str(base / "home"),
+                       XDG_CONFIG_HOME=str(base / "config"),
+                       XDG_DATA_HOME=str(base / "data"),
+                       APPDIR=str(Path(retroarch).parent),
+                       LIBGL_ALWAYS_SOFTWARE="1")
+    args = [str(retroarch), "--verbose", "--log-file", str(base / "retroarch.log"),
+            "--config", str(config), "--max-frames=60", "--max-frames-ss",
+            f"--max-frames-ss-path={shot}", "-L", str(core), str(fixture)]
+    with application(args, environment, base / "process.log") as process:
+        if key:
+            identifier = wait_until(lambda: window(),
+                                    "RetroArch did not create a window")
+            command("xdotool", "windowfocus", identifier, "keydown", key,
+                    check=False)
+        try:
+            process.wait(timeout=120)
+        except subprocess.TimeoutExpired:
+            raise TimeoutError("RetroArch did not exit")
+        if key:
+            identifier = window()
+            if identifier:
+                command("xdotool", "keyup", key, check=False)
+    if not shot.is_file():
+        raise TimeoutError("RetroArch did not write the native screenshot")
+    return decode_png(shot)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--run-root", type=Path, required=True)
+    parser.add_argument("--retroarch", type=Path, required=True)
+    parser.add_argument("--core", type=Path, required=True)
+    parser.add_argument("--fixture", type=Path, required=True)
+    parser.add_argument("--scenario", type=Path, required=True)
+    parser.add_argument("--expected-core-sha", required=True)
+    parser.add_argument("--expected-fixture-sha", required=True)
+    args = parser.parse_args()
+
+    try:
+        if file_digest(args.core) != args.expected_core_sha:
+            print("core digest mismatch", file=sys.stderr)
+            return 3
+        if file_digest(args.fixture) != args.expected_fixture_sha:
+            print("content digest mismatch", file=sys.stderr)
+            return 4
+        cases = read_scenario(args.scenario)
+        expected = {name: marker for name, _, marker in cases}
+        frames = {}
+        for case in cases:
+            frames[case[0]] = run_case(case, args.run_root, args.retroarch,
+                                       args.core, args.fixture)
+        if "neutral" not in frames or "a" not in frames:
+            print("scenario needs neutral and a cases", file=sys.stderr)
+            return 2
+        if frames["neutral"] == frames["a"]:
+            print("neutral and A frames are identical", file=sys.stderr)
+            return 7
+        neutral_x = marker_x(frames["neutral"])
+        a_x = marker_x(frames["a"])
+        if neutral_x != expected["neutral"]:
+            print(f"neutral marker at {neutral_x}, expected {expected['neutral']}",
+                  file=sys.stderr)
+            return 1
+        if a_x != expected["a"]:
+            print(f"A marker at {a_x}, expected {expected['a']}", file=sys.stderr)
+            return 1
+    except TimeoutError as error:
+        print(error, file=sys.stderr)
+        return 8
+    except Exception as error:  # noqa: BLE001 - one outcome per path
+        print(f"check error: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
