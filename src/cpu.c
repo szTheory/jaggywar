@@ -978,6 +978,18 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
         *address=pc+2;if (!mem_read_extent(m,*address,size)) return -1;
         v=mem_read(m,*address,size);s->pc+=size;
         s->d[r]=(s->d[r]&~mask)|add_extend(s,s->d[r],v,mask);
+    } else if ((op&0xfff8)==0x0440) {
+        /* SUBI.W #imm,Dn (PRM section 4): the 16-bit immediate extension word is
+         * subtracted from the low word of the data register; the upper word is
+         * preserved. X and C are the borrow, N and Z the result, V the signed
+         * overflow. The extension word is read before the register changes, so a
+         * failed read commits nothing. */
+        uint32_t imm;
+        *address=pc+2;
+        if (!mem_read_extent(m,*address,2)) return -1;
+        imm=mem_read(m,*address,2);
+        s->pc+=2;
+        s->d[r]=(s->d[r]&UINT32_C(0xffff0000))|subtract_extend(s,s->d[r],imm,0xffffu);
     } else if ((op&0xfff8)==0x4400 || (op&0xfff8)==0x4480) {
         uint32_t mask=(op&0x80) ? UINT32_MAX : 255u;
         s->d[r]=(s->d[r]&~mask)|subtract_extend(s,0,s->d[r],mask);

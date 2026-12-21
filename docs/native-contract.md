@@ -125,7 +125,7 @@ with the same fault kind, fault record and unchanged state as before.
 
 ### What it adds
 
-Profile 4 accepts 32,279 of the 65,536 opcode words, 561 more than profiles 2 and
+Profile 4 accepts 32,287 of the 65,536 opcode words, 561 more than profiles 2 and
 3: TRAP #0 to #15 (16 words), CHK.W over the 11 data addressing modes (424),
 MOVE from SR over the 8 data-alterable modes (50), MOVE to SR over the 11 data
 modes besides the immediate form profile 2 already runs (52), MOVE USP in both
@@ -1140,6 +1140,7 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `rts`
 - `stop`: #imm
 - `subal`: An,An; Dn,An
+- `subiw`: #imm,Dn
 - `subl`: An,Dn; Dn,Dn; Dn,(An); Dn,(An)+; Dn,-(An); Dn,d16(An); Dn,d8(An,Xn); Dn,abs.W; Dn,abs.L
 - `subql`: #imm,An; #imm,Dn; #q,(An); #q,(An)+; #q,-(An); #q,d16(An); #q,d8(An,Xn); #q,abs.w; #q,abs.l
 - `swap`: Dn

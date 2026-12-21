@@ -2,7 +2,7 @@
 #define JW_TEST_CPU_PAIRS_H
 #include <stdint.h>
 
-/* The listed instruction and addressing-mode pairs: 84 forms, with PEA split
+/* The listed instruction and addressing-mode pairs: 85 forms, with PEA split
  * into its word and long absolute forms. Each needs at least one row above whose
  * opcode word matches.
  * The table is the coverage record. words is the instruction length in 16-bit
@@ -88,6 +88,7 @@ static const pair pairs[] = {
     {"stop #imm", 0xffff, 0x4e72, 2},
     {"subal An,An", 0xf1f8, 0x91c8, 1},
     {"subal Dn,An", 0xf1f8, 0x91c0, 1},
+    {"subiw #imm,Dn", 0xfff8, 0x0440, 2},
     {"subl An,Dn", 0xf1f8, 0x9088, 1},
     {"subl Dn,Dn", 0xf1f8, 0x9080, 1},
     {"subql #imm,An", 0xf1f8, 0x5188, 1},
