@@ -30,7 +30,7 @@ else()
   set(JW_UNAVAILABLE_FILE_ROUTE_TESTS)
   list(APPEND JW_REQUIRED_TESTS ${JW_FILE_ROUTE_TESTS})
 endif()
-list(APPEND JW_REQUIRED_TESTS jw_timed_guest_rebuild jw_timed_guest jw_catch_guest_rebuild jw_catch_game jw_catch_limits jw_colorcard_guest_rebuild jw_colorcard_guest jw_game_replay jw_bitmap320_guest_rebuild jw_bitmap320_guest jw_exceptions_guest_rebuild jw_exceptions_guest jw_arith_ea_guest_rebuild jw_arith_ea_guest jw_wrap_guest_controls jw_cpu_corpus jw_cpu_corpus_controls jw_cpu_pairs jw_cpu_breadth jw_cpu_breadth_audit jw_opcode_classes jw_opcode_classes_controls jw_compiled_devices jw_compiled_devices_controls jw_compiled_guest jw_compiled_guest_controls jw_compiled_image jw_gitattributes jw_support_docs jw_cpu_support_set jw_exceptions jw_exceptions_controls jw_exceptions_identity jw_exceptions_identity_control jw_evidence_gate jw_evidence_gate_controls)
+list(APPEND JW_REQUIRED_TESTS jw_timed_guest_rebuild jw_timed_guest jw_catch_guest_rebuild jw_catch_game jw_catch_limits jw_colorcard_guest_rebuild jw_colorcard_guest jw_game_replay jw_bitmap320_guest_rebuild jw_bitmap320_guest jw_exceptions_guest_rebuild jw_exceptions_guest jw_arith_ea_guest_rebuild jw_arith_ea_guest jw_wrap_guest_controls jw_cpu_corpus jw_cpu_corpus_controls jw_cpu_pairs jw_cpu_breadth jw_cpu_breadth_audit jw_opcode_classes jw_opcode_classes_controls jw_compiled_devices jw_compiled_devices_controls jw_compiled_guest jw_compiled_guest_controls jw_compiled_image jw_gitattributes jw_support_docs jw_cpu_support_set jw_exceptions jw_exceptions_controls jw_exceptions_identity jw_exceptions_identity_control jw_evidence_gate jw_evidence_gate_controls jw_run_field_unit)
 
 function(jw_c_target target)
   set_target_properties(${target} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
@@ -422,6 +422,18 @@ endif()
     "-DJW_TEST_DIR=${CMAKE_BINARY_DIR}/support-docs/${JW_VERIFICATION_RUN_ID}"
     -P "${CMAKE_SOURCE_DIR}/tests/TestSupportDocs.cmake")
   set_tests_properties(jw_support_docs PROPERTIES TIMEOUT 30)
+  # The run/field unit check measures fields per run on the deterministic NTSC
+  # handoff fixture and validates the public progress projection.
+  add_executable(jw-test-run-field tests/test_run_field.c)
+  target_include_directories(jw-test-run-field PRIVATE src)
+  target_link_libraries(jw-test-run-field PRIVATE jaggywar)
+  jw_c_target(jw-test-run-field)
+  add_test(NAME jw_run_field_unit COMMAND "${CMAKE_COMMAND}"
+    "-DJW_SOURCE_DIR=${CMAKE_SOURCE_DIR}"
+    "-DJW_HARNESS=$<TARGET_FILE:jw-test-run-field>"
+    "-DJW_TEST_DIR=${CMAKE_BINARY_DIR}/run-field-unit/${JW_VERIFICATION_RUN_ID}"
+    -P "${CMAKE_SOURCE_DIR}/tests/TestRunFieldUnit.cmake")
+  set_tests_properties(jw_run_field_unit PROPERTIES TIMEOUT 60)
   add_test(NAME jw_cpu_support_set COMMAND "${CMAKE_COMMAND}"
     "-DJW_SOURCE_DIR=${CMAKE_SOURCE_DIR}"
     "-DJW_CLASSES=$<TARGET_FILE:jw-test-opcode-classes>"

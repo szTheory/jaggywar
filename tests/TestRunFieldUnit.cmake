@@ -1,0 +1,198 @@
+cmake_minimum_required(VERSION 3.20)
+# Measure fields per run on the deterministic NTSC handoff fixture and validate
+# the machine-readable public progress projection.
+#   JW_SOURCE_DIR  repository root (required)
+#   JW_HARNESS     the jw-test-run-field executable (required in full mode)
+#   JW_TEST_DIR    scratch directory for the controls (required in full mode)
+#   JW_PROJECTION  projection file (default JW_SOURCE_DIR/docs/progress-projection.json)
+#   JW_MODE        check runs only the projection validation; otherwise the harness
+#                  runs first and then every control runs
+#   JW_EXPECTED_RUNS / JW_EXPECTED_FIELDS  the measured counts, handed to a
+#                  check-mode run so a control does not re-run the harness
+# Every failure reports a run_field_unit: marker on stderr.
+if(NOT DEFINED JW_SOURCE_DIR OR "${JW_SOURCE_DIR}" STREQUAL "")
+  message(FATAL_ERROR "run_field_unit: JW_SOURCE_DIR is required")
+endif()
+if(NOT DEFINED JW_MODE OR "${JW_MODE}" STREQUAL "")
+  set(JW_MODE "full")
+endif()
+if(NOT DEFINED JW_PROJECTION OR "${JW_PROJECTION}" STREQUAL "")
+  set(JW_PROJECTION "${JW_SOURCE_DIR}/docs/progress-projection.json")
+endif()
+
+set(JW_RUN_FIELD_MAX_BYTES 65537)
+
+# GET a leaf and fail with the named reason if it is missing or malformed.
+function(projection_get out reason json)
+  string(JSON value ERROR_VARIABLE error GET "${json}" ${ARGN})
+  if(error)
+    message(FATAL_ERROR "run_field_unit: ${reason}")
+  endif()
+  set(${out} "${value}" PARENT_SCOPE)
+endfunction()
+
+# TYPE a node and fail with the named reason if it is missing or malformed.
+function(projection_type out reason json)
+  string(JSON type ERROR_VARIABLE error TYPE "${json}" ${ARGN})
+  if(error)
+    message(FATAL_ERROR "run_field_unit: ${reason}")
+  endif()
+  set(${out} "${type}" PARENT_SCOPE)
+endfunction()
+
+function(validate_projection file expected_runs expected_fields)
+  if(NOT EXISTS "${file}" OR IS_DIRECTORY "${file}" OR IS_SYMLINK "${file}")
+    message(FATAL_ERROR "run_field_unit: projection_missing")
+  endif()
+  file(SIZE "${file}" size)
+  if(size LESS 1 OR size GREATER ${JW_RUN_FIELD_MAX_BYTES})
+    message(FATAL_ERROR "run_field_unit: projection_size")
+  endif()
+  file(READ "${file}" json)
+
+  projection_get(schema schema "${json}" schema)
+  if(NOT schema EQUAL 1)
+    message(FATAL_ERROR "run_field_unit: schema")
+  endif()
+  projection_get(milestone schema "${json}" milestone)
+  if(NOT milestone STREQUAL "v0.18")
+    message(FATAL_ERROR "run_field_unit: schema")
+  endif()
+
+  projection_get(run_ticks run_ticks "${json}" units run_ticks)
+  projection_get(clocks run_ticks "${json}" units system_clocks_per_tick)
+  projection_get(clock_hz run_ticks "${json}" units system_clock_hz)
+  if(NOT run_ticks EQUAL 131072 OR NOT clocks EQUAL 9 OR
+     NOT clock_hz EQUAL 26590906)
+    message(FATAL_ERROR "run_field_unit: run_ticks")
+  endif()
+
+  projection_get(runs_measured runs_measured "${json}" units runs_measured)
+  if(NOT runs_measured MATCHES "^[0-9]+$" OR runs_measured LESS 1)
+    message(FATAL_ERROR "run_field_unit: runs_measured")
+  endif()
+  if(NOT runs_measured EQUAL expected_runs)
+    message(FATAL_ERROR "run_field_unit: runs_measured")
+  endif()
+  projection_get(fields_measured fields_measured "${json}" units fields_measured)
+  if(NOT fields_measured MATCHES "^[0-9]+$" OR
+     NOT fields_measured EQUAL expected_fields)
+    message(FATAL_ERROR "run_field_unit: fields_measured")
+  endif()
+
+  # The ratio is an exact integer comparison; string(JSON) returns numbers as
+  # strings and math(EXPR) is integer-only, so the decimal ratio is display-only.
+  math(EXPR scaled "${expected_fields} * 100 / ${expected_runs}")
+  if(scaled LESS 260 OR scaled GREATER 270)
+    message(FATAL_ERROR "run_field_unit: fields_per_run")
+  endif()
+
+  projection_get(native_completed schema "${json}" native_run last_completed)
+  projection_get(native_changed schema "${json}" native_run last_changed)
+  if(NOT native_completed EQUAL 222 OR NOT native_changed EQUAL 231)
+    message(FATAL_ERROR "run_field_unit: schema")
+  endif()
+
+  # A run placed in a field slot (222) is rejected: the derived guest field is
+  # native run x measured fields per run, rounded to the nearest field.
+  projection_get(guest_completed run_in_field_slot "${json}"
+    guest_field_estimate last_completed)
+  math(EXPR expected_completed "(${native_completed} * ${expected_fields} + 50) / 100")
+  if(NOT guest_completed EQUAL expected_completed)
+    message(FATAL_ERROR "run_field_unit: run_in_field_slot")
+  endif()
+  projection_get(guest_changed run_in_field_slot "${json}"
+    guest_field_estimate last_changed)
+  math(EXPR expected_changed "(${native_changed} * ${expected_fields} + 50) / 100")
+  if(NOT guest_changed EQUAL expected_changed)
+    message(FATAL_ERROR "run_field_unit: run_in_field_slot")
+  endif()
+
+  projection_get(title_marker unlike_units "${json}"
+    guest_field_estimate title_marker)
+  projection_get(playable_marker unlike_units "${json}"
+    guest_field_estimate playable_marker)
+  if(NOT title_marker EQUAL 1838 OR NOT playable_marker EQUAL 3060)
+    message(FATAL_ERROR "run_field_unit: unlike_units")
+  endif()
+  # A run subtracted from a field (1838 - 222) is rejected: both terms are guest
+  # fields, so the distance is the title marker minus the derived guest field.
+  projection_get(fields_to_title unlike_units "${json}"
+    guest_field_estimate fields_to_title)
+  math(EXPR expected_distance "${title_marker} - ${guest_completed}")
+  if(NOT fields_to_title EQUAL expected_distance)
+    message(FATAL_ERROR "run_field_unit: unlike_units")
+  endif()
+
+  projection_type(claims_type claims "${json}" claims)
+  if(NOT claims_type STREQUAL "OBJECT")
+    message(FATAL_ERROR "run_field_unit: claims")
+  endif()
+  foreach(claim title playable)
+    projection_type(claim_type claims "${json}" claims ${claim})
+    if(NOT claim_type STREQUAL "BOOLEAN")
+      message(FATAL_ERROR "run_field_unit: claims")
+    endif()
+    projection_get(claim_value claims "${json}" claims ${claim})
+    # CMake reads a JSON boolean false as OFF; a true claim is truthy.
+    if(claim_value)
+      message(FATAL_ERROR "run_field_unit: claims")
+    endif()
+  endforeach()
+
+  projection_get(digest projection_digest "${json}" prior_projection_digest)
+  string(LENGTH "${digest}" digest_length)
+  string(REGEX MATCH "^[0-9a-f]+$" digest_hex "${digest}")
+  if(NOT digest_length EQUAL 64 OR NOT digest_hex STREQUAL digest)
+    message(FATAL_ERROR "run_field_unit: projection_digest")
+  endif()
+  projection_get(source projection_digest "${json}" prior_projection_source)
+  if("${source}" STREQUAL "")
+    message(FATAL_ERROR "run_field_unit: projection_digest")
+  endif()
+endfunction()
+
+if(JW_MODE STREQUAL "check")
+  if(NOT DEFINED JW_EXPECTED_RUNS OR NOT DEFINED JW_EXPECTED_FIELDS)
+    message(FATAL_ERROR "run_field_unit: schema")
+  endif()
+  validate_projection("${JW_PROJECTION}" "${JW_EXPECTED_RUNS}"
+    "${JW_EXPECTED_FIELDS}")
+  return()
+endif()
+
+if(NOT DEFINED JW_HARNESS OR NOT EXISTS "${JW_HARNESS}")
+  message(FATAL_ERROR "run_field_unit: harness")
+endif()
+if(NOT DEFINED JW_TEST_DIR OR "${JW_TEST_DIR}" STREQUAL "")
+  message(FATAL_ERROR "run_field_unit: JW_TEST_DIR is required")
+endif()
+
+# Read the run budget from the core so it cannot drift silently.
+file(READ "${JW_SOURCE_DIR}/src/libretro/core.c" core)
+string(REGEX MATCH "JW_LIBRETRO_RUN_TICKS = ([0-9]+)" run_ticks_match "${core}")
+if("${run_ticks_match}" STREQUAL "" OR NOT CMAKE_MATCH_1 EQUAL 131072)
+  message(FATAL_ERROR "run_field_unit: run_ticks")
+endif()
+set(run_ticks ${CMAKE_MATCH_1})
+
+execute_process(COMMAND "${JW_HARNESS}" --runs 100 --run-ticks ${run_ticks}
+  RESULT_VARIABLE harness_result OUTPUT_VARIABLE harness_output
+  ERROR_VARIABLE harness_error TIMEOUT 60)
+if(NOT harness_result STREQUAL "0")
+  message(FATAL_ERROR "run_field_unit: harness (${harness_result}): ${harness_error}")
+endif()
+string(REPLACE "\r\n" "\n" harness_output "${harness_output}")
+string(REGEX MATCH "runs=([0-9]+) fields=([0-9]+)" measured "${harness_output}")
+if("${measured}" STREQUAL "")
+  message(FATAL_ERROR "run_field_unit: harness output")
+endif()
+set(measured_runs ${CMAKE_MATCH_1})
+set(measured_fields ${CMAKE_MATCH_2})
+if(NOT measured_runs EQUAL 100)
+  message(FATAL_ERROR "run_field_unit: runs_measured")
+endif()
+
+validate_projection("${JW_PROJECTION}" "${measured_runs}" "${measured_fields}")
+math(EXPR measured_scaled "${measured_fields} * 100 / ${measured_runs}")
+message(STATUS "run_field_unit: runs=${measured_runs} fields=${measured_fields} scaled=${measured_scaled}")
