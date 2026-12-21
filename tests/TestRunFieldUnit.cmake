@@ -211,9 +211,32 @@ if(NOT check_result STREQUAL "0")
 endif()
 
 set(control_count 0)
+
+# Run check mode against a projection path and require exit 1 with the marker
+# and the named reason.
+function(require_projection_failure projection expected)
+  execute_process(COMMAND "${CMAKE_COMMAND}"
+      "-DJW_SOURCE_DIR=${JW_SOURCE_DIR}"
+      "-DJW_MODE=check"
+      "-DJW_PROJECTION=${projection}"
+      "-DJW_EXPECTED_RUNS=${measured_runs}"
+      "-DJW_EXPECTED_FIELDS=${measured_fields}"
+      -P "${CMAKE_CURRENT_LIST_FILE}"
+    RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE errors)
+  if(NOT result STREQUAL "1")
+    message(FATAL_ERROR "run_field_unit: control exited ${result}, expected 1: ${errors}")
+  endif()
+  string(REGEX REPLACE "[ \n\t]+" " " errors "${errors}")
+  string(FIND "${errors}" "run_field_unit:" marker)
+  string(FIND "${errors}" "${expected}" reason)
+  if(marker EQUAL -1 OR reason EQUAL -1)
+    message(FATAL_ERROR "run_field_unit: control failed without '${expected}': ${errors}")
+  endif()
+endfunction()
+
 # Copy the projection into scratch, apply one string mutation, and require the
-# check-mode run to exit 1 with the run_field_unit: marker and the named reason.
-# A mutation that changes nothing fails the control here.
+# check-mode run to fail with the named reason. A mutation that changes nothing
+# fails the control here.
 function(control name find replace expected)
   set(root "${JW_TEST_DIR}/run-field-unit/${name}")
   file(REMOVE_RECURSE "${root}")
@@ -226,23 +249,34 @@ function(control name find replace expected)
     message(FATAL_ERROR "run_field_unit: control ${name} did not change the projection")
   endif()
   file(WRITE "${root}/${copied}" "${after}")
-  execute_process(COMMAND "${CMAKE_COMMAND}"
-      "-DJW_SOURCE_DIR=${JW_SOURCE_DIR}"
-      "-DJW_MODE=check"
-      "-DJW_PROJECTION=${root}/${copied}"
-      "-DJW_EXPECTED_RUNS=${measured_runs}"
-      "-DJW_EXPECTED_FIELDS=${measured_fields}"
-      -P "${CMAKE_CURRENT_LIST_FILE}"
-    RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE errors)
-  if(NOT result STREQUAL "1")
-    message(FATAL_ERROR "run_field_unit: control ${name} exited ${result}, expected 1: ${errors}")
-  endif()
-  string(REGEX REPLACE "[ \n\t]+" " " errors "${errors}")
-  string(FIND "${errors}" "run_field_unit:" marker)
-  string(FIND "${errors}" "${expected}" reason)
-  if(marker EQUAL -1 OR reason EQUAL -1)
-    message(FATAL_ERROR "run_field_unit: control ${name} failed without '${expected}': ${errors}")
-  endif()
+  require_projection_failure("${root}/${copied}" "${expected}")
+  math(EXPR count "${control_count} + 1")
+  set(control_count ${count} PARENT_SCOPE)
+endfunction()
+
+# Copy the projection and remove it, so the missing-file path is exercised.
+function(control_missing name expected)
+  set(root "${JW_TEST_DIR}/run-field-unit/${name}")
+  file(REMOVE_RECURSE "${root}")
+  file(MAKE_DIRECTORY "${root}")
+  file(COPY "${JW_PROJECTION}" DESTINATION "${root}")
+  get_filename_component(copied "${JW_PROJECTION}" NAME)
+  file(REMOVE "${root}/${copied}")
+  require_projection_failure("${root}/${copied}" "${expected}")
+  math(EXPR count "${control_count} + 1")
+  set(control_count ${count} PARENT_SCOPE)
+endfunction()
+
+# Copy the projection and pad it past the size bound.
+function(control_oversized name expected)
+  set(root "${JW_TEST_DIR}/run-field-unit/${name}")
+  file(REMOVE_RECURSE "${root}")
+  file(MAKE_DIRECTORY "${root}")
+  file(COPY "${JW_PROJECTION}" DESTINATION "${root}")
+  get_filename_component(copied "${JW_PROJECTION}" NAME)
+  string(REPEAT " " 66000 padding)
+  file(APPEND "${root}/${copied}" "${padding}")
+  require_projection_failure("${root}/${copied}" "${expected}")
   math(EXPR count "${control_count} + 1")
   set(control_count ${count} PARENT_SCOPE)
 endfunction()
@@ -253,5 +287,19 @@ control(run_in_field_slot "\"last_completed\": 591" "\"last_completed\": 222"
 # A run subtracted from a field: 1838 - 222 instead of 1838 - 591.
 control(unlike_units "\"fields_to_title\": 1247" "\"fields_to_title\": 1616"
   "unlike_units")
+# Zero runs is rejected before any division.
+control(zero_runs "\"runs_measured\": 100" "\"runs_measured\": 0" "runs_measured")
+# A true claim flag is rejected.
+control(claims "\"title\": false" "\"title\": true" "claims")
+# A truncated digest is rejected.
+control(bad_digest "beb54358d22ba85193ee9d2ccb18a95e6afaa720f96b5494db7e40ff8e017cdd"
+  "beb54358d22ba85193ee9d2ccb18a95e6afaa720f96b5494db7e40ff8e017cd" "projection_digest")
+# A stale measured count is rejected.
+control(stale_fields "\"fields_measured\": 266" "\"fields_measured\": 267"
+  "fields_measured")
+# A missing projection is rejected.
+control_missing(missing_projection "projection_missing")
+# An oversized projection is rejected.
+control_oversized(oversized_projection "projection_size")
 
 message(STATUS "run_field_unit: runs=${measured_runs} fields=${measured_fields} scaled=${measured_scaled} controls=${control_count}")
