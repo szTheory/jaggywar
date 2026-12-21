@@ -123,10 +123,17 @@ docker run --rm --init --platform linux/amd64 \
 code=$?
 set -e
 
-name=error
-if [ "$code" -eq 0 ]; then
-    name=pass
-fi
+case "$code" in
+    0) name=pass ;;
+    2) name=usage ;;
+    3) name=wrong-core-digest ;;
+    4) name=wrong-content ;;
+    5) name=blank-frame ;;
+    6) name=stale-frame ;;
+    7) name=missing-input ;;
+    8) name=hang ;;
+    *) name=error; code=1 ;;
+esac
 if [ -d "$work/run/cases" ]; then
     cp -R "$work/run/cases" "$output/" 2>/dev/null || true
 fi

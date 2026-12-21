@@ -2,8 +2,12 @@
 """Installed-route checker for the public input fixture.
 
 Runs the fixture through the pinned RetroArch and compares the native 160x120
-screenshots. Diagnostics go to stderr; the host entry (run.sh) prints the
-single `outcome:` line and owns the exit-code contract.
+screenshots for neutral, A, Left and Right. Diagnostics go to stderr; the host
+entry (run.sh) prints the single `outcome:` line and owns the exit-code
+contract:
+
+    pass 0, usage 2, wrong-core-digest 3, wrong-content 4, blank-frame 5,
+    stale-frame 6, missing-input 7, hang 8, error 1
 
 The observable is the frame, because JGD1 content logs no checkpoint lines.
 """
@@ -22,6 +26,16 @@ from time import monotonic, sleep
 WIDTH = 160
 HEIGHT = 120
 NEUTRAL_MARKER_X = 8
+
+PASS = 0
+ERROR = 1
+USAGE = 2
+WRONG_CORE = 3
+WRONG_CONTENT = 4
+BLANK = 5
+STALE = 6
+MISSING = 7
+HANG = 8
 
 
 def digest(data):
@@ -84,7 +98,17 @@ def window(name="RetroArch"):
 
 
 def decode_png(path):
-    result = command("convert", str(path), "-depth", "8", "rgb:-")
+    size = command("identify", "-format", "%w %h", str(path))
+    width, height = (int(value) for value in size.stdout.split())
+    if (width, height) != (WIDTH, HEIGHT):
+        # The software GL path can ignore the native frame cache. Fall back to
+        # the documented downscale so the comparison still sees 160x120.
+        print(f"native screenshot is {width}x{height}; using downscale fallback",
+              file=sys.stderr)
+        result = command("convert", str(path), "-sample", "160x120!",
+                         "-depth", "8", "rgb:-")
+    else:
+        result = command("convert", str(path), "-depth", "8", "rgb:-")
     data = result.stdout
     if len(data) != WIDTH * HEIGHT * 3:
         raise RuntimeError("screenshot did not decode to 160x120 RGB")
@@ -100,6 +124,25 @@ def marker_x(frame):
     xs = [x for y in range(HEIGHT) for x in range(WIDTH)
           if is_cyan(frame[3 * (y * WIDTH + x):3 * (y * WIDTH + x) + 3])]
     return min(xs) if xs else None
+
+
+def is_uniform(frame):
+    return frame == frame[:3] * (WIDTH * HEIGHT)
+
+
+def classify(expected, frame, previous_frame, previous_expected):
+    """Return None when the frame matches, else the documented outcome code."""
+    if is_uniform(frame):
+        return BLANK
+    x = marker_x(frame)
+    if x == expected:
+        return None
+    if (previous_frame is not None and frame == previous_frame
+            and previous_expected != expected):
+        return STALE
+    if expected != NEUTRAL_MARKER_X and x == NEUTRAL_MARKER_X:
+        return MISSING
+    return ERROR
 
 
 def read_scenario(path):
@@ -131,9 +174,9 @@ audio_driver = "null"
 '''
 
 
-def run_case(case, run_root, retroarch, core, fixture):
+def run_case(case, launch, run_root, retroarch, core, fixture):
     name, key, _ = case
-    base = Path(run_root) / "cases" / name
+    base = Path(run_root) / "cases" / name / str(launch)
     for sub in ("home", "config", "data", "system", "save", "screens"):
         (base / sub).mkdir(parents=True, exist_ok=True)
     config = base / "config.cfg"
@@ -166,6 +209,52 @@ def run_case(case, run_root, retroarch, core, fixture):
     return decode_png(shot)
 
 
+def check(args):
+    if not args.scenario.is_file():
+        print("scenario is missing", file=sys.stderr)
+        return USAGE
+    if not args.core.is_file():
+        print("core is missing", file=sys.stderr)
+        return WRONG_CORE
+    if not args.fixture.is_file():
+        print("content is missing", file=sys.stderr)
+        return WRONG_CONTENT
+    if file_digest(args.core) != args.expected_core_sha:
+        print("core digest mismatch", file=sys.stderr)
+        return WRONG_CORE
+    if file_digest(args.fixture) != args.expected_fixture_sha:
+        print("content digest mismatch", file=sys.stderr)
+        return WRONG_CONTENT
+    try:
+        cases = read_scenario(args.scenario)
+    except RuntimeError as error:
+        print(error, file=sys.stderr)
+        return USAGE
+
+    frames = {}
+    for case in cases:
+        first = run_case(case, 1, args.run_root, args.retroarch, args.core,
+                         args.fixture)
+        second = run_case(case, 2, args.run_root, args.retroarch, args.core,
+                          args.fixture)
+        if first != second:
+            print(f"{case[0]} frames differ between repeated runs", file=sys.stderr)
+            return ERROR
+        frames[case[0]] = first
+
+    previous_frame = None
+    previous_expected = None
+    for name, _, expected in cases:
+        outcome = classify(expected, frames[name], previous_frame, previous_expected)
+        if outcome is not None:
+            print(f"{name} frame did not match its expected marker x={expected}",
+                  file=sys.stderr)
+            return outcome
+        previous_frame = frames[name]
+        previous_expected = expected
+    return PASS
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--run-root", type=Path, required=True)
@@ -178,40 +267,13 @@ def main():
     args = parser.parse_args()
 
     try:
-        if file_digest(args.core) != args.expected_core_sha:
-            print("core digest mismatch", file=sys.stderr)
-            return 3
-        if file_digest(args.fixture) != args.expected_fixture_sha:
-            print("content digest mismatch", file=sys.stderr)
-            return 4
-        cases = read_scenario(args.scenario)
-        expected = {name: marker for name, _, marker in cases}
-        frames = {}
-        for case in cases:
-            frames[case[0]] = run_case(case, args.run_root, args.retroarch,
-                                       args.core, args.fixture)
-        if "neutral" not in frames or "a" not in frames:
-            print("scenario needs neutral and a cases", file=sys.stderr)
-            return 2
-        if frames["neutral"] == frames["a"]:
-            print("neutral and A frames are identical", file=sys.stderr)
-            return 7
-        neutral_x = marker_x(frames["neutral"])
-        a_x = marker_x(frames["a"])
-        if neutral_x != expected["neutral"]:
-            print(f"neutral marker at {neutral_x}, expected {expected['neutral']}",
-                  file=sys.stderr)
-            return 1
-        if a_x != expected["a"]:
-            print(f"A marker at {a_x}, expected {expected['a']}", file=sys.stderr)
-            return 1
+        return check(args)
     except TimeoutError as error:
         print(error, file=sys.stderr)
-        return 8
+        return HANG
     except Exception as error:  # noqa: BLE001 - one outcome per path
         print(f"check error: {error}", file=sys.stderr)
-        return 1
-    return 0
+        return ERROR
 
 
 if __name__ == "__main__":

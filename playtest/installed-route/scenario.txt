@@ -6,3 +6,5 @@
 # documented geometry, not private content.
 neutral - 8
 a x 24
+left Left 40
+right Right 72
