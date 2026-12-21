@@ -66,7 +66,10 @@ def digest_outcome(path, expected, code):
 
 
 def command(*args, check=True):
-    return subprocess.run(args, capture_output=True, check=check, timeout=20)
+    try:
+        return subprocess.run(args, capture_output=True, check=check, timeout=20)
+    except subprocess.TimeoutExpired as error:
+        raise TimeoutError(f"command timed out: {args[0]}") from error
 
 
 def wait_until(check, message, seconds=20):
@@ -165,7 +168,14 @@ def read_scenario(path):
             if len(fields) != 3:
                 raise RuntimeError(f"Malformed scenario line: {line!r}")
             name, key, marker = fields
-            cases.append((name, None if key == "-" else key, int(marker)))
+            if not all(character.isalnum() or character in "_-"
+                       for character in name):
+                raise RuntimeError(f"Unsafe scenario case name: {name!r}")
+            try:
+                marker_x = int(marker)
+            except ValueError:
+                raise RuntimeError(f"Malformed scenario marker: {marker!r}")
+            cases.append((name, None if key == "-" else key, marker_x))
     if not cases:
         raise RuntimeError("Scenario is empty")
     return cases
@@ -176,8 +186,8 @@ video_smooth = "false"
 config_save_on_exit = "false"
 input_driver = "x"
 input_player1_a = "x"
-input_player1_left = "Left"
-input_player1_right = "Right"
+input_player1_left = "left"
+input_player1_right = "right"
 video_fullscreen = "false"
 audio_driver = "null"
 '''
@@ -210,9 +220,11 @@ def run_case(case, launch, run_root, retroarch, core, fixture):
         except subprocess.TimeoutExpired:
             raise TimeoutError("RetroArch did not exit")
         if key:
-            identifier = window()
-            if identifier:
-                command("xdotool", "keyup", key, check=False)
+            # XTEST key state is global to the X server and needs no window, so
+            # release the key unconditionally even after the window is gone.
+            command("xdotool", "keyup", key, check=False)
+        if process.returncode != 0:
+            raise RuntimeError(f"frontend exited {process.returncode}")
     if not shot.is_file():
         raise TimeoutError("RetroArch did not write the native screenshot")
     return decode_png(shot)

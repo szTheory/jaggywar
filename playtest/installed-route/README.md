@@ -34,7 +34,8 @@ sh playtest/installed-route/run.sh COMMIT CACHE_DIR OUTPUT_DIR
 sh playtest/installed-route/run.sh --self-test
 ```
 
-`COMMIT` is any revision; `HEAD` is typical. `CACHE_DIR` keeps the RetroArch
+`COMMIT` is any revision reachable from the cloned repository's refs; `HEAD` is
+typical. `CACHE_DIR` keeps the RetroArch
 download between runs. `OUTPUT_DIR` must be empty or absent and receives
 `summary.txt` and the per-case screenshots. Use a distinct output directory per
 run so concurrent runs do not collide.
@@ -92,7 +93,8 @@ writable run directory. It never mounts the source tree, `.local/` or
 
 ## Image hygiene
 
-The route builds no image. It reuses `jaggywar-frontend-check:latest`, tags it
+The route reuses the cached `jaggywar-frontend-check:latest` image and builds a
+per-run tag only when that cached image is absent. It tags it
 per run as `jaggywar-installed-route:<commit>-<pid>` (or `self-test-<pid>`),
 and removes only that tag on exit, so the cached image is preserved. Every
 container runs with `--rm`, so no stopped containers are left behind. Any
