@@ -84,5 +84,11 @@ control(metric-definition docs/reproducible-evidence.md
   "\"Last completed run\" is the highest run index the replay finished."
   "\"Last completed run\" is the highest run index the replay reached."
   "reproducible-evidence.md")
+# A guest-field marker is compared to a bare run index, so the unlike-unit
+# change detector fails.
+control(metric-unlike-units docs/reproducible-evidence.md
+  "both are beyond the estimated guest field 591 for the last completed run"
+  "both are beyond the last completed run (222)"
+  "a guest-field marker is compared to a bare run index")
 
 message(STATUS "JW_EVIDENCE_GATE: ${control_count} controls ran")

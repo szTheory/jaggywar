@@ -204,9 +204,9 @@ instruction form after one replay and no fixed stops, within its 12-stop /
 40-replay ceiling; the next access the emulator does not model is that 68000
 instruction form. The same
 image's title marker is near guest field 1838 and its playable marker is at
-guest field 3060; both are beyond the last completed run (222). Neither marker
-is reached, and this page makes
-no title-screen or playable claim.
+guest field 3060; both are beyond the estimated guest field 591 for the last
+completed run. Neither marker is reached, and this page makes no title-screen
+or playable claim.
 
 One run is a 131,072-tick work budget, not a guest field. At the measured 2.66
 guest fields per run (266 fields over 100 runs on the deterministic NTSC handoff

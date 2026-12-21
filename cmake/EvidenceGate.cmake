@@ -453,9 +453,21 @@ function(check_metric_terms root)
     endif()
   endforeach()
 
+  # The public progress prose compares like units: a guest-field marker is never
+  # compared to a bare run index such as "beyond the last completed run (222)".
+  # This is a change detector over the wording, independent of the figures.
+  string(REGEX MATCHALL "beyond the last completed run [(][0-9]+[)]" unlike_evidence "${evidence}")
+  if(NOT "${unlike_evidence}" STREQUAL "")
+    list(APPEND failures "docs/reproducible-evidence.md: a guest-field marker is compared to a bare run index")
+  endif()
+  string(REGEX MATCHALL "beyond the last completed run [(][0-9]+[)]" unlike_page "${page}")
+  if(NOT "${unlike_page}" STREQUAL "")
+    list(APPEND failures "docs/supported.md: a guest-field marker is compared to a bare run index")
+  endif()
+
   if(NOT "${failures}" STREQUAL "")
     string(REPLACE ";" ", " joined "${failures}")
-    message(FATAL_ERROR "JW_EVIDENCE_GATE: the run metric terms are missing: ${joined}")
+    message(FATAL_ERROR "JW_EVIDENCE_GATE: the run metric terms are missing or inconsistent: ${joined}")
   endif()
 endfunction()
 
