@@ -1579,9 +1579,8 @@ install(DIRECTORY docs/ DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/doc/jaggywar CO
 
 # The timeouts above are for uninstrumented builds. jw_cpu_support_set generates
 # the summary and forms once and passes them to every control; the Debug gate run
-# 20261220T222008Z-66b19df27118 (2026-12-20) measured 2 s against its 60 s bound,
-# down from 45 s before the reduction. It has taken 75 s instrumented, which the
-# 3x multiplier below covers.
+# on 2026-12-20 measured 2 s against its 60 s bound, down from 45 s before the
+# reduction. It has taken 75 s instrumented, which the 3x multiplier below covers.
 if(BUILD_TESTING AND JW_ENABLE_SANITIZERS)
   get_property(tests DIRECTORY PROPERTY TESTS)
   foreach(test IN LISTS tests)
