@@ -15,10 +15,12 @@ The observable is the frame, because JGD1 content logs no checkpoint lines.
 import argparse
 import hashlib
 import os
+import shutil
 import signal
 import stat
 import subprocess
 import sys
+import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from time import monotonic, sleep
@@ -54,6 +56,13 @@ def regular_input(path):
 def file_digest(path):
     with regular_input(path) as stream:
         return digest(stream.read())
+
+
+def digest_outcome(path, expected, code):
+    """Return the failure code when the digest differs, else None."""
+    if not Path(path).is_file():
+        return code
+    return None if file_digest(path) == expected else code
 
 
 def command(*args, check=True):
@@ -213,18 +222,15 @@ def check(args):
     if not args.scenario.is_file():
         print("scenario is missing", file=sys.stderr)
         return USAGE
-    if not args.core.is_file():
-        print("core is missing", file=sys.stderr)
-        return WRONG_CORE
-    if not args.fixture.is_file():
-        print("content is missing", file=sys.stderr)
-        return WRONG_CONTENT
-    if file_digest(args.core) != args.expected_core_sha:
-        print("core digest mismatch", file=sys.stderr)
-        return WRONG_CORE
-    if file_digest(args.fixture) != args.expected_fixture_sha:
-        print("content digest mismatch", file=sys.stderr)
-        return WRONG_CONTENT
+    core_outcome = digest_outcome(args.core, args.expected_core_sha, WRONG_CORE)
+    if core_outcome is not None:
+        print("core digest mismatch or missing", file=sys.stderr)
+        return core_outcome
+    content_outcome = digest_outcome(args.fixture, args.expected_fixture_sha,
+                                     WRONG_CONTENT)
+    if content_outcome is not None:
+        print("content digest mismatch or missing", file=sys.stderr)
+        return content_outcome
     try:
         cases = read_scenario(args.scenario)
     except RuntimeError as error:
@@ -255,7 +261,86 @@ def check(args):
     return PASS
 
 
+def make_frame(marker=None, uniform_color=None):
+    """Build a synthetic 160x120 RGB frame for the self-test."""
+    if uniform_color is not None:
+        return bytes(bytes(uniform_color) * (WIDTH * HEIGHT))
+    frame = bytearray(WIDTH * HEIGHT * 3)
+
+    def put(x, y, color):
+        offset = 3 * (y * WIDTH + x)
+        frame[offset:offset + 3] = bytes(color)
+
+    white = (255, 255, 255)
+    for x in range(WIDTH):
+        put(x, 16, white)
+        put(x, 115, white)
+    for y in range(HEIGHT):
+        put(4, y, white)
+        put(155, y, white)
+    if marker is not None:
+        cyan = (0, 255, 255)
+        for y in range(24, 40):
+            for x in range(marker, marker + 16):
+                put(x, y, cyan)
+    return bytes(frame)
+
+
+def self_test():
+    """Inject each fault on a synthetic input and assert its outcome code."""
+    failures = []
+
+    def expect(label, got, want):
+        if got != want:
+            failures.append(f"{label}: got {got}, expected {want}")
+
+    scratch = Path(tempfile.mkdtemp(prefix="jw-installed-route-self-test."))
+    try:
+        core = scratch / "core.bin"
+        core.write_bytes(b"a core")
+        content = scratch / "content.jgd"
+        content.write_bytes(b"some content")
+        expect("wrong core digest",
+               digest_outcome(core, digest(b"another core"), WRONG_CORE),
+               WRONG_CORE)
+        expect("wrong content",
+               digest_outcome(content, digest(b"other content"), WRONG_CONTENT),
+               WRONG_CONTENT)
+        expect("missing core", digest_outcome(scratch / "absent", "0" * 64,
+                                              WRONG_CORE), WRONG_CORE)
+    finally:
+        shutil.rmtree(scratch)
+
+    neutral = make_frame(NEUTRAL_MARKER_X)
+    action = make_frame(24)
+    left = make_frame(40)
+    blank = make_frame(uniform_color=(0, 0, 0))
+    expect("blank frame", classify(24, blank, None, None), BLANK)
+    expect("stale frame", classify(24, neutral, neutral, NEUTRAL_MARKER_X), STALE)
+    expect("missing input",
+           classify(24, make_frame(NEUTRAL_MARKER_X), left, 40), MISSING)
+    expect("correct frame accepted", classify(24, action, None, None), None)
+    expect("neutral frame accepted",
+           classify(NEUTRAL_MARKER_X, neutral, None, None), None)
+    expect("planted-wrong expected marker rejected",
+           classify(40, action, None, None), ERROR)
+
+    try:
+        wait_until(lambda: None, "self-test hang", seconds=0.2)
+        failures.append("hang: the bounded wait did not time out")
+    except TimeoutError:
+        pass
+
+    if failures:
+        for failure in failures:
+            print(f"self-test failed: {failure}", file=sys.stderr)
+        return ERROR
+    return PASS
+
+
 def main():
+    if "--self-test" in sys.argv[1:]:
+        return self_test()
     parser = argparse.ArgumentParser()
     parser.add_argument("--run-root", type=Path, required=True)
     parser.add_argument("--retroarch", type=Path, required=True)

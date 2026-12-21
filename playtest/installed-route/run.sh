@@ -3,10 +3,14 @@
 # digest-checked RetroArch in an isolated container.
 #
 # usage: sh playtest/installed-route/run.sh COMMIT CACHE_DIR OUTPUT_DIR
+#        sh playtest/installed-route/run.sh --self-test
 #
 # Prints exactly one `outcome: NAME` line on stdout and exits with the
-# documented code. Diagnostics go to stderr. The prepare step may use network;
-# the run step has none.
+# documented code:
+#   pass 0, usage 2, wrong-core-digest 3, wrong-content 4, blank-frame 5,
+#   stale-frame 6, missing-input 7, hang 8, error 1
+# Diagnostics go to stderr. The prepare step may use network; the run step has
+# none. The route is optional/CI-ready, not a required CTest or hosted stage.
 set -eu
 unset CDPATH
 
@@ -26,26 +30,31 @@ sha256_file() {
     fi
 }
 
-if [ "$#" -eq 3 ]; then
+if [ "${1-}" = "--self-test" ] && [ "$#" -eq 1 ]; then
+    mode=self-test
+elif [ "$#" -eq 3 ]; then
+    mode=run
     commit_arg=$1
     cache_arg=$2
     output_arg=$3
 else
     echo 'usage: run.sh COMMIT CACHE_DIR OUTPUT_DIR' >&2
+    echo '       run.sh --self-test' >&2
     print_outcome usage 2
 fi
 
-commit=$(git -C "$repository" rev-parse --verify "$commit_arg^{commit}" 2>/dev/null) || {
-    echo "Unknown commit: $commit_arg" >&2
-    print_outcome usage 2
-}
-
-mkdir -p -- "$cache_arg" "$output_arg" 2>/dev/null || print_outcome usage 2
-cache=$(cd -- "$cache_arg" && pwd -P)
-output=$(cd -- "$output_arg" && pwd -P)
-if [ -n "$(ls -A -- "$output")" ]; then
-    echo "Output directory is not empty: $output" >&2
-    print_outcome usage 2
+if [ "$mode" = run ]; then
+    commit=$(git -C "$repository" rev-parse --verify "$commit_arg^{commit}" 2>/dev/null) || {
+        echo "Unknown commit: $commit_arg" >&2
+        print_outcome usage 2
+    }
+    mkdir -p -- "$cache_arg" "$output_arg" 2>/dev/null || print_outcome usage 2
+    cache=$(cd -- "$cache_arg" && pwd -P)
+    output=$(cd -- "$output_arg" && pwd -P)
+    if [ -n "$(ls -A -- "$output")" ]; then
+        echo "Output directory is not empty: $output" >&2
+        print_outcome usage 2
+    fi
 fi
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/jaggywar-installed-route.XXXXXXXX")
@@ -68,9 +77,30 @@ fi
 
 # Tag by project/build for this run. Removing the tag on exit leaves the
 # cached jaggywar-frontend-check:latest image in place.
-commit_short=$(git -C "$repository" rev-parse --short "$commit")
-route_image="jaggywar-installed-route:${commit_short}-$$"
+tag_suffix="self-test-$$"
+if [ "$mode" = run ]; then
+    tag_suffix="$(git -C "$repository" rev-parse --short "$commit")-$$"
+fi
+route_image="jaggywar-installed-route:${tag_suffix}"
 docker tag "$image" "$route_image" >/dev/null 2>&1 || print_outcome error 1
+
+# Self-test: inject each fault on synthetic inputs and prove the checker can
+# fail. It needs no frontend, core or fixture.
+if [ "$mode" = self-test ]; then
+    set +e
+    docker run --rm --platform linux/amd64 --network none --read-only \
+        --cap-drop all --security-opt no-new-privileges \
+        --user "$(id -u):$(id -g)" --tmpfs /tmp:rw,size=64m \
+        -e PYTHONDONTWRITEBYTECODE=1 \
+        -v "$recipe/check.py:/mnt/check.py:ro" \
+        "$route_image" python3 -B /mnt/check.py --self-test >&2
+    code=$?
+    set -e
+    if [ "$code" -eq 0 ]; then
+        print_outcome pass 0
+    fi
+    print_outcome error 1
+fi
 
 # Prepare (network allowed): clone the commit and build the libretro core and
 # the menu_input.jgd fixture as linux/amd64 objects the run container can load.
