@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "milestone": "v0.18",
+  "units": {
+    "run_ticks": 131072,
+    "system_clocks_per_tick": 9,
+    "system_clock_hz": 26590906,
+    "run_seconds": 0.0443628359,
+    "field_basis": "NTSC 59.94 Hz (reference field rate); 131072 ticks x 9 clocks / 26590906 Hz = 0.0443628 s per run",
+    "fields_per_run": 2.66,
+    "fields_measured": 266,
+    "runs_measured": 100,
+    "fields_per_run_source": "jw_run_field_unit"
+  },
+  "native_run": {
+    "last_completed": 222,
+    "last_changed": 231
+  },
+  "guest_field_estimate": {
+    "last_completed": 591,
+    "last_changed": 614,
+    "fields_to_title": 1247,
+    "title_marker": 1838,
+    "playable_marker": 3060,
+    "basis": "native run x measured fields per run, rounded to the nearest guest field"
+  },
+  "prior_projection_digest": "beb54358d22ba85193ee9d2ccb18a95e6afaa720f96b5494db7e40ff8e017cdd",
+  "prior_projection_source": "docs/reproducible-evidence.md#measured-replay-progress as of v0.17",
+  "prior_public_section_digest": "50f362edc5d35adf97ab9fffe16f993959d10f21a3b1948b148c90d3ae2bbcbd",
+  "prior_public_section_source": "docs/reproducible-evidence.md#measured-replay-progress as of v0.18",
+  "next_access": {
+    "class": "dsp_execution_halt",
+    "prose_phrase": "DSP execution/halt-state",
+    "recorded_for": "next milestone",
+    "publishes_address": false
+  },
+  "claims": {
+    "title": false,
+    "playable": false
+  }
+}

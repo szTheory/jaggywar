@@ -133,16 +133,16 @@ clock checks, not physical raster qualification; see the [profile-5 contract](na
 The CPU is partial.
 
 <!-- jw:cpu-summary:begin -->
-The partial CPU decoder accepts 31,718 of the 65,536 opcode words on profiles 2 and 3 (31,715 legal and 3 privileged), 2,733 on profile 1 and 32,279 on profile 4 (32,205 legal and 74 privileged), which is 561 more than profiles 2 and 3.
-The Programmer's Reference Manual defines 14,097 further legal or privileged words for the plain MC68000 that profiles 2 and 3 do not accept; they are unimplemented and fault there, and profile 4 implements 561 of them.
+The partial CPU decoder accepts 31,734 of the 65,536 opcode words on profiles 2 and 3 (31,731 legal and 3 privileged), 2,733 on profile 1 and 32,295 on profile 4 (32,221 legal and 74 privileged), which is 561 more than profiles 2 and 3.
+The Programmer's Reference Manual defines 14,081 further legal or privileged words for the plain MC68000 that profiles 2 and 3 do not accept; they are unimplemented and fault there, and profile 4 implements 561 of them.
 The other 19,721 words are illegal (11,529), line-A (4,096) or line-F (4,096) and fault too on profiles 1 to 3.
 On profiles 1 to 3 every word that is not accepted faults with `JW_FAULT_UNSUPPORTED_OPCODE` and changes nothing but the fault record.
 
 On profile 4 the 11,529 illegal words raise vector 4, the 4,096 line-A words vector 10 and the 4,096 line-F words vector 11, and in user mode each of the 75 privileged words raises vector 8.
-The 13,536 legal or privileged words it does not accept in supervisor mode, RESET among them, still fault with `JW_FAULT_UNSUPPORTED_OPCODE` and change nothing but the fault record.
+The 13,520 legal or privileged words it does not accept in supervisor mode, RESET among them, still fault with `JW_FAULT_UNSUPPORTED_OPCODE` and change nothing but the fault record.
 The 561 words it adds are covered by 35 form rows of `tests/cpu_exceptions.h` besides 7 rows for the exception classes, and each added word matches exactly one form row.
 
-The accepted set is covered by 882 form rows: 85 pairs of `tests/cpu_pairs.h` and 797 further rows, of which 550 carry a pinned corpus case and 458 a hand-derived vector.
+The accepted set is covered by 885 form rows: 86 pairs of `tests/cpu_pairs.h` and 799 further rows, of which 550 carry a pinned corpus case and 460 a hand-derived vector.
 Every accepted word matches a row, every row matches an accepted word, and the classification is the manual-derived table described under Opcode classification in the native contract.
 
 Not-implemented instructions, meaning manual instruction names with at least one legal or privileged word that is not accepted (an instruction listed here may still be partly implemented): ADD, ADDA, ADDI, ANDI to SR, Bcc, CHK, CMP, CMPA, CMPI, CMPM, DBcc, DIVU, EORI to SR, JSR, MOVE, MOVE USP, MOVE from SR, MOVE to SR, MOVEM, MULU, NEG, ORI to SR, PEA, RESET, SUB, SUBA, SUBI, SUBQ, TRAP.
@@ -198,13 +198,23 @@ does not establish.
 ## Measured progress
 
 In the software replay of one reference cartridge image — not confirmed on
-hardware — the emulated machine's last completed field is 222 and its
-last changed field is 231. The v0.17 continuation ends at a non-family 68000
-instruction form after one replay and no fixed stops, within its 12-stop /
-40-replay ceiling; the next access the emulator does not model is that 68000
-instruction form. The same
-image's title marker is near field 1838 and its playable marker is at field
-3060; both are beyond field 222. Neither marker is reached, and this page makes
-no title-screen or playable claim. See
+hardware — the emulated machine's last completed run is 222 and its
+last changed run is 231. The v0.17 continuation ended at a non-family 68000
+instruction form; the v0.18 continuation accepts that form and the measured
+follow-on form, and now stops at a DSP execution/halt-state access the emulator
+does not model. That access class is recorded for the next milestone; no
+address or opcode is published. The same
+image's title marker is near guest field 1838 and its playable marker is at
+guest field 3060; both are beyond the estimated guest field 591 for the last
+completed run. Neither marker is reached, and this page makes no title-screen
+or playable claim.
+
+One run is a 131,072-tick work budget, not a guest field. At the measured 2.66
+guest fields per run (266 fields over 100 runs on the deterministic NTSC handoff
+fixture), the estimate is about guest field 591 for native run 222 and about
+guest field 614 for native run 231; the title marker near guest field 1838 is
+about 1,247 guest fields beyond the last completed run. These are estimates
+derived from the measured ratio, not a renumbering of the run index. See
 [reproducible evidence](reproducible-evidence.md#measured-replay-progress) for
-what the measurement does and does not establish.
+what the measurement does and does not establish, including the reference input
+observations from one reference emulator.

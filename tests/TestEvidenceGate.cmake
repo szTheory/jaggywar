@@ -74,15 +74,48 @@ function(control_append name file bytes expected)
 endfunction()
 
 # The independent native-contract figure drifts from the committed block.
-control(doc-line docs/native-contract.md "32,279" "32,280" "docs/native-contract.md")
+control(doc-line docs/native-contract.md "32,295" "32,296" "docs/native-contract.md")
 # One corpus byte changes, so its SHA-256 no longer matches the recorded row.
 control_append(corpus-byte tests/data/m68000-breadth-1.bin "X" "for tests/data/m68000-breadth-1.bin, but the file is")
 # One pair row is removed, so the row count no longer matches the block.
 control(row-line tests/cpu_pairs.h "    {\"addal An,An\", 0xf1f8, 0xd1c8, 1},\n" "" "row parity")
-# The canonical field-metric definition is mutated, so the term check fails.
+# The canonical run-metric definition is mutated, so the term check fails.
 control(metric-definition docs/reproducible-evidence.md
-  "\"Last completed field\" is the highest field the run finished."
-  "\"Last completed field\" is the highest field the run reached."
+  "\"Last completed run\" is the highest run index the replay finished."
+  "\"Last completed run\" is the highest run index the replay reached."
   "reproducible-evidence.md")
+# A guest-field marker is compared to a bare run index, so the unlike-unit
+# change detector fails.
+control(metric-unlike-units docs/reproducible-evidence.md
+  "both are beyond the estimated guest field 591 for the last completed run"
+  "both are beyond the last completed run (222)"
+  "a guest-field marker is compared to a bare run index")
+# A stale figure in the canonical marked block: 222 -> 223 fails the projection
+# figure check (the changed block also moves the digest, but progress_figure is
+# the named reason under test).
+control(progress-figure docs/reproducible-evidence.md
+  "last completed run is 222" "last completed run is 223"
+  "progress_figure")
+# The block changes inside the marked section without a gated phrase or figure
+# changing, so only the frozen digest catches it.
+control(progress-digest-drift docs/reproducible-evidence.md
+  "does not establish\ncycle accuracy"
+  "does not establish\ncycle fidelity"
+  "progress_section_digest")
+# The frozen digest itself is wrong, so it cannot match the recomputed block.
+control(progress-digest-field docs/progress-projection.json
+  "50f362edc5d35adf97ab9fffe16f993959d10f21a3b1948b148c90d3ae2bbcbd"
+  "0000000000000000000000000000000000000000000000000000000000000000"
+  "progress_section_digest")
+# A true title claim is rejected even though the prose still says otherwise.
+control(progress-claim docs/progress-projection.json
+  "\"title\": false" "\"title\": true"
+  "progress_claim")
+# The run-as-field language is removed from the supported page, so the
+# projection's language requirement fails with its own named reason.
+control(progress-language docs/supported.md
+  "131,072-tick work budget, not a guest field"
+  "131,072-tick work budget, not a field"
+  "progress_language")
 
 message(STATUS "JW_EVIDENCE_GATE: ${control_count} controls ran")

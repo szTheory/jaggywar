@@ -142,7 +142,7 @@ static const struct { uint8_t size, source, destination, a7; } moves[] = {
     {4,EA_DN,EA_DN,0}, {4,EA_AN,EA_DN,1}, {4,EA_IND,EA_DN,1}, {4,EA_POST,EA_DN,1},
     {4,EA_DISP,EA_DN,1}, {4,EA_PCDISP,EA_DN,1}, {4,EA_IMM,EA_DN,0},
     {4,EA_DN,EA_IND,1}, {4,EA_DN,EA_POST,0}, {4,EA_DN,EA_PRE,1}, {4,EA_DN,EA_DISP,1},
-    {4,EA_IMM,EA_POST,1}, {4,EA_IMM,EA_DISP,1}, {4,EA_POST,EA_ABSW,1},
+    {4,EA_IMM,EA_POST,1}, {4,EA_IMM,EA_DISP,1}, {4,EA_POST,EA_ABSW,1}, {4,EA_POST,EA_ABSL,1},
     {4,EA_AN,EA_IND,1}, {4,EA_AN,EA_POST,1}, {4,EA_AN,EA_PRE,1}, {4,EA_AN,EA_DISP,1},
     {4,EA_IND,EA_AN,1}, {4,EA_POST,EA_AN,1}, {4,EA_DISP,EA_AN,1}, {4,EA_INDEX,EA_AN,1}, {4,EA_PCDISP,EA_AN,1},
     {4,EA_DISP,EA_PRE,1}, {4,EA_DISP,EA_DISP,1},
@@ -978,6 +978,18 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
         *address=pc+2;if (!mem_read_extent(m,*address,size)) return -1;
         v=mem_read(m,*address,size);s->pc+=size;
         s->d[r]=(s->d[r]&~mask)|add_extend(s,s->d[r],v,mask);
+    } else if ((op&0xfff8)==0x0440) {
+        /* SUBI.W #imm,Dn (PRM section 4): the 16-bit immediate extension word is
+         * subtracted from the low word of the data register; the upper word is
+         * preserved. X and C are the borrow, N and Z the result, V the signed
+         * overflow. The extension word is read before the register changes, so a
+         * failed read commits nothing. */
+        uint32_t imm;
+        *address=pc+2;
+        if (!mem_read_extent(m,*address,2)) return -1;
+        imm=mem_read(m,*address,2);
+        s->pc+=2;
+        s->d[r]=(s->d[r]&UINT32_C(0xffff0000))|subtract_extend(s,s->d[r],imm,0xffffu);
     } else if ((op&0xfff8)==0x4400 || (op&0xfff8)==0x4480) {
         uint32_t mask=(op&0x80) ? UINT32_MAX : 255u;
         s->d[r]=(s->d[r]&~mask)|subtract_extend(s,0,s->d[r],mask);

@@ -178,7 +178,7 @@ and publication remains an owner decision. External tool notices and obligations
 built `JW_GUEST_CHECKER` executable. The checker receives `IMAGE --check` and
 `IMAGE --expect-wrong`; the latter must execute and reject a deliberately wrong
 expectation with a semantic marker. Metadata IDs are `timed`, `catch`,
-`colorcard`, `bitmap320`, `exceptions` or `arith_ea`; source/hex names match the ID and use the existing `layout.ld`.
+`menu_input`, `colorcard`, `bitmap320`, `exceptions` or `arith_ea`; source/hex names match the ID and use the existing `layout.ld`.
 Required keys cover source/layout/hex SHA256, raw/envelope lengths and SHA256,
 source/asset/image rights and independent oracle provenance. The recipe emits
 `ID.jgd` and `ID-guest-manifest.txt`, with fresh named build/log evidence, actual
@@ -229,6 +229,33 @@ and accounts for remaining work across output yields. Fixed storage limits are
 rules, addresses, masks, renderer, expected output or oracle. Close a live capture
 before loading it again; overflow errors stop capture and never silently drop
 events. Physical presentation remains outside this software evidence.
+
+## Level-based input fixture
+
+[`menu_input.s`](../fixtures/development/menu_input.s) is an original assembly
+fixture for profile 2, `jaggywar-development-direct-load`. Unlike the catch
+game, it keeps no accumulating game state: it samples the public
+JOYSTICK/JOYBUTS matrix once per PIT update, decodes A, Left and Right into a
+checked state word at `0x1204`, erases the previous 16×16 marker and draws a
+cyan marker at `x = 8 + 16*state`, `y = 24`, then publishes exactly one 160×120
+field per PIT update. The state word is `0` neutral, `1` for A, `2` for Left and
+`4` for Right, so the marker sits at `x` 8, 24, 40 and 72 respectively. The
+frame is a function of the currently held input only: holding a control across
+two updates leaves one marker, not two.
+
+`tests/test_menu_input.c` builds an independent `picture(state)` oracle from C
+geometry and the palette rules, then compares every pixel of the captured field
+and the state word for neutral, A, Left and Right, plus the neutral control and
+the repeat-hold case. It also asserts the field index equals the update count
+and that each field tick matches the source-counted schedule
+`170658 + (updates-1)*131072 + (1298 + 10*prev_state + 10*state + active_bits)`,
+so a stale or blank frame cannot pass as an input response. `--limits` reads the
+manifest's link maps and asserts the half-open extents declared in
+[`menu_input.cmake`](../fixtures/development/menu_input.cmake); the recorded
+route pins the source/hex/raw/envelope identities instead. `--expect-wrong`
+perturbs one expected marker pixel and must exit 1 with the
+`JW_GUEST_SEMANTIC_MISMATCH` marker. This fixture makes no title, playable or
+physical-timing claim.
 
 ## 320×240 RGB16 guest
 

@@ -125,7 +125,7 @@ with the same fault kind, fault record and unchanged state as before.
 
 ### What it adds
 
-Profile 4 accepts 32,279 of the 65,536 opcode words, 561 more than profiles 2 and
+Profile 4 accepts 32,295 of the 65,536 opcode words, 561 more than profiles 2 and
 3: TRAP #0 to #15 (16 words), CHK.W over the 11 data addressing modes (424),
 MOVE from SR over the 8 data-alterable modes (50), MOVE to SR over the 11 data
 modes besides the immediate form profile 2 already runs (52), MOVE USP in both
@@ -1127,7 +1127,7 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `moveal`: An,An; Dn,An; d16(An),An; d16(PC),An; d8(An,Xn),An; -(An),An; abs.w,An; abs.l,An; d8(PC,Xn),An; #imm,An; (An),An; (An)+,An
 - `moveaw`: #imm,An; Dn,An; An,An; (An),An; (An)+,An; -(An),An; d16(An),An; d8(An,Xn),An; abs.w,An; abs.l,An; d16(PC),An; d8(PC,Xn),An
 - `moveb`: d16(An),(An)+; Dn,d16(An); d8(PC,Xn),Dn; -(An),Dn; d16(An),Dn; Dn,abs.w; Dn,abs.l; #imm,(An); #imm,(An)+; #imm,-(An); #imm,d16(An); #imm,abs.w; #imm,abs.l; abs.w,Dn; abs.l,Dn; d16(PC),Dn; d8(An,Xn),Dn; (An)+,(An)+; Dn,Dn; (An),Dn; (An)+,Dn; #imm,Dn; Dn,(An); Dn,(An)+
-- `movel`: #imm,Dn; #imm,abs.l; (An)+,Dn; (An),Dn; An,(An)+; An,-(An); An,Dn; An,d16(An); Dn,(An); Dn,-(An); Dn,Dn; Dn,abs.l; Dn,d16(An); d16(An),Dn; d16(An),d16(An); (An)+,abs.w; #imm,d16(An); d16(An),-(An); Dn,abs.w; An,abs.w; An,abs.l; #imm,(An); #imm,-(An); #imm,abs.w; (An)+,(An)+; -(An),Dn; d8(An,Xn),Dn; abs.w,Dn; d8(PC,Xn),Dn; #imm,(An)+; An,(An); d16(PC),Dn; Dn,(An)+; abs.l,Dn; (An)+,d16(An)
+- `movel`: #imm,Dn; #imm,abs.l; (An)+,Dn; (An),Dn; An,(An)+; An,-(An); An,Dn; An,d16(An); Dn,(An); Dn,-(An); Dn,Dn; Dn,abs.l; Dn,d16(An); d16(An),Dn; d16(An),d16(An); (An)+,abs.w; #imm,d16(An); d16(An),-(An); Dn,abs.w; An,abs.w; An,abs.l; #imm,(An); #imm,-(An); #imm,abs.w; (An)+,(An)+; -(An),Dn; d8(An,Xn),Dn; abs.w,Dn; d8(PC,Xn),Dn; #imm,(An)+; An,(An); d16(PC),Dn; Dn,(An)+; abs.l,Dn; (An)+,d16(An); (An)+,abs.l
 - `moveml`: (An)+,list; list,-(An); d16(An),regs; regs,d16(An)
 - `moveq`: #imm,Dn
 - `movew`: #imm,SR; Dn,(An)+; Dn,Dn; Dn,abs.l; d16(An),Dn; Dn,d16(An); (An)+,(An)+; -(An),(An)+; #imm,d16(An); Dn,abs.w; An,abs.w; An,abs.l; #imm,(An); #imm,(An)+; #imm,-(An); #imm,abs.w; An,Dn; -(An),Dn; d8(An,Xn),Dn; abs.w,Dn; d16(PC),Dn; d8(PC,Xn),Dn; (An),Dn; (An)+,Dn; #imm,Dn; Dn,(An); #imm,abs.l; abs.l,Dn; Dn,CCR; (An),CCR; (An)+,CCR; -(An),CCR; d16(An),CCR; d8(An,Xn),CCR; abs.W,CCR; abs.L,CCR; d16(PC),CCR; d8(PC,Xn),CCR; #imm,CCR
@@ -1140,6 +1140,7 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `rts`
 - `stop`: #imm
 - `subal`: An,An; Dn,An
+- `subiw`: #imm,Dn
 - `subl`: An,Dn; Dn,Dn; Dn,(An); Dn,(An)+; Dn,-(An); Dn,d16(An); Dn,d8(An,Xn); Dn,abs.W; Dn,abs.L
 - `subql`: #imm,An; #imm,Dn; #q,(An); #q,(An)+; #q,-(An); #q,d16(An); #q,d8(An,Xn); #q,abs.w; #q,abs.l
 - `swap`: Dn

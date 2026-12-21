@@ -84,3 +84,14 @@ commit named in `summary.txt`, and only when it also says `status=passed`.
 The installed check records content, picture and launcher behavior through
 the pinned frontends. See the [playtest guide](STEAM-DECK.md) for physical
 Steam Deck checks and the user-owned ES-DE setup.
+
+## Optional input-responsive route
+
+[`installed-route/`](installed-route/README.md) is a short, optional check that
+runs the public input fixture through the same pinned RetroArch and compares
+its native 160x120 frame for neutral, A, Left and Right. It prints one
+`outcome:` line with a documented exit code, has deliberate fault modes and a
+`--self-test`. It is CI-ready but is not a required CTest or hosted CI stage;
+run it by hand or in an optional/scheduled job. The full public-claims refresh
+is a later close-out.
+

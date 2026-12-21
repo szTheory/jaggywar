@@ -550,6 +550,7 @@ static const breadth_form breadth_forms[] = {
     {"movemw regs,d16(An)", 0xfff8, 0x48a8, 3, "PRM MOVEM; corpus MOVEM.w", FORM_CORPUS | FORM_VECTOR},
     {"moveml regs,d16(An)", 0xfff8, 0x48e8, 3, "PRM MOVEM; corpus MOVEM.l", FORM_CORPUS | FORM_VECTOR},
     {"movel (An)+,d16(An)", 0xf1f8, 0x2158, 2, "PRM MOVE; hand vector", FORM_VECTOR},
+    {"movel (An)+,abs.l", 0xfff8, 0x23d8, 3, "PRM MOVE; measured replay form", FORM_VECTOR},
     /* ADD/SUB Dn,<ea> register-to-memory families, one row per form cell. The
      * source Dn (bits 11-9) and destination register (bits 2-0) fields are free,
      * so each row matches one pinned pair of the arith-ea slice. `addw Dn,(An)+`
@@ -596,6 +597,7 @@ static const breadth_form breadth_forms[] = {
     {"subl Dn,d8(An,Xn)", 0xf1f8, 0x91b0, 2, "PRM SUB; corpus SUB.l+", FORM_CORPUS},
     {"subl Dn,abs.W", 0xf1ff, 0x91b8, 2, "PRM SUB; corpus SUB.l+", FORM_CORPUS},
     {"subl Dn,abs.L", 0xf1ff, 0x91b9, 3, "PRM SUB; corpus SUB.l+", FORM_CORPUS},
+    {"subiw #imm,Dn", 0xfff8, 0x0440, 2, "PRM SUBI; measured replay form", FORM_VECTOR},
     {"bplw", 0xffff, 0x6a00, 2, "PRM Bcc; 16-bit displacement hand vector", FORM_VECTOR},
     {"bmiw", 0xffff, 0x6b00, 2, "PRM Bcc; 16-bit displacement hand vector", FORM_VECTOR},
     {"subb d16(An),Dn", 0xf1f8, 0x9028, 2, "PRM SUB; hand vector", FORM_VECTOR},

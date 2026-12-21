@@ -1072,6 +1072,11 @@ static const row rows[] = {
     {.name = "suba.l A7,A7", .diagnostic = OPCODE,
      .words = {0x9fcf}, .sr = 0x2700, .sr_after = 0x2700, .pc_after = 0x1002,
      .regs_after = {{A7, 0}}},
+    /* SUBI.W #imm,Dn, PRM section 4: the word immediate is subtracted from the
+     * low word and the upper word is preserved; X and C are the borrow. */
+    {.name = "subi.w #5,D3 borrows and sets X and C", .diagnostic = OPCODE,
+     .words = {0x0443, 0x0005}, .sr = 0x2700, .sr_after = 0x2719, .pc_after = 0x1004,
+     .regs_after = {{D3, 0x0000fffe}}},
     /* CMP, CMPA and CMPI, PRM section 4: NZVC only; X is kept. */
     {.name = "cmp.l A7,D0", .diagnostic = OPCODE,
      .words = {0xb08f}, .sr = 0x271f, .sr_after = 0x2710, .pc_after = 0x1002},
@@ -1378,6 +1383,8 @@ static const failure failures[] = {
      .fault = JW_FAULT_ADDRESS, .address = 0x1801},
     {.name = "lea abs.w whose extension word is outside RAM", .words = {0x43f8}, .pc = 0x1ffffe,
      .fault = JW_FAULT_ADDRESS, .address = 0x200000},
+    {.name = "subi.w whose extension word is outside RAM", .words = {0x0440}, .pc = 0x1ffffe,
+     .fault = JW_FAULT_ADDRESS, .address = 0x200000},
     {.name = "movem push below address zero", .words = {0x48e7, 0xe000}, .regs = {{A7, 8}},
      .fault = JW_FAULT_ADDRESS, .address = 0xfffffffc},
     {.name = "movem pop past the end of RAM", .words = {0x4cd8, 0x0007}, .regs = {{A0, 0x1ffff8}},
@@ -1492,7 +1499,7 @@ int main(int argc, char **argv)
     int drop_extra = argc == 2 && !strcmp(argv[1], "--drop-extra");
     int extra_covered[BASELINE_EXTRAS] = {0};
     CHECK(argc == 1 || expect_wrong || drop_pair || drop_extra);
-    CHECK(PAIRS == 85);
+    CHECK(PAIRS == 86);
     CHECK(other && jw_machine_create(&config, &m) == JW_OK);
     /* Appended to jw_fault, so the earlier values keep their numbers. */
     CHECK(JW_FAULT_DEVICE == 4 && JW_FAULT_DIVIDE_BY_ZERO == 5);

@@ -486,6 +486,7 @@ canonical run. Prepared CI is not a hosted-run result; physical Jaguar,
 hardware keyboard/heard sound/compositor scanout/subjective quality, retail/
 general compatibility and other hosts remain unqualified.
 
+<!-- jw:measured-progress:begin -->
 ## Measured replay progress
 
 A bounded software replay of one reference cartridge image runs in a container
@@ -493,19 +494,38 @@ with no network and fixed inputs. It measures how far the emulated machine gets;
 it is a software result, not confirmed on hardware, and it does not establish
 cycle accuracy.
 
-The replay's last completed field is 222 and its last changed field is 231. The
-v0.17 continuation ends at a non-family 68000 instruction form after one replay
-and no fixed stops, within its 12-stop / 40-replay ceiling; the next access the
-emulator does not model is that 68000 instruction form. The same image's title
-marker is near field 1838 and its playable marker is at field 3060; both are
-beyond field 222, so no title-screen or playable claim is made.
+The replay's last completed run is 222 and its last changed run is 231. The
+v0.17 continuation ended at a non-family 68000 instruction form. The v0.18
+continuation accepts that form and the measured follow-on form, and now stops
+at a DSP execution/halt-state access the emulator does not model, within its
+20-stop / 60-replay ceiling; that access class is recorded for the next
+milestone and no address or opcode is published. The same image's title
+marker is near guest field 1838 and its playable marker is at guest field 3060;
+both are beyond the estimated guest field 591 for the last completed run, so no
+title-screen or playable claim is made.
 
-The two terms are not interchangeable: the last completed field is the visible
-progress record, and the last changed field names where the stop occurred.
+One run is a 131,072-tick work budget, not a guest field. The measured basis is
+the projection's fields-per-run ratio over 100 runs on the deterministic NTSC
+handoff fixture, 2.66 guest fields per run. Applying that ratio to the native
+run indices gives an estimate, not a renumbering: native run 222 is about guest
+field 591 and native run 231 is about guest field 614. The title marker near
+guest field 1838 is about 1,247 guest fields beyond the last completed run.
+These figures are estimates derived from the measured ratio; a run is never
+subtracted from a guest field.
 
-- "Last completed field" is the highest field the run finished.
-- "Last changed field" is the field whose state changed before the stop, entered but not completed.
+The two terms are not interchangeable: the last completed run is the visible
+progress record, and the last changed run names where the stop occurred.
+
+- "Last completed run" is the highest run index the replay finished.
+- "Last changed run" is the run whose state changed before the stop, entered but not completed.
+
+The reference observations, from one reference emulator and not independent
+validation: A and B advance both probed screens; C advances screen 2; Option and
+Pause advance neither; Up and Down were not tried. The title marker is a
+frame-similarity marker, not a semantic menu, and the playable landmark's check
+was changed after seeing data.
 
 The private end record names the exact access; the public statement carries only
-its class and the furthest field. Replay and stop counts are derived from the run
+its class and the furthest completed run. Replay and stop counts are derived from the run
 ledger, not hand-written.
+<!-- jw:measured-progress:end -->

@@ -1,0 +1,10 @@
+# Installed-route scenario. One case per line: name key marker_x
+#
+# key '-' means no key is held. marker_x is the expected left edge of the
+# 16x16 cyan marker: the fixture draws it at x = 8 + 16*state, where state is
+# 0 (neutral), 1 (A), 2 (Left) or 4 (Right). The values are the fixture's
+# documented geometry, not private content.
+neutral - 8
+a x 24
+left Left 40
+right Right 72

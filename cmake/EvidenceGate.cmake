@@ -423,7 +423,7 @@ function(check_row_parity root)
   endif()
 endfunction()
 
-# The canonical field-metric terms are defined once in
+# The canonical run-metric terms are defined once in
 # docs/reproducible-evidence.md#measured-replay-progress, and docs/supported.md
 # uses both terms and keeps the pointer to that section. A missing canonical
 # phrase or public term fails naming the document and term, so the public and
@@ -432,8 +432,8 @@ function(check_metric_terms root)
   set(failures "")
   read_file("${root}" docs/reproducible-evidence.md evidence)
   set(definitions
-      "\"Last completed field\" is the highest field the run finished."
-      "\"Last changed field\" is the field whose state changed before the stop, entered but not completed.")
+      "\"Last completed run\" is the highest run index the replay finished."
+      "\"Last changed run\" is the run whose state changed before the stop, entered but not completed.")
   foreach(definition IN LISTS definitions)
     string(FIND "${evidence}" "${definition}" at)
     if(at EQUAL -1)
@@ -443,8 +443,8 @@ function(check_metric_terms root)
 
   read_file("${root}" docs/supported.md page)
   set(terms
-      "last completed field"
-      "last changed field"
+      "last completed run"
+      "last changed run"
       "reproducible-evidence.md#measured-replay-progress")
   foreach(term IN LISTS terms)
     string(FIND "${page}" "${term}" at)
@@ -453,9 +453,369 @@ function(check_metric_terms root)
     endif()
   endforeach()
 
+  # The public progress prose compares like units: a guest-field marker is never
+  # compared to a bare run index such as "beyond the last completed run (222)".
+  # This is a change detector over the wording, independent of the figures.
+  string(REGEX MATCHALL "beyond the last completed run [(][0-9]+[)]" unlike_evidence "${evidence}")
+  if(NOT "${unlike_evidence}" STREQUAL "")
+    list(APPEND failures "docs/reproducible-evidence.md: a guest-field marker is compared to a bare run index")
+  endif()
+  string(REGEX MATCHALL "beyond the last completed run [(][0-9]+[)]" unlike_page "${page}")
+  if(NOT "${unlike_page}" STREQUAL "")
+    list(APPEND failures "docs/supported.md: a guest-field marker is compared to a bare run index")
+  endif()
+
   if(NOT "${failures}" STREQUAL "")
     string(REPLACE ";" ", " joined "${failures}")
-    message(FATAL_ERROR "JW_EVIDENCE_GATE: the field metric terms are missing: ${joined}")
+    message(FATAL_ERROR "JW_EVIDENCE_GATE: the run metric terms are missing or inconsistent: ${joined}")
+  endif()
+endfunction()
+
+# GET a projection field, recording "progress_projection <field>" when the read
+# fails so a malformed or missing field never passes vacuously. The remaining
+# arguments are the JSON path.
+function(progress_projection_get out json reason)
+  string(JSON value ERROR_VARIABLE error GET "${json}" ${ARGN})
+  if(error)
+    list(APPEND failures "docs/progress-projection.json: progress_projection ${reason}")
+    set(failures "${failures}" PARENT_SCOPE)
+    set(${out} "" PARENT_SCOPE)
+    return()
+  endif()
+  set(${out} "${value}" PARENT_SCOPE)
+endfunction()
+
+# TYPE a projection node, recording the same named failure when it is absent.
+function(progress_projection_type out json reason)
+  string(JSON type ERROR_VARIABLE error TYPE "${json}" ${ARGN})
+  if(error)
+    list(APPEND failures "docs/progress-projection.json: progress_projection ${reason}")
+    set(failures "${failures}" PARENT_SCOPE)
+    set(${out} "" PARENT_SCOPE)
+    return()
+  endif()
+  set(${out} "${type}" PARENT_SCOPE)
+endfunction()
+
+# Compare one integer capture in a flattened document to a projection value.
+# Every occurrence is checked, so a second stale figure appended to the same
+# document cannot pass on the strength of the first one.
+function(progress_expect_figure flat document pattern label expected)
+  string(REGEX MATCHALL "${pattern}" wholes "${flat}")
+  if("${wholes}" STREQUAL "")
+    list(APPEND failures "${document}: progress_figure ${label} (missing)")
+    set(failures "${failures}" PARENT_SCOPE)
+    return()
+  endif()
+  foreach(whole IN LISTS wholes)
+    string(REGEX MATCH "${pattern}" _ "${whole}")
+    string(REPLACE "," "" shown "${CMAKE_MATCH_1}")
+    if(NOT "${shown}" STREQUAL "${expected}")
+      list(APPEND failures "${document}: progress_figure ${label}")
+      set(failures "${failures}" PARENT_SCOPE)
+      return()
+    endif()
+  endforeach()
+endfunction()
+
+# Compare a rendered two-decimal ratio to the measured fields/runs ratio, using
+# the same integer-hundredths arithmetic as tests/TestRunFieldUnit.cmake.
+function(progress_expect_ratio flat document pattern label fields_measured runs_measured)
+  if(NOT "${fields_measured}" MATCHES "^[0-9]+$" OR
+     NOT "${runs_measured}" MATCHES "^[0-9]+$" OR
+     "${runs_measured}" EQUAL 0)
+    list(APPEND failures "${document}: progress_figure ${label} (measurement)")
+    set(failures "${failures}" PARENT_SCOPE)
+    return()
+  endif()
+  string(REGEX MATCHALL "${pattern}" wholes "${flat}")
+  if("${wholes}" STREQUAL "")
+    list(APPEND failures "${document}: progress_figure ${label} (missing)")
+    set(failures "${failures}" PARENT_SCOPE)
+    return()
+  endif()
+  foreach(whole IN LISTS wholes)
+    string(REGEX MATCH "${pattern}" _ "${whole}")
+    set(shown_ratio "${CMAKE_MATCH_1}")
+    string(REGEX MATCH "^([0-9]+)[.]([0-9][0-9])$" parts "${shown_ratio}")
+    if("${parts}" STREQUAL "")
+      list(APPEND failures "${document}: progress_figure ${label}")
+      set(failures "${failures}" PARENT_SCOPE)
+      return()
+    endif()
+    set(ratio_whole "${CMAKE_MATCH_1}")
+    set(ratio_frac "${CMAKE_MATCH_2}0")
+    string(SUBSTRING "${ratio_frac}" 0 3 ratio_milli)
+    math(EXPR shown_hundredths "(${ratio_whole} * 1000 + ${ratio_milli} + 5) / 10")
+    math(EXPR expected_hundredths
+      "(${fields_measured} * 100 + ${runs_measured} / 2) / ${runs_measured}")
+    if(NOT shown_hundredths EQUAL expected_hundredths)
+      list(APPEND failures "${document}: progress_figure ${label}")
+      set(failures "${failures}" PARENT_SCOPE)
+      return()
+    endif()
+  endforeach()
+endfunction()
+
+# Require a language phrase in a flattened document.
+function(progress_expect_phrase flat document phrase)
+  string(FIND "${flat}" "${phrase}" at)
+  if(at EQUAL -1)
+    list(APPEND failures "${document}: progress_language ${phrase}")
+    set(failures "${failures}" PARENT_SCOPE)
+  endif()
+endfunction()
+
+# The public measured-progress prose is checked against the tracked projection,
+# never the private end record. The marked jw:measured-progress block is the
+# canonical record: its normalized SHA-256 is compared to the frozen
+# prior_public_section_digest, and every figure and language phrase in the block
+# and in docs/supported.md's ## Measured progress section is compared to a
+# projection field. Expected values come from the projection, never a literal.
+function(check_progress_projection root)
+  set(failures "")
+  read_file("${root}" docs/progress-projection.json json)
+
+  progress_projection_get(schema "${json}" schema schema)
+  if(NOT "${schema}" STREQUAL "1")
+    list(APPEND failures "docs/progress-projection.json: progress_projection schema")
+  endif()
+
+  progress_projection_get(expected_digest "${json}" prior_public_section_digest
+    prior_public_section_digest)
+  string(LENGTH "${expected_digest}" digest_length)
+  string(REGEX MATCH "^[0-9a-f]+$" digest_hex "${expected_digest}")
+  if(NOT digest_length EQUAL 64 OR NOT "${digest_hex}" STREQUAL "${expected_digest}")
+    list(APPEND failures "docs/progress-projection.json: progress_projection prior_public_section_digest")
+  endif()
+
+  progress_projection_get(public_source "${json}" prior_public_section_source
+    prior_public_section_source)
+  string(FIND "${public_source}" "reproducible-evidence.md#measured-replay-progress" source_at)
+  if("${public_source}" STREQUAL "" OR source_at EQUAL -1)
+    list(APPEND failures "docs/progress-projection.json: progress_projection prior_public_section_source")
+  endif()
+
+  progress_projection_type(next_type "${json}" next_access next_access)
+  if(NOT "${next_type}" STREQUAL "OBJECT")
+    list(APPEND failures "docs/progress-projection.json: progress_projection next_access")
+    set(next_phrase "")
+  else()
+    progress_projection_get(next_class "${json}" "next_access.class" next_access class)
+    progress_projection_get(next_phrase "${json}" "next_access.prose_phrase" next_access prose_phrase)
+    progress_projection_get(next_recorded "${json}" "next_access.recorded_for" next_access recorded_for)
+    foreach(entry
+        "class|${next_class}"
+        "prose_phrase|${next_phrase}"
+        "recorded_for|${next_recorded}")
+      string(REPLACE "|" ";" parts "${entry}")
+      list(GET parts 0 name)
+      list(GET parts 1 value)
+      if("${value}" STREQUAL "")
+        list(APPEND failures "docs/progress-projection.json: progress_projection next_access.${name}")
+      endif()
+    endforeach()
+    progress_projection_type(publish_type "${json}" "next_access.publishes_address"
+      next_access publishes_address)
+    if(NOT "${publish_type}" STREQUAL "BOOLEAN")
+      list(APPEND failures "docs/progress-projection.json: progress_projection next_access.publishes_address")
+    else()
+      progress_projection_get(publish_value "${json}" "next_access.publishes_address"
+        next_access publishes_address)
+      if(publish_value)
+        list(APPEND failures "docs/progress-projection.json: progress_projection next_access.publishes_address")
+      endif()
+    endif()
+  endif()
+
+  # The figures, read once from the projection so the prose is never compared to
+  # a hard-coded constant.
+  progress_projection_get(native_completed "${json}" "native_run.last_completed"
+    native_run last_completed)
+  progress_projection_get(native_changed "${json}" "native_run.last_changed"
+    native_run last_changed)
+  progress_projection_get(guest_completed "${json}" "guest_field_estimate.last_completed"
+    guest_field_estimate last_completed)
+  progress_projection_get(guest_changed "${json}" "guest_field_estimate.last_changed"
+    guest_field_estimate last_changed)
+  progress_projection_get(title_marker "${json}" "guest_field_estimate.title_marker"
+    guest_field_estimate title_marker)
+  progress_projection_get(playable_marker "${json}" "guest_field_estimate.playable_marker"
+    guest_field_estimate playable_marker)
+  progress_projection_get(fields_to_title "${json}" "guest_field_estimate.fields_to_title"
+    guest_field_estimate fields_to_title)
+  progress_projection_get(run_ticks "${json}" "units.run_ticks" units run_ticks)
+  progress_projection_get(runs_measured "${json}" "units.runs_measured" units runs_measured)
+  progress_projection_get(fields_measured "${json}" "units.fields_measured" units fields_measured)
+
+  # The marked block is the canonical record: hash the raw block, then check the
+  # figures and language on a whitespace-flattened copy (the digest is never over
+  # the flattened copy).
+  read_file("${root}" docs/reproducible-evidence.md evidence)
+  block_of("${evidence}" measured-progress docs/reproducible-evidence.md block)
+  string(SHA256 shown_digest "${block}")
+  if(NOT "${shown_digest}" STREQUAL "${expected_digest}")
+    list(APPEND failures "docs/reproducible-evidence.md: progress_section_digest")
+  endif()
+  string(REGEX REPLACE "[ \t\r\n]+" " " flat_block "${block}")
+
+  progress_expect_figure("${flat_block}" docs/reproducible-evidence.md
+    "last completed run is ([0-9]+)" native_run.last_completed "${native_completed}")
+  progress_expect_figure("${flat_block}" docs/reproducible-evidence.md
+    "last changed run is ([0-9]+)" native_run.last_changed "${native_changed}")
+  progress_expect_figure("${flat_block}" docs/reproducible-evidence.md
+    "title marker near guest field ([0-9]+)" guest_field_estimate.title_marker "${title_marker}")
+  progress_expect_figure("${flat_block}" docs/reproducible-evidence.md
+    "playable marker is at guest field ([0-9]+)" guest_field_estimate.playable_marker "${playable_marker}")
+  progress_expect_figure("${flat_block}" docs/reproducible-evidence.md
+    "about ([0-9,]+) guest fields beyond the last completed run"
+    guest_field_estimate.fields_to_title "${fields_to_title}")
+  progress_expect_figure("${flat_block}" docs/reproducible-evidence.md
+    "over ([0-9]+) runs" units.runs_measured "${runs_measured}")
+  progress_expect_figure("${flat_block}" docs/reproducible-evidence.md
+    "([0-9,]+)-tick work budget" units.run_ticks "${run_ticks}")
+  progress_expect_ratio("${flat_block}" docs/reproducible-evidence.md
+    "([0-9]+[.][0-9][0-9]) guest fields per run" units.fields_per_run
+    "${fields_measured}" "${runs_measured}")
+
+  # Both run/guest-field pairs must be present and agree, so a lost or swapped
+  # sentence fails instead of passing on the one that remains.
+  set(saw_block_completed FALSE)
+  set(saw_block_changed FALSE)
+  string(REGEX MATCHALL "native run ([0-9]+) is about guest field ([0-9]+)" pairs "${flat_block}")
+  foreach(pair IN LISTS pairs)
+    string(REGEX MATCH "native run ([0-9]+) is about guest field ([0-9]+)" whole "${pair}")
+    set(pair_run "${CMAKE_MATCH_1}")
+    set(pair_field "${CMAKE_MATCH_2}")
+    if("${pair_run}" STREQUAL "${native_completed}" AND "${pair_field}" STREQUAL "${guest_completed}")
+      set(saw_block_completed TRUE)
+    elseif("${pair_run}" STREQUAL "${native_changed}" AND "${pair_field}" STREQUAL "${guest_changed}")
+      set(saw_block_changed TRUE)
+    else()
+      list(APPEND failures "docs/reproducible-evidence.md: progress_figure native_run_guest_field")
+    endif()
+  endforeach()
+  if(NOT saw_block_completed)
+    list(APPEND failures "docs/reproducible-evidence.md: progress_figure native_run_guest_field (missing)")
+  endif()
+  if(NOT saw_block_changed)
+    list(APPEND failures "docs/reproducible-evidence.md: progress_figure native_run_guest_field (missing)")
+  endif()
+
+  set(block_phrases
+      "131,072-tick work budget, not a guest field"
+      "These figures are estimates derived from the measured ratio; a run is never subtracted from a guest field."
+      "${next_phrase}"
+      "no address or opcode is published"
+      "no title-screen or playable claim is made")
+  foreach(phrase IN LISTS block_phrases)
+    if(NOT "${phrase}" STREQUAL "")
+      progress_expect_phrase("${flat_block}" docs/reproducible-evidence.md "${phrase}")
+    endif()
+  endforeach()
+
+  # The unmarked ## Measured progress section is compared by figure and language
+  # only; it is not digest-covered.
+  read_file("${root}" docs/supported.md page)
+  string(FIND "${page}" "## Measured progress" section_begin)
+  if(section_begin EQUAL -1)
+    list(APPEND failures "docs/supported.md: progress_language ## Measured progress (missing)")
+  else()
+    string(SUBSTRING "${page}" ${section_begin} -1 section_rest)
+    string(FIND "${section_rest}" "\n## " section_end)
+    if(section_end EQUAL -1)
+      set(section "${section_rest}")
+    else()
+      string(SUBSTRING "${section_rest}" 0 ${section_end} section)
+    endif()
+    string(REGEX REPLACE "[ \t\r\n]+" " " flat_page "${section}")
+
+    progress_expect_figure("${flat_page}" docs/supported.md
+      "last completed run is ([0-9]+)" native_run.last_completed "${native_completed}")
+    progress_expect_figure("${flat_page}" docs/supported.md
+      "last changed run is ([0-9]+)" native_run.last_changed "${native_changed}")
+    progress_expect_figure("${flat_page}" docs/supported.md
+      "title marker is near guest field ([0-9]+)" guest_field_estimate.title_marker "${title_marker}")
+    progress_expect_figure("${flat_page}" docs/supported.md
+      "playable marker is at guest field ([0-9]+)" guest_field_estimate.playable_marker "${playable_marker}")
+    progress_expect_figure("${flat_page}" docs/supported.md
+      "about ([0-9,]+) guest fields beyond the last completed run"
+      guest_field_estimate.fields_to_title "${fields_to_title}")
+    progress_expect_figure("${flat_page}" docs/supported.md
+      "([0-9,]+)-tick work budget" units.run_ticks "${run_ticks}")
+    progress_expect_ratio("${flat_page}" docs/supported.md
+      "measured ([0-9]+[.][0-9][0-9]) guest fields per run" units.fields_per_run
+      "${fields_measured}" "${runs_measured}")
+
+    set(saw_page_completed FALSE)
+    set(saw_page_changed FALSE)
+    string(REGEX MATCHALL "about guest field ([0-9]+) for native run ([0-9]+)" pairs "${flat_page}")
+    foreach(pair IN LISTS pairs)
+      string(REGEX MATCH "about guest field ([0-9]+) for native run ([0-9]+)" whole "${pair}")
+      set(pair_field "${CMAKE_MATCH_1}")
+      set(pair_run "${CMAKE_MATCH_2}")
+      if("${pair_run}" STREQUAL "${native_completed}" AND "${pair_field}" STREQUAL "${guest_completed}")
+        set(saw_page_completed TRUE)
+      elseif("${pair_run}" STREQUAL "${native_changed}" AND "${pair_field}" STREQUAL "${guest_changed}")
+        set(saw_page_changed TRUE)
+      else()
+        list(APPEND failures "docs/supported.md: progress_figure native_run_guest_field")
+      endif()
+    endforeach()
+    if(NOT saw_page_completed)
+      list(APPEND failures "docs/supported.md: progress_figure native_run_guest_field (missing)")
+    endif()
+    if(NOT saw_page_changed)
+      list(APPEND failures "docs/supported.md: progress_figure native_run_guest_field (missing)")
+    endif()
+
+    string(REGEX MATCH "([0-9]+) fields over ([0-9]+) runs" whole "${flat_page}")
+    if("${whole}" STREQUAL "")
+      list(APPEND failures "docs/supported.md: progress_figure units.fields_measured (missing)")
+    else()
+      if(NOT "${CMAKE_MATCH_1}" STREQUAL "${fields_measured}")
+        list(APPEND failures "docs/supported.md: progress_figure units.fields_measured")
+      endif()
+      if(NOT "${CMAKE_MATCH_2}" STREQUAL "${runs_measured}")
+        list(APPEND failures "docs/supported.md: progress_figure units.runs_measured")
+      endif()
+    endif()
+
+    set(page_phrases
+        "131,072-tick work budget, not a guest field"
+        "These are estimates derived from the measured ratio, not a renumbering of the run index."
+        "${next_phrase}"
+        "no address or opcode is published"
+        "makes no title-screen or playable claim")
+    foreach(phrase IN LISTS page_phrases)
+      if(NOT "${phrase}" STREQUAL "")
+        progress_expect_phrase("${flat_page}" docs/supported.md "${phrase}")
+      endif()
+    endforeach()
+  endif()
+
+  # A true claim flag is a claim even if the prose still says otherwise.
+  progress_projection_type(claims_type "${json}" claims claims)
+  if(NOT "${claims_type}" STREQUAL "OBJECT")
+    list(APPEND failures "docs/progress-projection.json: progress_projection claims")
+  else()
+    foreach(claim title playable)
+      progress_projection_type(claim_type "${json}" "claims.${claim}" claims ${claim})
+      if(NOT "${claim_type}" STREQUAL "BOOLEAN")
+        list(APPEND failures "docs/progress-projection.json: progress_projection claims.${claim}")
+      else()
+        progress_projection_get(claim_value "${json}" "claims.${claim}" claims ${claim})
+        # CMake reads a JSON boolean false as OFF; a true claim is truthy.
+        if(claim_value)
+          list(APPEND failures "docs/progress-projection.json: progress_claim ${claim}")
+        endif()
+      endif()
+    endforeach()
+  endif()
+
+  if(NOT "${failures}" STREQUAL "")
+    string(REPLACE ";" ", " joined "${failures}")
+    message(FATAL_ERROR "JW_EVIDENCE_GATE: progress projection disagrees: ${joined}")
   endif()
 endfunction()
 
@@ -467,6 +827,7 @@ function(run_checks root)
   check_corpus_digests("${root}")
   check_row_parity("${root}")
   check_metric_terms("${root}")
+  check_progress_projection("${root}")
 endfunction()
 
 if(JW_MODE STREQUAL "check")
