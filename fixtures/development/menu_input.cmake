@@ -30,6 +30,15 @@ set(JW_MENU_INPUT_SAMPLE_BUTTONS_OFFSET 4)
 set(JW_MENU_INPUT_FIELD_ENABLE_OFFSET 1235)
 set(JW_MENU_INPUT_FIELD_OFFSET 1298)
 set(JW_MENU_INPUT_FIELD_DISABLE_OFFSET 1299)
+# Handler field offset = base + erase step*prev_state + draw step*state + one
+# instruction per active control. Each erase/draw x-loop state step adds its
+# four-instruction loop plus the six-tick xy step (52+3*x/8); the neutral
+# enable lands at 1235 and the field 63 ticks later. Mirrored independently in
+# tests/test_menu_input.c as the source-counted field schedule.
+set(JW_MENU_INPUT_FIELD_OFFSET_BASE 1298)
+set(JW_MENU_INPUT_FIELD_OFFSET_ERASE_PER_STATE 10)
+set(JW_MENU_INPUT_FIELD_OFFSET_DRAW_PER_STATE 10)
+set(JW_MENU_INPUT_FIELD_OFFSET_ACTIVE_BIT 1)
 # Worst case is all three controls held: two rects at x120 cost675 each and the
 # combined decode costs14, so the RTE executes at handler offset1444.
 set(JW_MENU_INPUT_WORST_HANDLER_INSTRUCTIONS 1444)
