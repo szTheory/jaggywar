@@ -195,4 +195,63 @@ endif()
 
 validate_projection("${JW_PROJECTION}" "${measured_runs}" "${measured_fields}")
 math(EXPR measured_scaled "${measured_fields} * 100 / ${measured_runs}")
-message(STATUS "run_field_unit: runs=${measured_runs} fields=${measured_fields} scaled=${measured_scaled}")
+
+# The unmutated projection passes in check mode, so a control failure is the
+# mutation and not the check-mode path.
+execute_process(COMMAND "${CMAKE_COMMAND}"
+    "-DJW_SOURCE_DIR=${JW_SOURCE_DIR}"
+    "-DJW_MODE=check"
+    "-DJW_PROJECTION=${JW_PROJECTION}"
+    "-DJW_EXPECTED_RUNS=${measured_runs}"
+    "-DJW_EXPECTED_FIELDS=${measured_fields}"
+    -P "${CMAKE_CURRENT_LIST_FILE}"
+  RESULT_VARIABLE check_result OUTPUT_QUIET ERROR_VARIABLE check_errors)
+if(NOT check_result STREQUAL "0")
+  message(FATAL_ERROR "run_field_unit: the unmutated projection failed in check mode: ${check_errors}")
+endif()
+
+set(control_count 0)
+# Copy the projection into scratch, apply one string mutation, and require the
+# check-mode run to exit 1 with the run_field_unit: marker and the named reason.
+# A mutation that changes nothing fails the control here.
+function(control name find replace expected)
+  set(root "${JW_TEST_DIR}/run-field-unit/${name}")
+  file(REMOVE_RECURSE "${root}")
+  file(MAKE_DIRECTORY "${root}")
+  file(COPY "${JW_PROJECTION}" DESTINATION "${root}")
+  get_filename_component(copied "${JW_PROJECTION}" NAME)
+  file(READ "${root}/${copied}" before)
+  string(REPLACE "${find}" "${replace}" after "${before}")
+  if(after STREQUAL before)
+    message(FATAL_ERROR "run_field_unit: control ${name} did not change the projection")
+  endif()
+  file(WRITE "${root}/${copied}" "${after}")
+  execute_process(COMMAND "${CMAKE_COMMAND}"
+      "-DJW_SOURCE_DIR=${JW_SOURCE_DIR}"
+      "-DJW_MODE=check"
+      "-DJW_PROJECTION=${root}/${copied}"
+      "-DJW_EXPECTED_RUNS=${measured_runs}"
+      "-DJW_EXPECTED_FIELDS=${measured_fields}"
+      -P "${CMAKE_CURRENT_LIST_FILE}"
+    RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE errors)
+  if(NOT result STREQUAL "1")
+    message(FATAL_ERROR "run_field_unit: control ${name} exited ${result}, expected 1: ${errors}")
+  endif()
+  string(REGEX REPLACE "[ \n\t]+" " " errors "${errors}")
+  string(FIND "${errors}" "run_field_unit:" marker)
+  string(FIND "${errors}" "${expected}" reason)
+  if(marker EQUAL -1 OR reason EQUAL -1)
+    message(FATAL_ERROR "run_field_unit: control ${name} failed without '${expected}': ${errors}")
+  endif()
+  math(EXPR count "${control_count} + 1")
+  set(control_count ${count} PARENT_SCOPE)
+endfunction()
+
+# A run placed in a field slot: the derived guest field becomes the native run.
+control(run_in_field_slot "\"last_completed\": 591" "\"last_completed\": 222"
+  "run_in_field_slot")
+# A run subtracted from a field: 1838 - 222 instead of 1838 - 591.
+control(unlike_units "\"fields_to_title\": 1247" "\"fields_to_title\": 1616"
+  "unlike_units")
+
+message(STATUS "run_field_unit: runs=${measured_runs} fields=${measured_fields} scaled=${measured_scaled} controls=${control_count}")
