@@ -423,7 +423,7 @@ function(check_row_parity root)
   endif()
 endfunction()
 
-# The canonical field-metric terms are defined once in
+# The canonical run-metric terms are defined once in
 # docs/reproducible-evidence.md#measured-replay-progress, and docs/supported.md
 # uses both terms and keeps the pointer to that section. A missing canonical
 # phrase or public term fails naming the document and term, so the public and
@@ -432,8 +432,8 @@ function(check_metric_terms root)
   set(failures "")
   read_file("${root}" docs/reproducible-evidence.md evidence)
   set(definitions
-      "\"Last completed field\" is the highest field the run finished."
-      "\"Last changed field\" is the field whose state changed before the stop, entered but not completed.")
+      "\"Last completed run\" is the highest run index the replay finished."
+      "\"Last changed run\" is the run whose state changed before the stop, entered but not completed.")
   foreach(definition IN LISTS definitions)
     string(FIND "${evidence}" "${definition}" at)
     if(at EQUAL -1)
@@ -443,8 +443,8 @@ function(check_metric_terms root)
 
   read_file("${root}" docs/supported.md page)
   set(terms
-      "last completed field"
-      "last changed field"
+      "last completed run"
+      "last changed run"
       "reproducible-evidence.md#measured-replay-progress")
   foreach(term IN LISTS terms)
     string(FIND "${page}" "${term}" at)
@@ -455,7 +455,7 @@ function(check_metric_terms root)
 
   if(NOT "${failures}" STREQUAL "")
     string(REPLACE ";" ", " joined "${failures}")
-    message(FATAL_ERROR "JW_EVIDENCE_GATE: the field metric terms are missing: ${joined}")
+    message(FATAL_ERROR "JW_EVIDENCE_GATE: the run metric terms are missing: ${joined}")
   endif()
 endfunction()
 
