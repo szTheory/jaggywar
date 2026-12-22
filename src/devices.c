@@ -158,10 +158,15 @@ int jw_devices_writable(const jw_machine *machine,uint32_t address,uint32_t widt
         if(width==2 && address==0xf0002c) return border_open && !(value&0xff00);
         if(width==2 && address==0xf00058) return 1;
         /* The DSP's end, flags, program counter and control registers. The
-         * 68000 may set them only while the DSP is stopped. */
+         * 68000 may set them only while the DSP is stopped, except D_END:
+         * TRM rev. 8 pp.109-110 states no idle condition for that write. The
+         * full 32 bits are stored and the value is checked at the next DSP
+         * fetch (src/dsp.c), so a BIG_INSTR-clear value faults the DSP there,
+         * not this write. */
         if(width==4) {
             const int idle=!machine->dsp.go;
-            if(address==JW_DSP_END_ADDRESS || address==JW_DSP_PC_ADDRESS) return idle;
+            if(address==JW_DSP_END_ADDRESS) return 1;
+            if(address==JW_DSP_PC_ADDRESS) return idle;
             if(address==JW_DSP_FLAGS_ADDRESS) return idle && !value;
             if(address==JW_DSP_CTRL_ADDRESS) return idle && value<=1;
         }

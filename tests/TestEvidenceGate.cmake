@@ -74,7 +74,7 @@ function(control_append name file bytes expected)
 endfunction()
 
 # The independent native-contract figure drifts from the committed block.
-control(doc-line docs/native-contract.md "32,295" "32,296" "docs/native-contract.md")
+control(doc-line docs/native-contract.md "32,359" "32,360" "docs/native-contract.md")
 # One corpus byte changes, so its SHA-256 no longer matches the recorded row.
 control_append(corpus-byte tests/data/m68000-breadth-1.bin "X" "for tests/data/m68000-breadth-1.bin, but the file is")
 # One pair row is removed, so the row count no longer matches the block.
@@ -104,7 +104,7 @@ control(progress-digest-drift docs/reproducible-evidence.md
   "progress_section_digest")
 # The frozen digest itself is wrong, so it cannot match the recomputed block.
 control(progress-digest-field docs/progress-projection.json
-  "50f362edc5d35adf97ab9fffe16f993959d10f21a3b1948b148c90d3ae2bbcbd"
+  "9a26fadda2794113f78d70b6e8abce898377ba1baef722c79bd4ed8061fc0de1"
   "0000000000000000000000000000000000000000000000000000000000000000"
   "progress_section_digest")
 # A true title claim is rejected even though the prose still says otherwise.

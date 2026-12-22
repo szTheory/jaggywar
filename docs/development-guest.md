@@ -305,6 +305,66 @@ tests. The POSIX capture test is not registered on Windows.
 The source, pattern and generated image are original project material for local
 development and testing. They are licensed under Apache-2.0. External tool notices and obligations remain separate.
 
+## DSP lifecycle guest
+
+[`dsp_lifecycle.s`](../fixtures/development/dsp_lifecycle.s) is an original
+assembly guest for profile 5, `jaggywar-development-direct-load-tom`. It loads
+and enters at `0x1000` with supervisor stack `0x200000`. The 68000 loads a short
+DSP program into local RAM, starts the DSP with `D_CTRL=1`, rewrites `D_END`
+while it runs, observes DSPGO through a `D_CTRL` read, waits for the DSP's own
+store of 0 to `D_CTRL` to stop it, rewrites `D_END` and `D_PC` while stopped,
+restarts, and copies ten lifecycle words to main RAM at `0x3000`. The 68000
+never writes `D_CTRL` to stop the DSP. It draws no asset and produces no video
+or audio.
+
+| Input or output | Identity |
+|---|---|
+| Assembly source | `dsp_lifecycle.s`, SHA256 `9df3c3897dca5b2dcd9ac1ff53a12bdeec99c396ae40bea8ef4076c6a9bd0bd1` |
+| Linker layout | `layout.ld`, SHA256 `31d2d8128ed0623ed26f858d4c2d3f29bfafaf733456993c3b93a6265849a582` |
+| Readable payload | `dsp_lifecycle.hex`, SHA256 `eef6447482c14945cd51ffb2c5df67e0a33bd08f06a44c63cef877c0349a0f6d` |
+| Raw payload | 480 bytes, SHA256 `d300931b68c660a0babe37fd5f263758bc0ccda7493debbf08d9709abf62fc6c` |
+| Wrapped envelope | 512 bytes, SHA256 `7cb552c32f0a71d80727d53f3509f70dabc7dc9cf948d1bcddd10f5a9cbeceeb` |
+
+The [spec](../fixtures/development/dsp_lifecycle.cmake) is the authoritative
+record. The oracle is source-counted: the ten words at `0x3000` are
+`0x2001, 1, 0x2001, 0x2000, 1, 2, 1, 0x2001, 2, 1`. The DSP program increments
+a run counter, writes stage 1 before its loop and stage 2 after it, clears and
+then sets a done marker, and stops itself. A loop count of 3000 keeps it running
+past the 68000's mid-run rewrite; each iteration is `SUBQ / JR / NOP`, so the
+two runs stay well inside the checker's 100,000-step cap. The checker
+`tests/test_dsp_lifecycle.c` uses only the public API: `jw_machine_create` with
+the TOM profile, `jw_machine_load`, bounded `jw_machine_advance` chunks and
+`jw_machine_read_ram`. A static source-order proof walks the 68000 code in whole
+instructions and requires exactly three `D_END` writes with a differing mid-run
+value. In source order the guest must write `D_CTRL=1`, read `D_CTRL` (in either
+destination-register form), perform the mid-run rewrite, read `D_CTRL` again,
+and only then reach the `CMPI.L #0x2000` self-stop poll, which places the rewrite
+while the DSP runs; an opcode word in the DSP data region is also rejected. The
+mid-run rewrite is a semantic no-op for this value because BIG_INSTR stays set,
+so the source-order proof is what distinguishes the workload; `--neutral` patches
+the rewrite to NOPs and must be rejected by that proof while its lifecycle words
+still match.
+`--expect-wrong` exits 1 with `JW_GUEST_SEMANTIC_MISMATCH:`.
+
+The recorded route checks the source, layout and hex identities and wraps the
+readable bytes without running an assembler:
+
+```sh
+cmake -S . -B build/guest-recorded -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON
+cmake --build build/guest-recorded
+ctest --test-dir build/guest-recorded --output-on-failure --no-tests=error \
+  -R '^jw_dsp_lifecycle_(guest_rebuild|guest|neutral)$'
+```
+
+The actual route assembles and links the source twice with the same pinned tools
+as the other guests. Configure it with `-DJW_REBUILD_DEVELOPMENT_GUEST=ON` and
+`-DJW_GUEST_TOOLS_DIR` as in [rebuild routes](#rebuild-routes), then run the same
+tests.
+
+The source, data words and generated image are original project material for
+local development and testing. They are licensed under Apache-2.0. External tool
+notices and obligations remain separate.
+
 ## Exceptions guest
 
 [`exceptions.s`](../fixtures/development/exceptions.s) is an original assembly

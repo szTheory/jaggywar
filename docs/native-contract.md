@@ -125,7 +125,7 @@ with the same fault kind, fault record and unchanged state as before.
 
 ### What it adds
 
-Profile 4 accepts 32,295 of the 65,536 opcode words, 561 more than profiles 2 and
+Profile 4 accepts 32,359 of the 65,536 opcode words, 561 more than profiles 2 and
 3: TRAP #0 to #15 (16 words), CHK.W over the 11 data addressing modes (424),
 MOVE from SR over the 8 data-alterable modes (50), MOVE to SR over the 11 data
 modes besides the immediate form profile 2 already runs (52), MOVE USP in both
@@ -478,7 +478,7 @@ emulator policy.
 |---|---|---|
 | D_RAM `0xF1B000`–`0xF1CFFF` | local read and write memory (pages 43 and 100) | The 68000 reads and writes long words on a long boundary, while the DSP is stopped or running. |
 | D_FLAGS `0xF1A100` | read and write (pages 108–109) | The DSP loads and stores Z, C, N (bits 0 to 2), IMASK (bit 3), the sound interrupt enable (bit 5), the sound latch clear (bit 10, which reads 0) and REGPAGE (bit 14). A store can clear IMASK but not set it. Emulator policy: a store with any other bit, the other interrupt sources and DMAEN among them, faults; the 68000 may only write 0, while the DSP is stopped, which clears the flags, IMASK, the enable and REGPAGE and keeps the latch; a 68000 read faults. |
-| D_END `0xF1A10C` | write only (pages 109–110) | Emulator policy: any value is accepted while the DSP is stopped and it is checked when the DSP fetches. |
+| D_END `0xF1A10C` | write only (pages 109–110) | Emulator policy: a 68000 long write is accepted while the DSP is stopped or running; the full 32 bits are stored and checked at the next fetch, and there is no halt or restart. Word, byte and unaligned writes fault; a value clearing BIG_INSTR in either half faults the DSP with `JW_FAULT_STATUS` at that fetch. The manual states no idle condition for a D_END write (pages 109–110), so the running-accept and the fetch-time fault are policy. |
 | D_PC `0xF1A110` | read and write: it may be read at any time and written while the DSP is stopped (page 110) | Emulator policy: writable while the DSP is stopped only; reads are not modeled and fault. |
 | D_CTRL `0xF1A114` | read and write (pages 110–111) | Emulator policy: a read gives `0x00002000` plus GO in bit 0 and the sound interrupt latch in bit 7; the 68000 may write 0 or 1 while the DSP is stopped and nothing while it runs; only the DSP's own store of 0 stops it; the other control bits are not modeled. |
 
@@ -660,6 +660,7 @@ Reference Manual leaves a flag undefined.
 | `MOVE PC` in a delay slot, nonzero unused field | Fault. |
 | Registers, flags, accumulator and the registers above at reset | Policy: zero. |
 | Write hazards, pipeline stalls and the divider errata | Policy: not modeled. Flag and bank changes apply with the next instruction. |
+| Full-state atomicity of an accepted D_END write | Policy: a 68000 long write to D_END changes only the stored register; the value takes effect at the next fetch and nothing else in the machine changes. |
 | Instruction timing | Policy: 9 instructions per work step, `MMULT` counting as one. |
 
 ### Starting, stopping and scheduling
@@ -667,6 +668,10 @@ Reference Manual leaves a flag undefined.
 The DSP runs only with BIG_INSTR set in both halves of D_END; `0x00050005` sets
 it together with BIG_IO. A cartridge handoff follows the cartridge's own D_END
 write. With BIG_INSTR the word at the lower address executes first.
+
+Emulator policy: a 68000 long write to D_END while the DSP runs is accepted and
+takes effect at the next fetch, and the DSP keeps its counter, registers and
+state; the manual is silent on the timing (pages 109–110).
 
 The guest writes D_PC, then writes 1 to D_CTRL. The DSP stops when it stores 0
 to D_CTRL. It stops at once, its program counter becomes 0 and a pending jump is
@@ -1130,7 +1135,7 @@ indexed mode. The operand forms after the colon are source,destination pairs.
 - `movel`: #imm,Dn; #imm,abs.l; (An)+,Dn; (An),Dn; An,(An)+; An,-(An); An,Dn; An,d16(An); Dn,(An); Dn,-(An); Dn,Dn; Dn,abs.l; Dn,d16(An); d16(An),Dn; d16(An),d16(An); (An)+,abs.w; #imm,d16(An); d16(An),-(An); Dn,abs.w; An,abs.w; An,abs.l; #imm,(An); #imm,-(An); #imm,abs.w; (An)+,(An)+; -(An),Dn; d8(An,Xn),Dn; abs.w,Dn; d8(PC,Xn),Dn; #imm,(An)+; An,(An); d16(PC),Dn; Dn,(An)+; abs.l,Dn; (An)+,d16(An); (An)+,abs.l
 - `moveml`: (An)+,list; list,-(An); d16(An),regs; regs,d16(An)
 - `moveq`: #imm,Dn
-- `movew`: #imm,SR; Dn,(An)+; Dn,Dn; Dn,abs.l; d16(An),Dn; Dn,d16(An); (An)+,(An)+; -(An),(An)+; #imm,d16(An); Dn,abs.w; An,abs.w; An,abs.l; #imm,(An); #imm,(An)+; #imm,-(An); #imm,abs.w; An,Dn; -(An),Dn; d8(An,Xn),Dn; abs.w,Dn; d16(PC),Dn; d8(PC,Xn),Dn; (An),Dn; (An)+,Dn; #imm,Dn; Dn,(An); #imm,abs.l; abs.l,Dn; Dn,CCR; (An),CCR; (An)+,CCR; -(An),CCR; d16(An),CCR; d8(An,Xn),CCR; abs.W,CCR; abs.L,CCR; d16(PC),CCR; d8(PC,Xn),CCR; #imm,CCR
+- `movew`: #imm,SR; Dn,(An)+; Dn,Dn; Dn,abs.l; d16(An),Dn; Dn,d16(An); (An)+,(An)+; -(An),(An)+; #imm,d16(An); Dn,abs.w; An,abs.w; An,abs.l; #imm,(An); #imm,(An)+; #imm,-(An); #imm,abs.w; An,Dn; -(An),Dn; d8(An,Xn),Dn; abs.w,Dn; d16(PC),Dn; d8(PC,Xn),Dn; (An),Dn; (An)+,Dn; #imm,Dn; Dn,(An); #imm,abs.l; abs.l,Dn; Dn,CCR; (An),CCR; (An)+,CCR; -(An),CCR; d16(An),CCR; d8(An,Xn),CCR; abs.W,CCR; abs.L,CCR; d16(PC),CCR; d8(PC,Xn),CCR; #imm,CCR; Dn,-(An)
 - `muluw`: Dn,Dn; d16(An),Dn; #imm,Dn
 - `negb`: Dn
 - `negl`: Dn

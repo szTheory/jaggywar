@@ -55,7 +55,7 @@ function(validate_projection file expected_runs expected_fields)
     message(FATAL_ERROR "run_field_unit: schema")
   endif()
   projection_get(milestone schema "${json}" milestone)
-  if(NOT milestone STREQUAL "v0.18")
+  if(NOT milestone STREQUAL "v0.19")
     message(FATAL_ERROR "run_field_unit: schema")
   endif()
 

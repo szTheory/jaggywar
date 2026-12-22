@@ -551,6 +551,7 @@ static const breadth_form breadth_forms[] = {
     {"moveml regs,d16(An)", 0xfff8, 0x48e8, 3, "PRM MOVEM; corpus MOVEM.l", FORM_CORPUS | FORM_VECTOR},
     {"movel (An)+,d16(An)", 0xf1f8, 0x2158, 2, "PRM MOVE; hand vector", FORM_VECTOR},
     {"movel (An)+,abs.l", 0xfff8, 0x23d8, 3, "PRM MOVE; measured replay form", FORM_VECTOR},
+    {"movew Dn,-(An)", 0xf1f8, 0x3100, 1, "PRM MOVE; measured replay form", FORM_VECTOR},
     /* ADD/SUB Dn,<ea> register-to-memory families, one row per form cell. The
      * source Dn (bits 11-9) and destination register (bits 2-0) fields are free,
      * so each row matches one pinned pair of the arith-ea slice. `addw Dn,(An)+`

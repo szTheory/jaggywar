@@ -136,7 +136,7 @@ static const struct { uint8_t size, source, destination, a7; } moves[] = {
     {1,EA_PRE,EA_DN,1}, {1,EA_DISP,EA_DN,1}, {1,EA_PCINDEX,EA_DN,1},
     {1,EA_DN,EA_IND,0}, {1,EA_DN,EA_POST,0}, {1,EA_DN,EA_DISP,1}, {1,EA_DISP,EA_POST,1}, {1,EA_POST,EA_POST,1},
     {2,EA_DN,EA_DN,0}, {2,EA_IND,EA_DN,0}, {2,EA_POST,EA_DN,1}, {2,EA_IMM,EA_DN,0},
-    {2,EA_DN,EA_IND,0}, {2,EA_DN,EA_POST,1}, {2,EA_DN,EA_DISP,1}, {2,EA_DN,EA_ABSL,0}, {2,EA_DISP,EA_DN,1},
+    {2,EA_DN,EA_IND,0}, {2,EA_DN,EA_POST,1}, {2,EA_DN,EA_PRE,1}, {2,EA_DN,EA_DISP,1}, {2,EA_DN,EA_ABSL,0}, {2,EA_DISP,EA_DN,1},
     {2,EA_POST,EA_POST,1}, {2,EA_PRE,EA_POST,1},
     {2,EA_IMM,EA_AN,1}, {2,EA_IMM,EA_DISP,1},
     {4,EA_DN,EA_DN,0}, {4,EA_AN,EA_DN,1}, {4,EA_IND,EA_DN,1}, {4,EA_POST,EA_DN,1},
