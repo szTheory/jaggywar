@@ -897,7 +897,12 @@ static int access_while_running(void)
     CHECK(machine);
     poke_spin(machine, RAM);
     CHECK(refused(machine, PROBE_WRITE_LONG, 0xf1a110, DATA));
-    CHECK(refused(machine, PROBE_WRITE_LONG, 0xf1a10c, 0x00050005));
+    /* The 68000 may write D_END while the DSP runs. The value is stored and
+     * checked at the next fetch, so a BIG_INSTR-set value leaves the DSP in
+     * its spin. */
+    CHECK(probe(machine, PROBE_WRITE_LONG, 0xf1a10c, 0x00040004) == JW_OK);
+    CHECK(machine->dsp.data_org == 0x00040004 && machine->dsp.go == 1 && !machine->state.fault);
+    CHECK(machine->dsp.pc == RAM + 2 && machine->dsp.slot == 2 && machine->dsp.target == RAM);
     CHECK(refused(machine, PROBE_WRITE_LONG, 0xf1a100, 0));
     CHECK(refused(machine, PROBE_WRITE_LONG, 0xf1a114, 0));
     CHECK(refused(machine, PROBE_WRITE_LONG, 0xf1a114, 1));
