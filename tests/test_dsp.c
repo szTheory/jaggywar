@@ -215,6 +215,7 @@ static jw_status step(jw_machine *machine, uint32_t steps)
 /* The 68000 instruction used to probe a register: address in A1, data in D0. */
 #define PROBE_WRITE_LONG 0x2280u /* MOVE.L D0,(A1) */
 #define PROBE_WRITE_WORD 0x3280u /* MOVE.W D0,(A1) */
+#define PROBE_WRITE_BYTE 0x1280u /* MOVE.B D0,(A1) */
 #define PROBE_READ_LONG 0x2011u  /* MOVE.L (A1),D0 */
 #define PROBE_READ_WORD 0x3011u  /* MOVE.W (A1),D0 */
 
@@ -891,12 +892,31 @@ static int refused(jw_machine *machine, uint16_t op, uint32_t address, uint32_t 
     return 1;
 }
 
+/* An accepted D_END write changes only the stored register. Call the gate and
+ * the store directly: a stepped probe would advance the 68000 and run the DSP,
+ * so full-state comparison belongs to this pair, never across a step. */
+static int end_write_atomic(jw_machine *machine, uint32_t value)
+{
+    static jw_machine before;
+    jw_state candidate = machine->state;
+    before = *machine;
+    if (!jw_devices_writable(machine, 0xf1a10c, 4, value)) return 0;
+    jw_devices_write(machine, &candidate, 0xf1a10c, 4, value);
+    if (machine->dsp.data_org != value) return 0;
+    before.dsp.data_org = value;
+    return same_machine(machine, &before);
+}
+
 static int access_while_running(void)
 {
     jw_machine *machine = vector_machine();
     CHECK(machine);
     poke_spin(machine, RAM);
     CHECK(refused(machine, PROBE_WRITE_LONG, 0xf1a110, DATA));
+    /* Word, byte and unaligned writes to D_END still fault while running. */
+    CHECK(refused(machine, PROBE_WRITE_WORD, 0xf1a10c, 0x0005));
+    CHECK(refused(machine, PROBE_WRITE_BYTE, 0xf1a10c, 0x05));
+    CHECK(refused(machine, PROBE_WRITE_LONG, 0xf1a10e, 0x00050005));
     /* The 68000 may write D_END while the DSP runs. The value is stored and
      * checked at the next fetch, so a BIG_INSTR-set value leaves the DSP in
      * its spin. */
@@ -925,6 +945,13 @@ static int access_while_idle(void)
     CHECK(refused(machine, PROBE_WRITE_WORD, 0xf1a114, 0));
     CHECK(refused(machine, PROBE_READ_WORD, 0xf1a114, 0));
     CHECK(refused(machine, PROBE_READ_LONG, 0xf1a110, 0));
+    /* Word, byte and unaligned writes to D_END fault while stopped too. */
+    CHECK(refused(machine, PROBE_WRITE_WORD, 0xf1a10c, 0x0005));
+    CHECK(refused(machine, PROBE_WRITE_BYTE, 0xf1a10c, 0x05));
+    CHECK(refused(machine, PROBE_WRITE_LONG, 0xf1a10e, 0x00050005));
+    /* The long D_END write is accepted while stopped as well. */
+    CHECK(probe(machine, PROBE_WRITE_LONG, 0xf1a10c, 0x00040004) == JW_OK);
+    CHECK(machine->dsp.data_org == 0x00040004 && machine->dsp.go == 0 && !machine->state.fault);
     CHECK(refused(machine, PROBE_READ_LONG, 0xf1a100, 0));
     CHECK(refused(machine, PROBE_WRITE_LONG, 0xf1a100, 1));
     /* The stop write changes no DSP state. */
@@ -940,6 +967,49 @@ static int access_while_idle(void)
     CHECK(probe(machine, PROBE_WRITE_LONG, 0xf1a100, 0) == JW_OK && machine->dsp.flags == 0);
     CHECK(!machine->dsp.imask && !machine->dsp.enable && machine->dsp.latch == 1);
     jw_machine_destroy(machine);
+    return 0;
+}
+
+/* The gate accepts a running D_END write whatever the value; the store changes
+ * only dsp.data_org and leaves the run flag, program counter and spin alone. */
+static int end_write_while_running(void)
+{
+    static const uint32_t values[] = {0x00040004u, 0x00050005u, 0x00010005u, 0x00050001u};
+    for (unsigned i = 0; i < COUNT(values); ++i) {
+        jw_machine *machine = vector_machine();
+        CHECK(machine);
+        const uint32_t pc = machine->dsp.pc, slot = machine->dsp.slot, target = machine->dsp.target;
+        CHECK(end_write_atomic(machine, values[i]));
+        CHECK(machine->dsp.go == 1 && machine->dsp.pc == pc && machine->dsp.slot == slot &&
+              machine->dsp.target == target);
+        jw_machine_destroy(machine);
+    }
+    jw_machine *machine = vector_machine();
+    CHECK(machine);
+    poke_spin(machine, RAM);
+    CHECK(probe(machine, PROBE_WRITE_LONG, 0xf1a10c, 0x00040004) == JW_OK);
+    CHECK(machine->dsp.go == 1 && !machine->state.fault);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* A value that clears BIG_INSTR in either half is accepted by the gate and
+ * faults the DSP at its next fetch; the run flag stays set. */
+static int end_write_big_instr_clear(void)
+{
+    static const uint32_t values[] = {0x00050001u, 0x00010005u};
+    for (unsigned i = 0; i < COUNT(values); ++i) {
+        jw_machine *machine = vector_machine();
+        CHECK(machine);
+        poke_spin(machine, RAM);
+        CHECK(probe(machine, PROBE_WRITE_LONG, 0xf1a10c, values[i]) == JW_GUEST_FAULT);
+        CHECK(machine->state.fault == JW_FAULT_STATUS);
+        CHECK(machine->state.fault_address == 0xf1a10c);
+        CHECK(machine->state.fault_processor == JW_PROCESSOR_DSP);
+        CHECK(!machine->state.fault_opcode_valid);
+        CHECK(machine->dsp.data_org == values[i] && machine->dsp.go == 1);
+        jw_machine_destroy(machine);
+    }
     return 0;
 }
 
@@ -2013,6 +2083,17 @@ static int expect_wrong_full_state(void)
     return matched ? 0 : wrong_expectation("full-state");
 }
 
+/* The old policy: a running D_END write is refused. The running-accept must not
+ * satisfy it. */
+static int expect_wrong_end_while_running(void)
+{
+    jw_machine *machine = vector_machine();
+    CHECK(machine);
+    const int refused_while_running = !jw_devices_writable(machine, 0xf1a10c, 4, 0x00040004);
+    jw_machine_destroy(machine);
+    return refused_while_running ? 0 : wrong_expectation("end-while-running");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-pcm-shift"))
@@ -2027,6 +2108,8 @@ int main(int argc, char **argv)
         return expect_wrong_transmit_overwrite();
     if (argc == 2 && !strcmp(argv[1], "--expect-wrong-full-state"))
         return expect_wrong_full_state();
+    if (argc == 2 && !strcmp(argv[1], "--expect-wrong-end-while-running"))
+        return expect_wrong_end_while_running();
     if (argc == 2 && !strcmp(argv[1], "--wrong-word")) return wrong_word();
     if (argc != 1) return 2;
     if (arithmetic_vectors() || transfer_vectors() || loop_vector() || condition_vectors() ||
@@ -2043,7 +2126,8 @@ int main(int argc, char **argv)
     if (polling_guest() || stopped_guests() || handoff_guest() || handoff_without_order() ||
         budgets_agree() ||
         interleaved_instances()) return 1;
-    if (access_while_running() || access_while_idle() || latch_across_serial_writes() || restart_reset_and_load() ||
+    if (access_while_running() || access_while_idle() || end_write_while_running() ||
+        end_write_big_instr_clear() || latch_across_serial_writes() || restart_reset_and_load() ||
         earlier_profiles()) return 1;
     return 0;
 }
