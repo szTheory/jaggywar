@@ -2,9 +2,13 @@
  * the built envelope into a TOM development machine and drives it to
  * JW_STOP_WAITING, then reads the ten lifecycle words the 68000 copied to main
  * RAM at 0x3000. Only the installed public header is used: the guest observes
- * DSPGO through a D_CTRL read, so the checker never needs internal state. The
- * planted-wrong mode expects the run counter after the restart to stay 1; the
- * real value is 2, so it must exit 1 with the recipe's semantic marker. */
+ * DSPGO through a D_CTRL read, so the checker never needs internal state. A
+ * static source-order proof requires three D_END writes with a differing
+ * mid-run value positioned between the start write and the first poll read.
+ * The planted-wrong mode expects the run counter after the restart to stay 1;
+ * the real value is 2, so it must exit 1 with the recipe's semantic marker.
+ * The neutral mode removes the mid-run rewrite and requires the source-order
+ * proof to reject it while the lifecycle words still match. */
 #include "jaggywar/jaggywar.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,6 +34,65 @@ static const uint32_t expected_words[RESULT_WORDS]={
 
 static uint32_t be32(const uint8_t *p)
 {return ((uint32_t)p[0]<<24)|((uint32_t)p[1]<<16)|((uint32_t)p[2]<<8)|p[3];}
+
+/* Static source-order proof. The payload begins at header offset 32 and linked
+ * 0x1000, so the code is scanned at header offset 32 + (address - 0x1000). The
+ * guest must contain exactly three MOVE.L #imm,abs.L (0x23FC) writes to D_END,
+ * the second carrying a different value and sitting after the start D_CTRL
+ * write and before the first D_CTRL poll read (0x2039). The mid-run rewrite is
+ * a semantic no-op for this value, so this source-order proof is what
+ * distinguishes the workload; --neutral removes the rewrite and must be
+ * rejected here while its words still match. */
+typedef struct scan {
+    long start, first_poll;
+    long end_offset[4];
+    uint32_t end_value[4];
+    int end_count;
+} scan;
+
+static void scan_payload(const uint8_t *image,size_t size,scan *s)
+{
+    size_t i;
+    memset(s,0,sizeof(*s));
+    s->start=s->first_poll=-1;
+    for(i=32u;i+2u<=size;i+=2u){
+        const unsigned op=((unsigned)image[i]<<8)|image[i+1];
+        if(op==0x23fc && i+10u<=size){
+            const uint32_t imm=be32(image+i+2);
+            const uint32_t address=be32(image+i+6);
+            if(address==0xf1a10cu && s->end_count<4){
+                s->end_offset[s->end_count]=(long)i;
+                s->end_value[s->end_count]=imm;
+                ++s->end_count;
+            }
+            if(address==0xf1a114u && imm==1u && s->start<0)s->start=(long)i;
+        } else if(op==0x2039 && i+6u<=size){
+            if(be32(image+i+2)==0xf1a114u && s->first_poll<0)s->first_poll=(long)i;
+        }
+    }
+}
+
+static int sequence(const uint8_t *image,size_t size)
+{
+    scan s;
+    scan_payload(image,size,&s);
+    if(s.end_count<3){
+        fprintf(stderr,"JW_GUEST_SEMANTIC_MISMATCH: mid-run D_END rewrite absent\n");return 1;
+    }
+    if(s.end_count>3){
+        fprintf(stderr,"JW_GUEST_SEMANTIC_MISMATCH: mid-run D_END rewrite count differs\n");return 1;
+    }
+    if(s.end_value[1]==s.end_value[0]){
+        fprintf(stderr,"JW_GUEST_SEMANTIC_MISMATCH: mid-run D_END rewrite value unchanged\n");return 1;
+    }
+    if(s.start<0 || s.first_poll<0){
+        fprintf(stderr,"JW_GUEST_SEMANTIC_MISMATCH: D_CTRL start or poll absent\n");return 1;
+    }
+    if(!(s.start<s.end_offset[1] && s.end_offset[1]<s.first_poll)){
+        fprintf(stderr,"JW_GUEST_SEMANTIC_MISMATCH: mid-run D_END rewrite position differs\n");return 1;
+    }
+    return 0;
+}
 
 /* Print the public fault record so a mis-encoded DSP program is diagnosable. */
 static int fault_record(const jw_machine *machine)
@@ -93,14 +156,47 @@ static int check(const uint8_t *image,size_t size,int wrong)
     return 0;
 }
 
+/* Neutral control: the DSP started and stopped without the mid-run rewrite.
+ * Patch the second D_END write to five NOPs in memory, require the static proof
+ * to reject it with the absent reason, and require the patched run's ten words
+ * to still match. The rejection line printed by sequence() is the expected
+ * neutral evidence, not a failure of this mode. */
+static int neutral(const uint8_t *image,size_t size)
+{
+    uint8_t patched[JW_MAX_CONTENT_BYTES+1];
+    scan before,after;
+    unsigned k;
+    if(sequence(image,size))return 1;
+    scan_payload(image,size,&before);
+    memcpy(patched,image,size);
+    for(k=0;k<5u;++k){
+        patched[before.end_offset[1]+2u*k]=0x4eu;
+        patched[before.end_offset[1]+2u*k+1u]=0x71u;
+    }
+    scan_payload(patched,size,&after);
+    if(after.end_count!=2){
+        fprintf(stderr,"JW_GUEST_SEMANTIC_MISMATCH: neutral patch did not remove the rewrite\n");return 1;
+    }
+    if(!sequence(patched,size)){
+        fprintf(stderr,"JW_GUEST_SEMANTIC_MISMATCH: neutral source-order proof still passes\n");return 1;
+    }
+    if(check(patched,size,0)){
+        fprintf(stderr,"JW_GUEST_SEMANTIC_MISMATCH: neutral lifecycle words differ\n");return 1;
+    }
+    return 0;
+}
+
 int main(int argc,char **argv)
 {
     uint8_t image[JW_MAX_CONTENT_BYTES+1];
     size_t size;
     FILE *f;
-    CHECK(argc==3 && (!strcmp(argv[2],"--check") || !strcmp(argv[2],"--expect-wrong")));
+    CHECK(argc==3 && (!strcmp(argv[2],"--check") || !strcmp(argv[2],"--expect-wrong") ||
+        !strcmp(argv[2],"--neutral")));
     CHECK((f=fopen(argv[1],"rb"))!=NULL);
     size=fread(image,1,sizeof(image),f);
     CHECK(!ferror(f) && !fclose(f));
+    if(!strcmp(argv[2],"--neutral"))return neutral(image,size);
+    if(sequence(image,size))return 1;
     return check(image,size,!strcmp(argv[2],"--expect-wrong"));
 }
