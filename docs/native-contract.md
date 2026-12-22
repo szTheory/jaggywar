@@ -660,6 +660,7 @@ Reference Manual leaves a flag undefined.
 | `MOVE PC` in a delay slot, nonzero unused field | Fault. |
 | Registers, flags, accumulator and the registers above at reset | Policy: zero. |
 | Write hazards, pipeline stalls and the divider errata | Policy: not modeled. Flag and bank changes apply with the next instruction. |
+| Full-state atomicity of an accepted D_END write | Policy: a 68000 long write to D_END changes only the stored register; the value takes effect at the next fetch and nothing else in the machine changes. |
 | Instruction timing | Policy: 9 instructions per work step, `MMULT` counting as one. |
 
 ### Starting, stopping and scheduling
@@ -667,6 +668,10 @@ Reference Manual leaves a flag undefined.
 The DSP runs only with BIG_INSTR set in both halves of D_END; `0x00050005` sets
 it together with BIG_IO. A cartridge handoff follows the cartridge's own D_END
 write. With BIG_INSTR the word at the lower address executes first.
+
+Emulator policy: a 68000 long write to D_END while the DSP runs is accepted and
+takes effect at the next fetch, and the DSP keeps its counter, registers and
+state; the manual is silent on the timing (pages 109–110).
 
 The guest writes D_PC, then writes 1 to D_CTRL. The DSP stops when it stores 0
 to D_CTRL. It stops at once, its program counter becomes 0 and a pending jump is
