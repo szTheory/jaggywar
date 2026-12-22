@@ -236,7 +236,7 @@ static int neutral(const uint8_t *image,size_t size)
         patched[before.end_offset[1]+2u*k]=0x4eu;
         patched[before.end_offset[1]+2u*k+1u]=0x71u;
     }
-    scan_payload(patched,size,&after);
+    if(scan_payload(patched,size,&after))return 1;
     if(after.end_count!=2){
         fprintf(stderr,"JW_GUEST_SEMANTIC_MISMATCH: neutral patch did not remove the rewrite\n");return 1;
     }
