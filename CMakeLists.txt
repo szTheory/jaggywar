@@ -1573,9 +1573,9 @@ file(WRITE "${dir}/diagnostic-manifest.txt" "encoder_source_sha256=${source}\nim
     "-DJW_GUARD=${CMAKE_SOURCE_DIR}/cmake/TestInventory.cmake" "-DJW_TEST_DIR=${CMAKE_BINARY_DIR}/verification-controls" "-DJW_BINARY=${CMAKE_BINARY_DIR}"
     "-DJW_CANONICAL_RUN_ID=${JW_VERIFICATION_RUN_ID}" "-DJW_DEVELOPMENT_REBUILD=${JW_REBUILD_DEVELOPMENT_GUEST}"
     -P "${CMAKE_SOURCE_DIR}/tests/TestVerification.cmake")
-  set_tests_properties(jw_verification_controls PROPERTIES TIMEOUT 60 FIXTURES_REQUIRED "jw_timed_image;jw_catch_image;jw_menu_input_image;jw_colorcard_image;jw_bitmap320_image;jw_exceptions_image;jw_arith_ea_image")
+  set_tests_properties(jw_verification_controls PROPERTIES TIMEOUT 60 FIXTURES_REQUIRED "jw_timed_image;jw_catch_image;jw_menu_input_image;jw_dsp_lifecycle_image;jw_colorcard_image;jw_bitmap320_image;jw_exceptions_image;jw_arith_ea_image")
   file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/GuestCheckers.cmake" CONTENT
-    "set(JW_GUEST_CHECKER_timed [==[$<TARGET_FILE:jw-test-timed>]==])\nset(JW_GUEST_CHECKER_catch [==[$<TARGET_FILE:jw-test-game>]==])\nset(JW_GUEST_CHECKER_menu_input [==[$<TARGET_FILE:jw-test-menu-input>]==])\nset(JW_GUEST_CHECKER_colorcard [==[$<TARGET_FILE:jw-test-colorcard>]==])\nset(JW_GUEST_CHECKER_bitmap320 [==[$<TARGET_FILE:jw-test-bitmap320>]==])\nset(JW_GUEST_CHECKER_exceptions [==[$<TARGET_FILE:jw-test-exceptions-guest>]==])\nset(JW_GUEST_CHECKER_arith_ea [==[$<TARGET_FILE:jw-test-arith-ea-guest>]==])\n")
+    "set(JW_GUEST_CHECKER_timed [==[$<TARGET_FILE:jw-test-timed>]==])\nset(JW_GUEST_CHECKER_catch [==[$<TARGET_FILE:jw-test-game>]==])\nset(JW_GUEST_CHECKER_menu_input [==[$<TARGET_FILE:jw-test-menu-input>]==])\nset(JW_GUEST_CHECKER_dsp_lifecycle [==[$<TARGET_FILE:jw-test-dsp-lifecycle>]==])\nset(JW_GUEST_CHECKER_colorcard [==[$<TARGET_FILE:jw-test-colorcard>]==])\nset(JW_GUEST_CHECKER_bitmap320 [==[$<TARGET_FILE:jw-test-bitmap320>]==])\nset(JW_GUEST_CHECKER_exceptions [==[$<TARGET_FILE:jw-test-exceptions-guest>]==])\nset(JW_GUEST_CHECKER_arith_ea [==[$<TARGET_FILE:jw-test-arith-ea-guest>]==])\n")
 endif()
 
 file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/RequiredTests.cmake" CONTENT "set(JW_REQUIRED_TESTS ${JW_REQUIRED_TESTS})\n")
