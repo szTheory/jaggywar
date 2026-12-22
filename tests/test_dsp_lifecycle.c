@@ -3,8 +3,9 @@
  * JW_STOP_WAITING, then reads the ten lifecycle words the 68000 copied to main
  * RAM at 0x3000. Only the installed public header is used: the guest observes
  * DSPGO through a D_CTRL read, so the checker never needs internal state. A
- * static source-order proof requires three D_END writes with a differing
- * mid-run value positioned between the start write and the first poll read.
+ * static source-order proof walks the code in whole instructions and requires
+ * three D_END writes with a differing mid-run value placed after a D_CTRL read
+ * and before the next D_CTRL read and the self-stop poll.
  * The planted-wrong mode expects the run counter after the restart to stay 1;
  * the real value is 2, so it must exit 1 with the recipe's semantic marker.
  * The neutral mode removes the mid-run rewrite and requires the source-order
@@ -36,28 +37,62 @@ static uint32_t be32(const uint8_t *p)
 {return ((uint32_t)p[0]<<24)|((uint32_t)p[1]<<16)|((uint32_t)p[2]<<8)|p[3];}
 
 /* Static source-order proof. The payload begins at header offset 32 and linked
- * 0x1000, so the code is scanned at header offset 32 + (address - 0x1000). The
- * guest must contain exactly three MOVE.L #imm,abs.L (0x23FC) writes to D_END,
- * the second carrying a different value and sitting after the start D_CTRL
- * write and before the first D_CTRL poll read (0x2039). The mid-run rewrite is
- * a semantic no-op for this value, so this source-order proof is what
- * distinguishes the workload; --neutral removes the rewrite and must be
- * rejected here while its words still match. */
+ * 0x1000, so the code is walked from header offset 32 in whole instructions,
+ * using only the forms this fixture documents. An unknown opcode, a truncated
+ * instruction or an opcode word in the DSP data region is rejected, so an
+ * operand or a data word can never be mistaken for code. The guest must contain
+ * exactly three MOVE.L #imm,abs.L (0x23FC) writes to D_END, the second carrying
+ * a different value. In source order the guest must write D_CTRL=1, read D_CTRL
+ * (in either destination-register form), perform the mid-run rewrite, read
+ * D_CTRL again, and only then reach the CMPI.L #0x2000 self-stop poll, which
+ * places the rewrite while the DSP runs. The mid-run rewrite is a semantic no-op
+ * for this value, so this source-order proof is what distinguishes the workload;
+ * --neutral removes the rewrite and must be rejected here while its words still
+ * match. */
 typedef struct scan {
-    long start, first_poll;
+    long start;       /* D_CTRL=1 start write */
+    long first_read;  /* first D_CTRL read, any destination register */
+    long after_read;  /* first D_CTRL read after the mid-run rewrite */
+    long stop_check;  /* first CMPI.L #0x2000 self-stop comparison */
     long end_offset[4];
     uint32_t end_value[4];
     int end_count;
 } scan;
 
-static void scan_payload(const uint8_t *image,size_t size,scan *s)
+/* Byte length of each instruction form the fixture documents. */
+static int instruction_length(unsigned op)
+{
+    if(op==0x4e72u)return 4;                 /* STOP #imm */
+    if(op==0x4e71u)return 2;                 /* NOP (--neutral patch) */
+    if(op==0x23fcu)return 10;                /* MOVE.L #imm,abs.L */
+    if((op&0xf1ffu)==0x2039u)return 6;       /* MOVE.L abs.L,Dn, D0 or D1 */
+    if((op&0xfff8u)==0x21c0u)return 4;       /* MOVE.L Dn,abs.W */
+    if((op&0xfff8u)==0x0c80u)return 6;       /* CMPI.L #imm,Dn */
+    if((op&0xff00u)==0x6000u)return (op&0xffu)==0u?4:2; /* BRA */
+    if((op&0xff00u)==0x6600u)return (op&0xffu)==0u?4:2; /* Bcc */
+    return 0;
+}
+
+static int scan_payload(const uint8_t *image,size_t size,scan *s)
 {
     size_t i;
+    int stopped=0;
     memset(s,0,sizeof(*s));
-    s->start=s->first_poll=-1;
-    for(i=32u;i+2u<=size;i+=2u){
+    s->start=s->first_read=s->after_read=s->stop_check=-1;
+    for(i=32u;i+2u<=size;){
         const unsigned op=((unsigned)image[i]<<8)|image[i+1];
-        if(op==0x23fc && i+10u<=size){
+        const int length=instruction_length(op);
+        if(length==0){
+            fprintf(stderr,"JW_GUEST_SEMANTIC_MISMATCH: unknown instruction %04x at payload offset %zu\n",
+                op,i-32u);
+            return 1;
+        }
+        if(i+(size_t)length>size){
+            fprintf(stderr,"JW_GUEST_SEMANTIC_MISMATCH: truncated instruction at payload offset %zu\n",
+                i-32u);
+            return 1;
+        }
+        if(op==0x23fcu){
             const uint32_t imm=be32(image+i+2);
             const uint32_t address=be32(image+i+6);
             if(address==0xf1a10cu && s->end_count<4){
@@ -66,16 +101,40 @@ static void scan_payload(const uint8_t *image,size_t size,scan *s)
                 ++s->end_count;
             }
             if(address==0xf1a114u && imm==1u && s->start<0)s->start=(long)i;
-        } else if(op==0x2039 && i+6u<=size){
-            if(be32(image+i+2)==0xf1a114u && s->first_poll<0)s->first_poll=(long)i;
+        } else if((op&0xf1ffu)==0x2039u){
+            if(be32(image+i+2)==0xf1a114u){
+                if(s->first_read<0)s->first_read=(long)i;
+                if(s->end_count>=2 && s->after_read<0)s->after_read=(long)i;
+            }
+        } else if((op&0xfff8u)==0x0c80u && be32(image+i+2)==0x2000u && s->stop_check<0){
+            s->stop_check=(long)i;
+        } else if(op==0x4e72u){
+            stopped=1;
+            i+=(size_t)length;
+            break;
+        }
+        i+=(size_t)length;
+    }
+    if(!stopped){
+        fprintf(stderr,"JW_GUEST_SEMANTIC_MISMATCH: STOP instruction absent\n");return 1;
+    }
+    /* The DSP program and any alignment padding follow STOP. No opcode word may
+     * hide there and be counted as code. */
+    for(;i+2u<=size;i+=2u){
+        const unsigned word=((unsigned)image[i]<<8)|image[i+1];
+        if(word==0x23fcu || (word&0xf1ffu)==0x2039u){
+            fprintf(stderr,"JW_GUEST_SEMANTIC_MISMATCH: opcode word in data region at payload offset %zu\n",
+                i-32u);
+            return 1;
         }
     }
+    return 0;
 }
 
 static int sequence(const uint8_t *image,size_t size)
 {
     scan s;
-    scan_payload(image,size,&s);
+    if(scan_payload(image,size,&s))return 1;
     if(s.end_count<3){
         fprintf(stderr,"JW_GUEST_SEMANTIC_MISMATCH: mid-run D_END rewrite absent\n");return 1;
     }
@@ -85,10 +144,14 @@ static int sequence(const uint8_t *image,size_t size)
     if(s.end_value[1]==s.end_value[0]){
         fprintf(stderr,"JW_GUEST_SEMANTIC_MISMATCH: mid-run D_END rewrite value unchanged\n");return 1;
     }
-    if(s.start<0 || s.first_poll<0){
-        fprintf(stderr,"JW_GUEST_SEMANTIC_MISMATCH: D_CTRL start or poll absent\n");return 1;
+    if(s.start<0 || s.first_read<0){
+        fprintf(stderr,"JW_GUEST_SEMANTIC_MISMATCH: D_CTRL start or read absent\n");return 1;
     }
-    if(!(s.start<s.end_offset[1] && s.end_offset[1]<s.first_poll)){
+    if(s.after_read<0 || s.stop_check<0){
+        fprintf(stderr,"JW_GUEST_SEMANTIC_MISMATCH: D_CTRL read after the rewrite or self-stop poll absent\n");return 1;
+    }
+    if(!(s.start<s.first_read && s.first_read<s.end_offset[1] &&
+         s.end_offset[1]<s.after_read && s.after_read<s.stop_check)){
         fprintf(stderr,"JW_GUEST_SEMANTIC_MISMATCH: mid-run D_END rewrite position differs\n");return 1;
     }
     return 0;
@@ -167,7 +230,7 @@ static int neutral(const uint8_t *image,size_t size)
     scan before,after;
     unsigned k;
     if(sequence(image,size))return 1;
-    scan_payload(image,size,&before);
+    if(scan_payload(image,size,&before))return 1;
     memcpy(patched,image,size);
     for(k=0;k<5u;++k){
         patched[before.end_offset[1]+2u*k]=0x4eu;

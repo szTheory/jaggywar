@@ -334,12 +334,16 @@ past the 68000's mid-run rewrite; each iteration is `SUBQ / JR / NOP`, so the
 two runs stay well inside the checker's 100,000-step cap. The checker
 `tests/test_dsp_lifecycle.c` uses only the public API: `jw_machine_create` with
 the TOM profile, `jw_machine_load`, bounded `jw_machine_advance` chunks and
-`jw_machine_read_ram`. A static source-order proof requires exactly three
-`D_END` writes, a differing mid-run value, and that value positioned between the
-start write and the first `D_CTRL` poll read. The mid-run rewrite is a semantic
-no-op for this value because BIG_INSTR stays set, so the source-order proof is
-what distinguishes the workload; `--neutral` patches the rewrite to NOPs and
-must be rejected by that proof while its lifecycle words still match.
+`jw_machine_read_ram`. A static source-order proof walks the 68000 code in whole
+instructions and requires exactly three `D_END` writes with a differing mid-run
+value. In source order the guest must write `D_CTRL=1`, read `D_CTRL` (in either
+destination-register form), perform the mid-run rewrite, read `D_CTRL` again,
+and only then reach the `CMPI.L #0x2000` self-stop poll, which places the rewrite
+while the DSP runs; an opcode word in the DSP data region is also rejected. The
+mid-run rewrite is a semantic no-op for this value because BIG_INSTR stays set,
+so the source-order proof is what distinguishes the workload; `--neutral` patches
+the rewrite to NOPs and must be rejected by that proof while its lifecycle words
+still match.
 `--expect-wrong` exits 1 with `JW_GUEST_SEMANTIC_MISMATCH:`.
 
 The recorded route checks the source, layout and hex identities and wraps the
