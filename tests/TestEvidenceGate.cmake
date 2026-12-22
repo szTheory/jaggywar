@@ -104,7 +104,7 @@ control(progress-digest-drift docs/reproducible-evidence.md
   "progress_section_digest")
 # The frozen digest itself is wrong, so it cannot match the recomputed block.
 control(progress-digest-field docs/progress-projection.json
-  "50f362edc5d35adf97ab9fffe16f993959d10f21a3b1948b148c90d3ae2bbcbd"
+  "9a26fadda2794113f78d70b6e8abce898377ba1baef722c79bd4ed8061fc0de1"
   "0000000000000000000000000000000000000000000000000000000000000000"
   "progress_section_digest")
 # A true title claim is rejected even though the prose still says otherwise.

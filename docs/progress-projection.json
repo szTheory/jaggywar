@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "milestone": "v0.18",
+  "milestone": "v0.19",
   "units": {
     "run_ticks": 131072,
     "system_clocks_per_tick": 9,
@@ -26,11 +26,11 @@
   },
   "prior_projection_digest": "beb54358d22ba85193ee9d2ccb18a95e6afaa720f96b5494db7e40ff8e017cdd",
   "prior_projection_source": "docs/reproducible-evidence.md#measured-replay-progress as of v0.17",
-  "prior_public_section_digest": "50f362edc5d35adf97ab9fffe16f993959d10f21a3b1948b148c90d3ae2bbcbd",
-  "prior_public_section_source": "docs/reproducible-evidence.md#measured-replay-progress as of v0.18",
+  "prior_public_section_digest": "9a26fadda2794113f78d70b6e8abce898377ba1baef722c79bd4ed8061fc0de1",
+  "prior_public_section_source": "docs/reproducible-evidence.md#measured-replay-progress as of v0.19",
   "next_access": {
-    "class": "dsp_execution_halt",
-    "prose_phrase": "DSP execution/halt-state",
+    "class": "new_subsystem",
+    "prose_phrase": "68000 address-error frame delivery",
     "recorded_for": "next milestone",
     "publishes_address": false
   },
