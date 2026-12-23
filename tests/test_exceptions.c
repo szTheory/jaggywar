@@ -274,6 +274,28 @@ static int aerr_tracer(void)
 }
 
 
+/* The AERR-01 field and edge rows on profile 5, then TRAP #3 on the same
+ * profile to prove a non-vector-3 exception keeps its six-byte frame. */
+static int run_aerr_rows(jw_machine *m, jw_machine *other)
+{
+    size_t i;
+    for (i = 0; i < sizeof(aerr_rows)/sizeof(aerr_rows[0]); ++i)
+        if (run_aerr_row(m, other, &aerr_rows[i])) {
+            fprintf(stderr, "aerr row \"%s\"\n", aerr_rows[i].name);
+            return 1;
+        }
+    for (i = 0; i < sizeof(aerr_fails)/sizeof(aerr_fails[0]); ++i)
+        if (run_aerr_fail(m, other, &aerr_fails[i])) {
+            fprintf(stderr, "aerr failure \"%s\"\n", aerr_fails[i].name);
+            return 1;
+        }
+    if (run_xrow(m, other, &xrows[0], JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM)) {
+        fprintf(stderr, "aerr: TRAP #3 six-byte frame on profile 5\n");
+        return 1;
+    }
+    return 0;
+}
+
 /* User and supervisor mode end to end: a program drops to user mode, traps twice
  * and returns through RTE, and the same program run in chunks of 1 and of 17
  * steps ends in the same machine. The program, at $1000:
@@ -614,9 +636,10 @@ int main(int argc, char **argv)
     jw_config config = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_EXCEPTIONS};
     int status;
     CHECK(other && jw_machine_create(&config, &m) == JW_OK);
-    if (argc == 1) status = surface() || lifecycle() || exception_rows(m, other) || aerr_tracer() || tracer() ||
-                 predicate_agreement() || privilege_matrix(m, other) || move_from_sr_matrix(m) ||
-                 interrupt_rows(m, other) || vector_flags();
+    if (argc == 1) status = surface() || lifecycle() || exception_rows(m, other) || aerr_tracer() ||
+                 run_aerr_rows(m, other) || tracer() || predicate_agreement() ||
+                 privilege_matrix(m, other) || move_from_sr_matrix(m) || interrupt_rows(m, other) ||
+                 vector_flags();
     else if (argc == 4 && !strcmp(argv[1], "--identity"))
         status = run_identity(argv[2], 0) || run_identity(argv[3], 0);
     else if (argc == 4 && !strcmp(argv[1], "--expect-wrong-identity"))

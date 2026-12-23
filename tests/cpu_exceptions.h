@@ -335,6 +335,165 @@ static const xfail xfails[] = {
      JW_FAULT_ADDRESS, 0x1801, 0x7000},
 };
 
+/* Profile 5 address-error rows. A delivered odd width>1 data access stages the
+ * 14-byte group-0 frame of MC68000UM Fig. 6-7 (status word, access address,
+ * instruction register, stacked SR, stacked PC), retires one instruction and
+ * records no fault. The frame is at A7-14 and every byte below is written from
+ * the manual rule, never taken from a run. */
+typedef struct {
+    const char *name;
+    uint16_t words[4];
+    uint32_t sr, a7;
+    uint32_t slot, handler;        /* vector slot address and the handler stored there; zero slot stores nothing */
+    reg_value regs[4];             /* changes to the base state before the step */
+    ram_value ram[2];
+    uint32_t frame;                /* address of the expected frame, zero for none */
+    uint8_t bytes[14];             /* the expected group-0 frame */
+    uint32_t sr_after, pc_after, a7_after;
+    reg_value regs_after[4];       /* registers the step changes */
+    uint32_t inactive, inactive_after;   /* the stack pointer of the mode not in use, before and after */
+    int stopped_after;
+} aerr_row;
+
+/* A profile-5 access that keeps the address fault. `pc` zero means $1000. An odd
+ * instruction fetch faults before any instruction word is fetched, so its
+ * `opcode_valid` is 0 and no word is stored at `pc`. */
+typedef struct {
+    const char *name;
+    uint16_t words[4];
+    uint32_t sr, a7;
+    uint32_t slot, handler;
+    reg_value regs[4];
+    ram_value ram[2];
+    jw_fault fault;
+    uint32_t address;              /* expected fault_address */
+    uint32_t inactive;             /* the stack pointer of the mode not in use */
+    uint32_t pc;                   /* zero means $1000 */
+    int opcode_valid;
+} aerr_fail;
+
+/* One step of `r` on profile 5 must retire exactly one instruction, record no
+ * fault and leave exactly the machine the row states. */
+static inline int run_aerr_row(jw_machine *m, jw_machine *expected, const aerr_row *r)
+{
+    jw_advance_result result;
+    unsigned i;
+    xrow_setup(m, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM, r->words, r->sr, r->a7, r->slot, r->handler,
+               r->regs, r->ram);
+    m->state.inactive_sp = r->inactive;
+    memcpy(expected, m, sizeof(*expected));
+    for (i = 0; i < 4 && r->regs_after[i].reg; ++i)
+        *register_field(&expected->state, r->regs_after[i].reg) = r->regs_after[i].value;
+    if (r->frame) memcpy(expected->ram + r->frame, r->bytes, 14);
+    expected->state.sr = r->sr_after;
+    expected->state.pc = r->pc_after;
+    expected->state.sp = r->a7_after;
+    expected->state.inactive_sp = r->inactive_after;
+    expected->state.stopped = (uint32_t)r->stopped_after;
+    memcpy(expected->state.pads, pressed.pads, sizeof(expected->state.pads));
+    ++expected->state.total_steps;
+    ++expected->state.retired_instructions;
+    ++expected->state.virtual_ticks;
+    CHECK(jw_machine_advance(m, 1, &pressed, &result) == JW_OK && result.retired_instructions == 1);
+    CHECK(m->state.fault == JW_FAULT_NONE);
+    CHECK(same_machine(m, expected));
+    return 0;
+}
+
+static inline int run_aerr_fail(jw_machine *m, jw_machine *before, const aerr_fail *f)
+{
+    xrow_setup(m, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM, f->words, f->sr, f->a7, f->slot, f->handler,
+               f->regs, f->ram);
+    m->state.inactive_sp = f->inactive;
+    if (f->pc) {
+        m->state.pc = f->pc;
+        if (f->opcode_valid) store(m, f->pc, 2, f->words[0]);
+    }
+    CHECK(!failed_atomic(m, before, f->fault));
+    CHECK(m->state.fault_address == f->address);
+    CHECK(m->state.fault_opcode_valid == (uint32_t)f->opcode_valid);
+    if (f->opcode_valid) CHECK(m->state.fault_opcode == f->words[0]);
+    return 0;
+}
+
+/* Profile-5 address-error rows. Instruction at $1000, A7 $8000, SR $2700
+ * unless stated; slot $C holds the even handler $2000, so the frame is at
+ * $7FF2. All rows are supervisor data accesses (FC=5) except the user-mode row
+ * (stacked SR S clear, FC=1). */
+static const aerr_row aerr_rows[] = {
+    /* Measured odd long MOVEM.L d16(A4),regs (0100 1100 1110 1100): mask bit 1
+     * is D1; the displacement 1 makes the effective address $1801. The decode
+     * consumed the displacement and the mask, so the stacked PC is $1006. The
+     * first transfer is refused before D1 changes. Status word $0015: R/W=1
+     * (read), I/N=0, FC=5. */
+    {"odd long movem read", {0x4cec, 0x0001, 0x0002}, 0x2700, 0x8000, 0x0c, 0x2000, {{A4, 0x1800}}, {{0}},
+     0x7ff2, {0x00, 0x15, 0x00, 0x00, 0x18, 0x01, 0x4c, 0xec, 0x27, 0x00, 0x00, 0x00, 0x10, 0x06},
+     0x2700, 0x2000, 0x7ff2, {{0}}, 0, 0, 0},
+    /* Odd word MOVEM.W (0x4cac): the same shape at width 2, instruction
+     * register $4CAC. */
+    {"odd word movem read", {0x4cac, 0x0001, 0x0002}, 0x2700, 0x8000, 0x0c, 0x2000, {{A4, 0x1800}}, {{0}},
+     0x7ff2, {0x00, 0x15, 0x00, 0x00, 0x18, 0x01, 0x4c, 0xac, 0x27, 0x00, 0x00, 0x00, 0x10, 0x06},
+     0x2700, 0x2000, 0x7ff2, {{0}}, 0, 0, 0},
+    /* Odd long read MOVE.L (A0),D1 ($2210): no extension words, so the stacked
+     * PC is $1002. D1 keeps its base value. */
+    {"odd long read", {0x2210}, 0x2700, 0x8000, 0x0c, 0x2000, {{A0, 0x1801}}, {{0}},
+     0x7ff2, {0x00, 0x15, 0x00, 0x00, 0x18, 0x01, 0x22, 0x10, 0x27, 0x00, 0x00, 0x00, 0x10, 0x02},
+     0x2700, 0x2000, 0x7ff2, {{0}}, 0, 0, 0},
+    /* Odd long write MOVE.L D0,(A0) ($2080): R/W=0 and FC=5 make the status
+     * word $0005. */
+    {"odd long write", {0x2080}, 0x2700, 0x8000, 0x0c, 0x2000, {{A0, 0x1801}}, {{0}},
+     0x7ff2, {0x00, 0x05, 0x00, 0x00, 0x18, 0x01, 0x20, 0x80, 0x27, 0x00, 0x00, 0x00, 0x10, 0x02},
+     0x2700, 0x2000, 0x7ff2, {{0}}, 0, 0, 0},
+    /* User-mode odd read MOVE.L (A0),D0 ($2010): SR $0004 has S clear, so FC=1
+     * and R/W=1 give the status word $0011. The frame goes on the supervisor
+     * stack $9000-14 = $8FF2; the user pointer $7000 is banked and the entry SR
+     * is $2004. */
+    {"user-mode odd read", {0x2010}, 0x0004, 0x7000, 0x0c, 0x2000, {{A0, 0x1801}}, {{0}},
+     0x8ff2, {0x00, 0x11, 0x00, 0x00, 0x18, 0x01, 0x20, 0x10, 0x00, 0x04, 0x00, 0x00, 0x10, 0x02},
+     0x2004, 0x2000, 0x8ff2, {{0}}, 0x9000, 0x7000, 0},
+    /* Empty register list MOVEM.L (0x4cec, mask 0): no transfer is attempted,
+     * so even at an odd effective address it is a legal instruction with no
+     * frame and no fault. */
+    {"empty movem list", {0x4cec, 0x0001, 0x0000}, 0x2700, 0x8000, 0, 0, {{A4, 0x1800}}, {{0}},
+     0, {0}, 0x2700, 0x1006, 0x8000, {{0}}, 0, 0, 0},
+    /* Odd byte MOVE.B (A0),D0 ($1010): a byte access is legal at any address,
+     * so no vector 3. The byte at $1801 is zero: D0 becomes $11223300 and Z is
+     * set, SR $2704. */
+    {"odd byte is legal", {0x1010}, 0x2700, 0x8000, 0, 0, {{A0, 0x1801}}, {{0}},
+     0, {0}, 0x2704, 0x1002, 0x8000, {{D0, 0x11223300}}, 0, 0, 0},
+    /* Boundary: the highest odd address below the arena delivers; the access
+     * address is $0000FFFF. */
+    {"odd address at the arena edge", {0x2010}, 0x2700, 0x8000, 0x0c, 0x2000, {{A0, 0xffff}}, {{0}},
+     0x7ff2, {0x00, 0x15, 0x00, 0x00, 0xff, 0xff, 0x20, 0x10, 0x27, 0x00, 0x00, 0x00, 0x10, 0x02},
+     0x2700, 0x2000, 0x7ff2, {{0}}, 0, 0, 0},
+    /* Boundary: the even address just below it reads RAM (zero) and takes no
+     * vector 3; Z is set. */
+    {"even address at the arena edge", {0x2010}, 0x2700, 0x8000, 0, 0, {{A0, 0xfffe}}, {{0}},
+     0, {0}, 0x2704, 0x1002, 0x8000, {{D0, 0}}, 0, 0, 0},
+};
+
+/* Access failures on profile 5 that keep the address fault: an odd instruction
+ * fetch is not a data access, and an even out-of-RAM or odd device access is
+ * outside the conversion's RAM/parity predicate. */
+static const aerr_fail aerr_fails[] = {
+    /* JMP (An) and JSR (An) set the program counter without checking the
+     * target's parity, so a direct JMP (A0) at $1000 would retire and fault only
+     * on the following step. This row places the program counter at the odd
+     * address directly rather than claiming a one-step JMP. No instruction word
+     * is fetched, so fault_opcode_valid is 0. */
+    {"odd instruction fetch", {0}, 0x2700, 0x8000, 0, 0, {{0}}, {{0}},
+     JW_FAULT_ADDRESS, 0x1801, 0, 0x1801, 0},
+    /* MOVE.L (A0),D0 at $200000: even, but at the arena end, so the address
+     * fault is kept. */
+    {"out-of-ram even read", {0x2010}, 0x2700, 0x8000, 0, 0, {{A0, 0x200000}}, {{0}},
+     JW_FAULT_ADDRESS, 0x200000, 0, 0, 1},
+    /* MOVE.W D0,(A0) at $00F03001: an odd device write, outside the arena. The
+     * diagnostic handoff ROM begins at $00800000, at or above the arena, so its
+     * accesses stay faults by the same RAM bound. */
+    {"odd device write", {0x3080}, 0x2700, 0x8000, 0, 0, {{A0, 0x00f03001}}, {{0}},
+     JW_FAULT_ADDRESS, 0x00f03001, 0, 0, 1},
+};
+
 /* The same words on every profile. A profile 1 to 3 machine has no exceptions: a
  * word that raises one on profile 4 faults as an unsupported opcode, or for a
  * zero divisor on profiles 2 and 3 as a divide by zero, at the instruction
