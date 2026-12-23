@@ -439,6 +439,13 @@ static const aerr_row aerr_rows[] = {
     {"odd long read", {0x2210}, 0x2700, 0x8000, 0x0c, 0x2000, {{A0, 0x1801}}, {{0}},
      0x7ff2, {0x00, 0x15, 0x00, 0x00, 0x18, 0x01, 0x22, 0x10, 0x27, 0x00, 0x00, 0x00, 0x10, 0x02},
      0x2700, 0x2000, 0x7ff2, {{0}}, 0, 0, 0},
+    /* Odd CHK.W (A0),D0 ($4190): jw_exception_step's operand path reads the
+     * bound word through jw_bus_read, so a profile-5 odd operand read delivers
+     * the vector-3 frame. CHK computes its flags only after a successful read,
+     * so D0 keeps its base value. */
+    {"odd chk operand", {0x4190}, 0x2700, 0x8000, 0x0c, 0x2000, {{A0, 0x1801}}, {{0}},
+     0x7ff2, {0x00, 0x15, 0x00, 0x00, 0x18, 0x01, 0x41, 0x90, 0x27, 0x00, 0x00, 0x00, 0x10, 0x02},
+     0x2700, 0x2000, 0x7ff2, {{0}}, 0, 0, 0},
     /* Odd long write MOVE.L D0,(A0) ($2080): R/W=0 and FC=5 make the status
      * word $0005. */
     {"odd long write", {0x2080}, 0x2700, 0x8000, 0x0c, 0x2000, {{A0, 0x1801}}, {{0}},
@@ -484,13 +491,13 @@ static const aerr_row aerr_rows[] = {
     {"odd byte is legal", {0x1010}, 0x2700, 0x8000, 0, 0, {{A0, 0x1801}}, {{0}},
      0, {0}, 0x2704, 0x1002, 0x8000, {{D0, 0x11223300}}, 0, 0, 0},
     /* Boundary: the highest odd address below the arena delivers; the access
-     * address is $0000FFFF. */
-    {"odd address at the arena edge", {0x2010}, 0x2700, 0x8000, 0x0c, 0x2000, {{A0, 0xffff}}, {{0}},
-     0x7ff2, {0x00, 0x15, 0x00, 0x00, 0xff, 0xff, 0x20, 0x10, 0x27, 0x00, 0x00, 0x00, 0x10, 0x02},
+     * address is $001FFFFF. */
+    {"odd address at the arena edge", {0x2010}, 0x2700, 0x8000, 0x0c, 0x2000, {{A0, 0x1fffff}}, {{0}},
+     0x7ff2, {0x00, 0x15, 0x00, 0x1f, 0xff, 0xff, 0x20, 0x10, 0x27, 0x00, 0x00, 0x00, 0x10, 0x02},
      0x2700, 0x2000, 0x7ff2, {{0}}, 0, 0, 0},
-    /* Boundary: the even address just below it reads RAM (zero) and takes no
-     * vector 3; Z is set. */
-    {"even address at the arena edge", {0x2010}, 0x2700, 0x8000, 0, 0, {{A0, 0xfffe}}, {{0}},
+    /* Boundary: an even in-RAM address reads RAM (zero) and takes no vector 3;
+     * Z is set. */
+    {"even address reads ram", {0x2010}, 0x2700, 0x8000, 0, 0, {{A0, 0xfffe}}, {{0}},
      0, {0}, 0x2704, 0x1002, 0x8000, {{D0, 0}}, 0, 0, 0},
     /* The frame overlaps vector slot 3: the manual pushes the frame before it
      * reads the vector (MC68000UM section 6.3.9.1), so the handler is taken
