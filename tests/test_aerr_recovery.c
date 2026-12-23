@@ -118,18 +118,16 @@ static int verify(jw_machine *m,enum check_mode mode)
     if(ir!=0x4cebu)MISMATCH("instruction register %04x is not 0x4ceb",(unsigned)ir);
     /* Stated policy. The offset modes deliberately pin the wrong displacement:
      * the delivered frame carries IR + 6, so +4 and +8 must be rejected. The
-     * correct modes require the exact after_access address and the pinned
-     * interior +6 inside the accepted [2,10] clamp. */
+     * correct modes require the exact after_access address, which already pins
+     * the offset to +6. */
     pc=be32(frame+10);
     if(mode==MODE_OFFSET4 || mode==MODE_OFFSET8){
         unsigned expected_offset=mode==MODE_OFFSET4?4u:8u;
         if(pc!=IR_ADDRESS+expected_offset)
             MISMATCH("stacked PC %08x is not the IR address + %u",(unsigned)pc,expected_offset);
     }else{
-        if(pc!=AFTER_ACCESS || pc-IR_ADDRESS!=6u)
+        if(pc!=AFTER_ACCESS)
             MISMATCH("stacked PC %08x is not the after_access listing address",(unsigned)pc);
-        if(pc-IR_ADDRESS<2u || pc-IR_ADDRESS>10u || pc-IR_ADDRESS==2u || pc-IR_ADDRESS==10u)
-            MISMATCH("stacked PC offset %u is not the pinned interior +6",(unsigned)(pc-IR_ADDRESS));
     }
     /* The twelve log words, in exact order. */
     CHECK(jw_machine_read_ram(m,LOG_ADDRESS,log,sizeof(log),&copied)==JW_OK && copied==sizeof(log));
@@ -228,8 +226,8 @@ static int check(const char *path,enum check_mode mode)
  * displacement patched from one to zero. The access becomes even, no vector 3
  * is taken, the MOVEM.L executes, and the guest reaches a distinct checked
  * result. The patch location is found by scanning the payload for the exact
- * six-byte form; zero or multiple matches is a hard failure, and a patch that
- * changes no byte is a hard failure. */
+ * six-byte form; zero or multiple matches is a hard failure. The subsequent
+ * frame and log comparisons reject a vacuous neutral run. */
 static int neutral(const char *path)
 {
     static uint8_t image[JW_MAX_CONTENT_BYTES+1];
@@ -244,8 +242,6 @@ static int neutral(const char *path)
     if(matches!=1u)MISMATCH("neutral scan found %u matches of the three-word form, expected exactly 1",matches);
     memcpy(patched,image,size);
     patched[match+2]=0x00u;patched[match+3]=0x00u;
-    if(patched[match+2]==image[match+2] && patched[match+3]==image[match+3])
-        MISMATCH("neutral patch changed no displacement byte");
     CHECK(jw_machine_create(&config,&m)==JW_OK && jw_machine_load(m,patched,size)==JW_OK);
     CHECK(!run(m,1000000,&steps));
     CHECK(jw_machine_inspect(m,&s)==JW_OK);
