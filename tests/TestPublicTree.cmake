@@ -98,6 +98,13 @@ file(REMOVE "${repo}/planted/gone.txt")
 check("${repo}" 1 "absent from the worktree")
 git("${repo}" rm -q --cached -- planted/gone.txt)
 
+# A non-ASCII tracked name is read raw (NUL-delimited), not C-quoted and
+# misreported as absent from the worktree.
+file(WRITE "${repo}/café.txt" "utf8\n")
+git("${repo}" add "café.txt")
+check("${repo}" 0 "^$")
+git("${repo}" rm -q -f -- "café.txt")
+
 # An empty index fails closed instead of passing vacuously.
 file(MAKE_DIRECTORY "${JW_TEST_DIR}/empty")
 git("${JW_TEST_DIR}/empty" init -q)

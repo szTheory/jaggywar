@@ -40,35 +40,42 @@ index=$(mktemp "${TMPDIR:-/tmp}/check-public-tree.XXXXXX") || {
     exit 1
 }
 trap 'rm -f "$index"' EXIT
-# Capture the whole index into a file so no exit runs inside a pipeline subshell.
-git -C "$top" ls-files --cached > "$index"
-listed=0
-while IFS= read -r path; do
-    [ -n "$path" ] || continue
-    listed=$((listed + 1))
-    if grep -qxF -e "$path" "$allowlist"; then
-        continue
-    fi
-    if [ ! -e "$top/$path" ] && [ ! -L "$top/$path" ]; then
-        echo "Public tree index lists a path absent from the worktree: $path" >&2
-        exit 1
-    fi
-    if [ -L "$top/$path" ] || [ ! -f "$top/$path" ]; then
-        echo "Public tree contains a non-regular tracked path: $path" >&2
-        exit 1
-    fi
-    size=$(wc -c < "$top/$path" | tr -d ' ')
-    if [ "$size" -gt "$size_limit" ]; then
-        echo "Public tree contains an oversized tracked file: $path" >&2
-        exit 1
-    fi
-    if ! LC_ALL=C tr -d '\000' < "$top/$path" | cmp -s - "$top/$path"; then
-        echo "Public tree contains an unlisted binary file: $path" >&2
-        exit 1
-    fi
-done < "$index"
+# Capture the whole index NUL-delimited so unusual names are not C-quoted.
+git -C "$top" ls-files --cached -z > "$index"
+listed=$(tr -cd '\000' < "$index" | wc -c | tr -d ' ')
 if [ "$listed" -eq 0 ]; then
     echo 'Public tree has no tracked files; the check cannot be vacuous.' >&2
+    exit 1
+fi
+# POSIX sh has no NUL-delimited read, so xargs -0 splits the list. A failing
+# path prints its reason and exits 255, which stops xargs; the outer test turns
+# that into exit 1.
+export top allowlist size_limit
+if ! xargs -0 sh -c '
+    for path do
+        [ -n "$path" ] || continue
+        if grep -qxF -e "$path" "$allowlist"; then
+            continue
+        fi
+        if [ ! -e "$top/$path" ] && [ ! -L "$top/$path" ]; then
+            echo "Public tree index lists a path absent from the worktree: $path" >&2
+            exit 255
+        fi
+        if [ -L "$top/$path" ] || [ ! -f "$top/$path" ]; then
+            echo "Public tree contains a non-regular tracked path: $path" >&2
+            exit 255
+        fi
+        size=$(wc -c < "$top/$path" | tr -d " ")
+        if [ "$size" -gt "$size_limit" ]; then
+            echo "Public tree contains an oversized tracked file: $path" >&2
+            exit 255
+        fi
+        if ! LC_ALL=C tr -d "\000" < "$top/$path" | cmp -s - "$top/$path"; then
+            echo "Public tree contains an unlisted binary file: $path" >&2
+            exit 255
+        fi
+    done
+' sh < "$index"; then
     exit 1
 fi
 
