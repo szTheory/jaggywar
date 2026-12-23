@@ -333,6 +333,11 @@ static const xfail xfails[] = {
     /* MOVE SR to an odd address is an address fault and writes nothing. */
     {"move sr to an odd address", {0x40d0}, 0x2700, 0x8000, 0, 0, {{A0, 0x1801}}, {{0}},
      JW_FAULT_ADDRESS, 0x1801, 0x7000},
+    /* Group-0 delivery is gated on the profile id, not the exceptions flag this
+     * profile also carries: an odd supervisor stack on RTE stays the unchanged
+     * address fault here and must not become a delivery. */
+    {"rte odd ssp", {0x4e73}, 0x2700, 0x8001, 0, 0, {{0}}, {{0}},
+     JW_FAULT_ADDRESS, 0x8001, 0},
 };
 
 /* Profile 5 address-error rows. A delivered odd width>1 data access stages the
