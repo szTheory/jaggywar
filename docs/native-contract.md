@@ -201,8 +201,7 @@ fetch, as the other forms added since profile 2 do.
 
 ### Failed delivery
 
-If the frame cannot be written (the stack pointer is odd, below 6 or the six bytes
-are not in RAM) or the handler cannot be fetched (an odd address or one outside
+For a six-byte group-1 or group-2 frame, if the frame cannot be written (the stack pointer is odd, below 6 or the six bytes are not in RAM); for the profile-5 group-0 vector-3 frame the bound is 14 bytes or the handler cannot be fetched (an odd address or one outside
 RAM), the step fails with `JW_FAULT_EXCEPTION_DELIVERY` (value 6). Only the fault
 record changes: the fault program counter is the address of the instruction (for
 the timer interrupt, the program counter at the time), the fault address is the
@@ -233,10 +232,9 @@ not manual evidence.
 
 ### Out of scope
 
-Address-error and bus-error frames, trace exceptions, interrupt priority changes,
+Profile 4 does not deliver address-error or bus-error frames; trace exceptions, interrupt priority changes,
 a privileged RESET, the MC68010 and later frame formats and forms, and cycle or bus
-timing are not implemented. An odd or out-of-RAM operand access keeps the unchanged
-address fault in profile 4 as in the others, and the trace bit is refused.
+timing are not implemented. An odd or out-of-RAM operand access keeps the unchanged address fault in profile 4 as in profiles 1 to 3; profile 5 delivers the group-0 vector-3 frame described below, and the trace bit is refused.
 
 ### Evidence
 
@@ -265,8 +263,7 @@ None of this is physical-CPU, bus-timing or Jaguar-board evidence.
 Select profile 5 with `JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM` or the headless
 `--profile 5` route. It is named
 `jaggywar-development-direct-load-tom`, uses API version 3, and requires a
-matching profile-5 JGD1 envelope. It includes profile 4's partial 68000,
-exceptions and supervisor behavior. It reports `video_available=1` and
+matching profile-5 JGD1 envelope. It includes profile 4's partial 68000, exceptions and supervisor behavior, and adds the group-0 vector-3 address-error frame for an odd width>1 RAM data access. It reports `video_available=1` and
 publishes a borrowed 160×120 row-major XRGB8888 field at the existing timing
 rollover. Logical input and the existing JERRY serial audio path remain
 available. The SDL host and the default libretro core select profile 2. The
@@ -318,6 +315,45 @@ instruction set, described under [Profile 5 DSP](#profile-5-dsp).
 | BORD1 `0xF0002A` | 16-bit write while disabled; also while the diagnostic handoff CRY beam runs | Low byte is the border red byte; high byte is green. With a handoff installed, a 32-bit write at `0xF0002A` sets BORD1 and BORD2 together. A change while the beam runs takes effect from the next rendered line. |
 | BORD2 `0xF0002C` | Same enable rule as BORD1 | Low byte is blue; the high byte must be zero. |
 | BG `0xF00058` | 16-bit write only | Accepted while enabled or disabled. Reads remain unsupported. BGEN samples BG after a successful STOP field and uses it for the following field. |
+
+### Address-error frame delivery
+
+Profile 5 delivers the manual's group-0 vector-3 frame for an odd width>1 RAM
+data access. The frame is 7 words / 14 bytes in MC68000UM Fig. 6-7 memory order
+from the new stack pointer upward: the status word, the access address high and
+low words, the instruction register (the faulting instruction's first word), the
+status register as it stood at the fault, and the program counter high and low
+words. The push order is the reverse.
+
+The status word's R/W bit 4 is 1 for a read and 0 for a write, I/N bit 3 is 0
+while processing an instruction, and FC bits 2-0 are 5 for a supervisor data
+access and 1 for a user data access; the upper bits are zero as stated emulator
+policy. The access address is the recomputed effective address. The stacked PC
+is the decode's candidate next PC clamped to `[first word + 2, first word + 10]`,
+stated as policy: first word + 6 for the measured three-word `MOVEM.L d16(An)`
+form, and first word + 2 for a form whose decode has not advanced.
+
+Only vector 3 uses group 0; every other profile-5 vector keeps the six-byte
+frame. RTE keeps its six-byte pop, so a group-0 handler discards the extra 8
+bytes. An odd byte access is legal and takes no vector 3, while an odd
+instruction fetch, an out-of-RAM even access and an odd device or ROM access keep
+`JW_FAULT_ADDRESS`. A double fault, an address error during address-error
+processing, is `JW_FAULT_EXCEPTION_DELIVERY` with the hardware halt labeled
+unmodeled. Delivery is selected by profile id 5, never by the exceptions flag.
+
+The odd width>1 RAM data access is an owner-accepted API v3 behavior change. The
+compatibility test is the `aerr_row` / `aerr_fail` rows in
+`tests/cpu_exceptions.h`, the six `--wrong-aerr-*` controls in
+`tests/test_exceptions.c`, and the authored `aerr_recovery` guest under
+`fixtures/development/`.
+
+Provenance: the frame order and status-word bits follow the NXP M68000 Family
+Programmer's Reference Manual, document M68000PRM, Motorola Inc., 1992, Appendix
+B Fig. B-2, whose PDF read at
+<https://www.nxp.com/docs/en/reference-manual/M68000PRM.pdf> has SHA-256
+`06e4864b78da0e815054cead9326b7ec9914661f240fd39a455f2061ff47c4e8`; the
+section-level rules also follow MC68000UM sections 5.4.4, 6.2.2, 6.2.5, 6.3.9.1,
+6.3.10, 6.4, Fig. 6-7 and Table 6-2.
 
 ### OLP outside RAM on the handoff
 
@@ -1497,7 +1533,7 @@ result is nonzero and copy C into X; NBCD defines its result, C, X and Z from th
 manual and its N and V follow the corpus. Scc writes `0xff` or `0x00` and changes
 no flag. A bit operation takes its bit number modulo 32 on a data register and
 modulo 8 on memory, and changes only Z. JMP pushes nothing; an odd or out-of-RAM
-target faults with no state change. MOVE to CCR writes only the low five bits.
+target faults with no state change. MOVE to CCR writes only the low five bits. On profile 5, an odd width>1 RAM data access delivers the group-0 vector-3 frame instead of `JW_FAULT_ADDRESS`; a device, ROM, instruction-fetch or out-of-RAM access keeps `JW_FAULT_ADDRESS`.
 
 TAS is not in the first five slices and TRAPV only in the exceptions slice, as sampling evidence, because the upstream marks both as
 not verified; their evidence is the hand vectors written from the manual. TAS
@@ -1545,8 +1581,7 @@ instruction semantics. They are not hardware, prefetch or bus-timing evidence.
 Separate hand-derived vectors from the Motorola manual cover each listed
 instruction and addressing-mode pair and the refusal cases.
 
-Instruction and word/long accesses are explicit big-endian RAM accesses, even aligned and completely
-inside 0..0x1fffff. Addresses above the 24-bit space are rejected, not masked.
+On profiles 1 to 4, instruction and word/long accesses are explicit big-endian RAM accesses, even aligned and completely inside 0..0x1fffff; an odd word or long RAM data access faults with `JW_FAULT_ADDRESS`. Profile 5 delivers the group-0 vector-3 frame for an odd width>1 RAM data access; an odd instruction fetch, an out-of-RAM even access and an odd device or ROM access keep `JW_FAULT_ADDRESS`. Addresses above the 24-bit space are rejected, not masked.
 Selected TOM timer/interrupt, controller, OP video and serial-audio registers
 are additionally mapped; the controller pair also accepts one aligned long read.
 Profiles 2, 3 and 4 also accept a 16-bit write of any value
@@ -1634,7 +1669,7 @@ MIT notice shipped as `tests/SingleStepTests-MIT.txt` covers the vendored data.
   `JW_FAULT_ADDRESS`, `JW_FAULT_DIVIDE_BY_ZERO`). Profile 4 takes TRAP, CHK, the
   zero-divide vector, TRAPV with V set, illegal words, line-A and line-F words and
   the privilege violation through the vector table, and still takes no
-  address-error or bus-error frame; see [its section](#profile-4-guest-visible-exceptions).
+  address-error or bus-error frame; see [its section](#profile-4-guest-visible-exceptions). Profile 5 delivers the group-0 vector-3 frame for an odd width>1 RAM data access and still takes no bus-error frame.
 - The classification oracle in `tests/opcode_classes.c` is derived by hand from
   the NXP *M68000 Family Programmer's Reference Manual (Includes CPU32
   Instructions)*, document M68000PRM, Motorola Inc., 1992, cited under Opcode

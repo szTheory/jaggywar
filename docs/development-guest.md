@@ -178,7 +178,7 @@ and publication remains an owner decision. External tool notices and obligations
 built `JW_GUEST_CHECKER` executable. The checker receives `IMAGE --check` and
 `IMAGE --expect-wrong`; the latter must execute and reject a deliberately wrong
 expectation with a semantic marker. Metadata IDs are `timed`, `catch`,
-`menu_input`, `colorcard`, `bitmap320`, `exceptions` or `arith_ea`; source/hex names match the ID and use the existing `layout.ld`.
+`menu_input`, `colorcard`, `bitmap320`, `exceptions`, `arith_ea` or `aerr_recovery`; source/hex names match the ID and use the existing `layout.ld`.
 Required keys cover source/layout/hex SHA256, raw/envelope lengths and SHA256,
 source/asset/image rights and independent oracle provenance. The recipe emits
 `ID.jgd` and `ID-guest-manifest.txt`, with fresh named build/log evidence, actual
@@ -425,6 +425,46 @@ as the other guests. Configure it with `-DJW_REBUILD_DEVELOPMENT_GUEST=ON` and
 `-DJW_GUEST_TOOLS_DIR=<tools directory>` as in [rebuild routes](#rebuild-routes),
 then run the same tests. `jw_exceptions_guest_headless` runs the image through
 `jaggywar-headless` on POSIX and is not registered on Windows.
+
+The source, log words and generated image are original project material for local
+development and testing. They are licensed under Apache-2.0. External tool notices and obligations remain separate.
+
+## Address-error recovery guest
+
+[`aerr_recovery.s`](../fixtures/development/aerr_recovery.s) is an original
+assembly guest for profile 5, `jaggywar-development-direct-load-tom`. It installs
+vector 3 only, at `0x0C`, sets `A3 = 0x1800`, and performs a three-word
+`MOVEM.L 1(A3),D2-D3`, an odd long read at `0x1801`. The emulated machine
+delivers the manual's group-0 vector-3 frame: 7 words / 14 bytes at
+`initial_stack - 14`. The handler logs the seven frame words plus a validation
+word and a resume marker, discards the extra 8 bytes with `ADDQ.L #8,SP`, and
+returns with RTE. The guest's `after_access` listing address is the stacked PC,
+so the frame pins the first word + 6 stacked-PC offset. It draws no asset and
+produces no video or audio.
+
+| Input or output | Identity |
+|---|---|
+| Assembly source | `aerr_recovery.s`, SHA256 `8ba984322c0da6f09c20450789b64068d539caaace61342d0b7b35cc46f5bbf8` |
+| Linker layout | `layout.ld`, SHA256 `31d2d8128ed0623ed26f858d4c2d3f29bfafaf733456993c3b93a6265849a582` |
+| Readable payload | `aerr_recovery.hex`, SHA256 `f450f792934108994eae2f569d2258d2fda7c2a44f58aa61c8593111f99e4cb4` |
+| Raw payload | 268 bytes, SHA256 `b5166f79ffedacd10cc47e276df7bd306a206d6988b66ff5395a18c70657cf13` |
+| Wrapped envelope | 300 bytes, SHA256 `ed921b958b8f34494a3adfa868820d8ea0c2ac94c22ad40c593dfee281fa8f06` |
+
+The [spec](../fixtures/development/aerr_recovery.cmake) is the authoritative
+record. The oracle, `tests/test_aerr_recovery.c`, holds the twelve-word log as
+authored literals worked from the assembler listing and the manual's frame
+layout, not copied from machine output. The PRM-fixed values are the status
+word's R/W, I/N and FC bits, the access address recomputed from the guest's own
+base and displacement, and the frame address `initial_stack - 14`; the stated
+policy is that the stacked PC is the instruction-register address plus 6, inside
+the accepted `[2,10]` clamp. A neutral control patches the displacement word to
+`0x0000`, so the access is even, no vector 3 is taken and no frame is written. A
+planted-wrong control flips the expected instruction-register log word and must
+exit 1 with `JW_GUEST_SEMANTIC_MISMATCH`; the stacked PC is also pinned to
+instruction register + 4 and + 8, and each must fail the same way, so the oracle
+cannot be satisfied by copying the emulator's own output. `jw_aerr_recovery_headless`
+runs the image through `jaggywar-headless` on POSIX and is not registered on
+Windows.
 
 The source, log words and generated image are original project material for local
 development and testing. They are licensed under Apache-2.0. External tool notices and obligations remain separate.

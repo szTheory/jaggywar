@@ -84,8 +84,7 @@ build/verify-debug/jaggywar-headless run --profile 4 --content build/verify-debu
 
 The guest takes twelve exceptions and stops after 232 software steps; the
 observed bytes are its log. The [native contract](docs/native-contract.md#profile-4-guest-visible-exceptions)
-defines the frame, the vectors, the failed-delivery fault and what is out of
-scope (address and bus errors, trace). The SDL host and libretro core do not offer
+defines the frame, the vectors, the failed-delivery fault and what profile 4 leaves out of scope (address and bus errors, trace). The SDL host and libretro core do not offer
 this profile, and profiles 1 to 3 keep faulting on these conditions.
 
 ## Profile 5: the DSP
@@ -97,7 +96,9 @@ samples, or the diagnostic
 [libretro handoff build](docs/libretro.md#diagnostic-cartridge-handoff); the SDL
 host and the default libretro core create profile 2. Timing and sound are not
 checked on hardware; see the [support page](docs/supported.md#graphics-and-audio-hardware)
-and the [DSP contract](docs/native-contract.md#profile-5-dsp).
+and the [DSP contract](docs/native-contract.md#profile-5-dsp). Profile 5 also
+delivers the manual's group-0 vector-3 address-error frame for an odd width>1 RAM
+data access; see the [profile 5 contract](docs/native-contract.md#profile-5-tom-time-base).
 
 ## Compiled C guest
 

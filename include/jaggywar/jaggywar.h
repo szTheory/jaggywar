@@ -15,6 +15,9 @@ extern "C" {
 /* Profile 4 is profile 2's 160x120 development profile with guest-visible 68000
  * exceptions, user mode and stack banking; see the native contract. */
 #define JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_EXCEPTIONS UINT32_C(4)
+/* Profile 5 is profile 4's 160x120 development profile plus a synthetic TOM time
+ * base and the group-0 vector-3 address-error frame for an odd width>1 RAM data
+ * access; see the native contract. */
 #define JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM UINT32_C(5)
 #define JW_ARENA_BYTES UINT32_C(2097152)
 #define JW_MAX_PAYLOAD_BYTES UINT32_C(65536)
