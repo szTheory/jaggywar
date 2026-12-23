@@ -241,4 +241,91 @@ endif()
 file(WRITE "${path}" "${after}")
 require_failure("${root}" "CMakeLists.txt lacks jw_${id}_headless")
 
+# Remove one row from the JW_REQUIRED_TESTS statement only, leaving the longer
+# row it prefixes (for example _guest inside _guest_rebuild) and the add_test
+# line intact. A substring scan would still see the row; a whole-token scan
+# must reject it.
+function(remove_required_row root row)
+  set(path "${root}/CMakeLists.txt")
+  file(READ "${path}" before)
+  string(REGEX MATCHALL "list\\(APPEND JW_REQUIRED_TESTS[^)]*\\)" statements "${before}")
+  set(found_statement "")
+  foreach(statement IN LISTS statements)
+    string(FIND "${statement}" " ${row} " hit)
+    if(NOT hit EQUAL -1)
+      set(found_statement "${statement}")
+      break()
+    endif()
+  endforeach()
+  if(found_statement STREQUAL "")
+    message(FATAL_ERROR "JW_GUEST_REGISTRATION: control setup found no JW_REQUIRED_TESTS list containing ${row}")
+  endif()
+  string(REPLACE " ${row} " " " fixed_statement "${found_statement}")
+  if(fixed_statement STREQUAL found_statement)
+    message(FATAL_ERROR "JW_GUEST_REGISTRATION: control did not remove ${row} from the list")
+  endif()
+  string(REPLACE "${found_statement}" "${fixed_statement}" after "${before}")
+  if(after STREQUAL before)
+    message(FATAL_ERROR "JW_GUEST_REGISTRATION: control did not change CMakeLists.txt")
+  endif()
+  string(FIND "${after}" "add_test(NAME ${row} " still_add_test)
+  if(still_add_test EQUAL -1)
+    message(FATAL_ERROR "JW_GUEST_REGISTRATION: control removed the add_test line instead of the list entry")
+  endif()
+  file(WRITE "${path}" "${after}")
+endfunction()
+
+# 9. Remove the standalone jw_<id>_guest row while leaving jw_<id>_guest_rebuild
+# and the add_test line intact. A substring scan accepts the longer row for the
+# shorter one; the whole-token scan must reject this.
+stage_tree(guest-prefix-deletion root)
+remove_required_row("${root}" "jw_${id}_guest")
+require_failure("${root}" "CMakeLists.txt lacks jw_${id}_guest")
+
+# 10. Same for the preflight row: remove jw_<id>_registration while leaving
+# jw_<id>_registration_control in place.
+stage_tree(registration-prefix-deletion root)
+remove_required_row("${root}" "jw_${id}_registration")
+require_failure("${root}" "CMakeLists.txt lacks jw_${id}_registration")
+
+# 11. Comment a required row out with a multi-line bracket comment (#[[ ... ]]),
+# keeping the row on its own line so a line-only stripper leaves it in place.
+# CMake block comments are not stripped by the scan, so the scan fails closed
+# rather than letting the row hide inside the comment.
+stage_tree(bracket-comment root)
+set(path "${root}/CMakeLists.txt")
+file(READ "${path}" before)
+string(REGEX MATCHALL "list\\(APPEND JW_REQUIRED_TESTS[^)]*\\)" statements "${before}")
+set(found_statement "")
+foreach(statement IN LISTS statements)
+  string(FIND "${statement}" " jw_${id}_guest_rebuild " hit)
+  if(NOT hit EQUAL -1)
+    set(found_statement "${statement}")
+    break()
+  endif()
+endforeach()
+if(found_statement STREQUAL "")
+  message(FATAL_ERROR "JW_GUEST_REGISTRATION: control setup found no JW_REQUIRED_TESTS list containing jw_${id}_guest_rebuild")
+endif()
+string(REPLACE " jw_${id}_guest_rebuild " "\n#[[ row commented out\n  jw_${id}_guest_rebuild\n  ]]\n  " fixed_statement "${found_statement}")
+if(fixed_statement STREQUAL found_statement)
+  message(FATAL_ERROR "JW_GUEST_REGISTRATION: control did not bracket-comment the row")
+endif()
+string(REPLACE "${found_statement}" "${fixed_statement}" after "${before}")
+file(WRITE "${path}" "${after}")
+require_failure("${root}" "bracket comments are not supported by the registration scan")
+
+# 12. Comment out the discovery guard in tests/TestVerification.cmake. Its text
+# survives a raw scan but the guard no longer runs; the scan strips comments
+# first, so it must reject this.
+stage_tree(commented-discovery-guard root)
+set(path "${root}/tests/TestVerification.cmake")
+file(READ "${path}" before)
+string(REPLACE "if(name MATCHES \"^jw_installed_" "# if(name MATCHES \"^jw_installed_" after "${before}")
+if(after STREQUAL before)
+  message(FATAL_ERROR "JW_GUEST_REGISTRATION: control did not comment out the discovery guard")
+endif()
+file(WRITE "${path}" "${after}")
+require_failure("${root}" "tests/TestVerification.cmake lacks ^jw_${id}_")
+
 message(STATUS "JW_GUEST_REGISTRATION: ${id} mutation controls ran")
