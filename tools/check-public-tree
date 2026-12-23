@@ -86,7 +86,7 @@ if ! xargs -0 sh -c '
     exit 1
 fi
 
-# Absolute home directory paths in any tracked file, binaries included.
+# Absolute home directory paths in any tracked text file; -I skips binaries.
 status=0
 git grep --cached -nIE -e '(^|[^A-Za-z0-9_.])(/Users/|/home/|[A-Za-z]:\\+Users\\+)[A-Za-z0-9_]' \
     -- ':(top)' >&2 || status=$?
