@@ -189,10 +189,249 @@ function(check_guide root)
   endforeach()
 endfunction()
 
+# The first line beginning "| ${field} |" in text, up to the next newline.
+function(require_table_row text field where out)
+  set(needle "| ${field} |")
+  string(FIND "${text}" "\n${needle}" at)
+  if(at EQUAL -1)
+    message(FATAL_ERROR "JW_DOCS: ${where} has no row '${field}'")
+  endif()
+  math(EXPR start "${at} + 1")
+  string(SUBSTRING "${text}" ${start} -1 rest)
+  string(FIND "${rest}" "\n" next)
+  if(next EQUAL -1)
+    set(row "${rest}")
+  else()
+    string(SUBSTRING "${rest}" 0 ${next} row)
+  endif()
+  set(${out} "${row}" PARENT_SCOPE)
+endfunction()
+
+# One table row must carry both the label and the rejected alternative.
+function(require_row_terms text field label rejected where)
+  require_table_row("${text}" "${field}" "${where}" row)
+  require_term("${row}" "${label}" "${where} row '${field}'")
+  require_term("${row}" "${rejected}" "${where} row '${field}'")
+endfunction()
+
+# The first line beginning "| " in text that contains name, up to the next newline.
+function(require_class_row text name where out)
+  set(rest "${text}")
+  while(TRUE)
+    string(FIND "${rest}" "${name}" at)
+    if(at EQUAL -1)
+      message(FATAL_ERROR "JW_DOCS: ${where} has no class row '${name}'")
+    endif()
+    string(SUBSTRING "${rest}" 0 ${at} before)
+    string(FIND "${before}" "\n" last_nl REVERSE)
+    if(last_nl EQUAL -1)
+      set(line_start 0)
+    else()
+      math(EXPR line_start "${last_nl} + 1")
+    endif()
+    string(SUBSTRING "${rest}" ${line_start} -1 tail)
+    string(FIND "${tail}" "\n" line_end)
+    if(line_end EQUAL -1)
+      set(line "${tail}")
+    else()
+      string(SUBSTRING "${tail}" 0 ${line_end} line)
+    endif()
+    string(FIND "${line}" "| " prefix)
+    if(prefix EQUAL 0)
+      set(${out} "${line}" PARENT_SCOPE)
+      return()
+    endif()
+    math(EXPR next "${at} + 1")
+    string(SUBSTRING "${rest}" ${next} -1 rest)
+  endwhile()
+endfunction()
+
+# Collapse runs of whitespace to one space, for prose term checks that may
+# wrap across a line. Table row lookups keep the raw text.
+function(collapse_whitespace text out)
+  string(REGEX REPLACE "[ \t\r\n]+" " " flat "${text}")
+  set(${out} "${flat}" PARENT_SCOPE)
+endfunction()
+
+# The profile-6 policy-boot contract: reset source, provenance labels, the
+# field-by-field entry state, the divergence table, the budget, the ten-outcome
+# classification, the prediction and the rights mechanism. Section-scoped and
+# per-row, so a deleted label, alternative, row or cell fails the check.
+function(check_policy_boot root)
+  read_doc("${root}" docs/policy-boot.md page)
+  # A private locator fails here first, so a mutation is reported by the forbid
+  # rather than masked by the H1 or a section check.
+  foreach(private .planning /Users/ .local/ "Application Support")
+    forbid_term("${page}" "${private}" docs/policy-boot.md)
+  endforeach()
+  require_term("${page}" "# Policy boot (profile 6)" docs/policy-boot.md)
+
+  section_of("${page}" "The reset source" docs/policy-boot.md reset_source)
+  collapse_whitespace("${reset_source}" reset_flat)
+  set(reset_where "docs/policy-boot.md section 'The reset source'")
+  foreach(term $000000 $000004 $E00000 $E00004 "boot ROM" shadowed undocumented $802000 third-party)
+    require_term("${reset_flat}" "${term}" "${reset_where}")
+  endforeach()
+
+  section_of("${page}" "Provenance labels" docs/policy-boot.md provenance)
+  collapse_whitespace("${provenance}" provenance_flat)
+  set(provenance_where "docs/policy-boot.md section 'Provenance labels'")
+  foreach(entry
+      "Documented::a primary manual"
+      "Policy::a stated emulator choice"
+      "Third-party::cited but not authoritative"
+      "Conventional::widely reported with no primary source")
+    string(REPLACE "::" ";" pair "${entry}")
+    list(GET pair 0 label)
+    list(GET pair 1 definition)
+    require_term("${provenance_flat}" "${label}" "${provenance_where}")
+    require_term("${provenance_flat}" "${definition}" "${provenance_where}")
+  endforeach()
+
+  section_of("${page}" "The policy entry state" docs/policy-boot.md entry_state)
+  collapse_whitespace("${entry_state}" entry_flat)
+  set(entry_where "docs/policy-boot.md section 'The policy entry state'")
+  foreach(term $802000 $1FFFFC $2700 $4000 $2000 $800404 "A0 = start" handoff absent
+      "vector table" zeroed RAM cleared "synthetic PIT" "development=1" "exceptions=1"
+      "Phase 67" "raw cartridge")
+    require_term("${entry_flat}" "${term}" "${entry_where}")
+  endforeach()
+
+  # Every entry-state row carries its label and rejected alternative, by a
+  # per-row lookup rather than a loose term anywhere in the section.
+  set(entry_rows
+    "PC::program start adopted as policy::$800404"
+    "SSP::Atari development-system recommendation::$4000"
+    "SR::68000 documented reset SR::$2000"
+    "D0-D7::matches existing reset::undefined at 68000 reset"
+    "A0-A6::matches existing reset::A0 = start"
+    "USP::Policy::unspecified"
+    "vector table::Policy::boot-ROM or DRAM vectors"
+    "RAM::Existing reset behaviour::boot-ROM residue"
+    "devices::Existing reset behaviour::boot-ROM-initialised"
+    "synthetic PIT::Existing behaviour, stated::real TOM timer"
+    "handoff::Structural::JWH handoff container")
+  foreach(entry IN LISTS entry_rows)
+    string(REPLACE "::" ";" parts "${entry}")
+    list(GET parts 0 field)
+    list(GET parts 1 label)
+    list(GET parts 2 rejected)
+    require_row_terms("${entry_state}" "${field}" "${label}" "${rejected}" "${entry_where}")
+    require_table_row("${entry_state}" "${field}" "${entry_where}" row)
+    string(REGEX REPLACE "[^|]" "" pipes "${row}")
+    string(LENGTH "${pipes}" pipe_count)
+    if(NOT pipe_count EQUAL 6)
+      message(FATAL_ERROR "JW_DOCS: docs/policy-boot.md entry-state row '${field}' must have 5 cells")
+    endif()
+  endforeach()
+
+  # Table shape: exactly eleven data rows after the header and separator.
+  set(header "| Field | Policy value | Label | Basis | Rejected alternative |")
+  string(FIND "${entry_state}" "${header}" header_at)
+  if(header_at EQUAL -1)
+    message(FATAL_ERROR "JW_DOCS: docs/policy-boot.md has no entry-state table header")
+  endif()
+  string(SUBSTRING "${entry_state}" ${header_at} -1 table_rest)
+  string(FIND "${table_rest}" "\n\n" table_end)
+  if(table_end EQUAL -1)
+    set(table_block "${table_rest}")
+  else()
+    string(SUBSTRING "${table_rest}" 0 ${table_end} table_block)
+  endif()
+  string(REGEX MATCHALL "\n\\| " data_row_starts "${table_block}")
+  list(LENGTH data_row_starts data_rows)
+  if(NOT data_rows EQUAL 11)
+    message(FATAL_ERROR "JW_DOCS: docs/policy-boot.md entry-state table has ${data_rows} rows, expected 11")
+  endif()
+
+  section_of("${page}" "Known divergences from a real handover" docs/policy-boot.md divergence)
+  collapse_whitespace("${divergence}" divergence_flat)
+  set(divergence_where "docs/policy-boot.md section 'Known divergences from a real handover'")
+  foreach(term $4000 $2000 "A0 = start" boot_state_divergence "synthetic PIT" $100 MEMCON1 I2S)
+    require_term("${divergence_flat}" "${term}" "${divergence_where}")
+  endforeach()
+
+  section_of("${page}" "Bounded run: budget and stopping rules" docs/policy-boot.md budget)
+  collapse_whitespace("${budget}" budget_flat)
+  set(budget_where "docs/policy-boot.md section 'Bounded run: budget and stopping rules'")
+  foreach(term 4,000,000 30-minute "1 replay" "0 fixes" "across calls" JW_MAX_WORK_STEPS
+      1,000,000 JW_LIMIT_EXCEEDED JW_STOP_OUTPUT JW_STOP_BUDGET yield "insufficient evidence")
+    require_term("${budget_flat}" "${term}" "${budget_where}")
+  endforeach()
+
+  section_of("${page}" "Blocker classification (ten outcomes)" docs/policy-boot.md classes)
+  collapse_whitespace("${classes}" classes_flat)
+  set(classes_where "docs/policy-boot.md section 'Blocker classification (ten outcomes)'")
+  set(class_names
+    "Content-admission refusal"
+    "Missing instruction"
+    "Device access refused"
+    "Mapping error"
+    "Exception taken to an uninitialized vector"
+    "Entry-state divergence"
+    "Exception/user-mode model not enabled"
+    "Policy-configuration gap"
+    "Missing-device wait"
+    "Insufficient evidence")
+  foreach(name IN LISTS class_names)
+    require_term("${classes_flat}" "${name}" "${classes_where}")
+  endforeach()
+  require_term("${classes_flat}" "JW_STOP_WAITING" "${classes_where}")
+
+  # Count the decisions before the per-row loop, so a mutated decision reports
+  # the count rather than a row-shape failure.
+  string(REGEX MATCHALL "Stop[.]" decisions "${classes}")
+  list(LENGTH decisions decision_count)
+  if(decision_count LESS 10)
+    message(FATAL_ERROR "JW_DOCS: docs/policy-boot.md classification has ${decision_count} decisions, expected 10")
+  endif()
+  foreach(name IN LISTS class_names)
+    require_class_row("${classes}" "${name}" "${classes_where}" row)
+    string(REGEX REPLACE "[^|]" "" pipes "${row}")
+    string(LENGTH "${pipes}" pipe_count)
+    set(row_ok TRUE)
+    if(NOT pipe_count EQUAL 6)
+      set(row_ok FALSE)
+    else()
+      string(REGEX MATCH "[|][[:space:]]*[|]" empty_cell "${row}")
+      if(NOT empty_cell STREQUAL "")
+        set(row_ok FALSE)
+      endif()
+    endif()
+    string(FIND "${row}" "Stop." stop_at)
+    if(NOT row_ok OR stop_at EQUAL -1)
+      message(FATAL_ERROR "JW_DOCS: docs/policy-boot.md class '${name}' row must have 5 non-empty cells")
+    endif()
+  endforeach()
+
+  section_of("${page}" "Non-blocker outcomes" docs/policy-boot.md non_blocker)
+  collapse_whitespace("${non_blocker}" non_blocker_flat)
+  require_term("${non_blocker_flat}" "non-blocker" "docs/policy-boot.md section 'Non-blocker outcomes'")
+
+  section_of("${page}" "Predicted first blocker" docs/policy-boot.md prediction)
+  collapse_whitespace("${prediction}" prediction_flat)
+  set(prediction_where "docs/policy-boot.md section 'Predicted first blocker'")
+  foreach(term "Primary:" "Runner-up:" boot_state_divergence)
+    require_term("${prediction_flat}" "${term}" "${prediction_where}")
+  endforeach()
+
+  section_of("${page}" "Rights position and enforcement" docs/policy-boot.md rights)
+  collapse_whitespace("${rights}" rights_flat)
+  set(rights_where "docs/policy-boot.md section 'Rights position and enforcement'")
+  foreach(term "No boot ROM" "no firmware" signature checksum tools/check-public-tree
+      tools/public-tree-allowlist.txt "1 MiB" NUL)
+    require_term("${rights_flat}" "${term}" "${rights_where}")
+  endforeach()
+
+  read_doc("${root}" docs/supported.md supported)
+  require_term("${supported}" "policy-boot.md" docs/supported.md)
+endfunction()
+
 function(run_checks root)
   check_support_page("${root}")
   check_allowlists("${root}")
   check_guide("${root}")
+  check_policy_boot("${root}")
 endfunction()
 
 if(JW_MODE STREQUAL "check")
