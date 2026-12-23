@@ -29,13 +29,19 @@ if [ ! -r "$allowlist" ]; then
     echo 'Public tree allowlist is missing or unreadable.' >&2
     exit 1
 fi
+# Enumerate the whole index from the repository top, so a run below the root
+# still sees every tracked path.
+top=$(git rev-parse --show-toplevel) || {
+    echo 'Public tree check cannot resolve the repository root.' >&2
+    exit 1
+}
 index=$(mktemp "${TMPDIR:-/tmp}/check-public-tree.XXXXXX") || {
     echo 'Public tree check cannot create a temporary file.' >&2
     exit 1
 }
 trap 'rm -f "$index"' EXIT
 # Capture the whole index into a file so no exit runs inside a pipeline subshell.
-git ls-files --cached > "$index"
+git -C "$top" ls-files --cached > "$index"
 listed=0
 while IFS= read -r path; do
     [ -n "$path" ] || continue
@@ -43,20 +49,20 @@ while IFS= read -r path; do
     if grep -qxF -e "$path" "$allowlist"; then
         continue
     fi
-    if [ ! -e "./$path" ] && [ ! -L "./$path" ]; then
+    if [ ! -e "$top/$path" ] && [ ! -L "$top/$path" ]; then
         echo "Public tree index lists a path absent from the worktree: $path" >&2
         exit 1
     fi
-    if [ -L "./$path" ] || [ ! -f "./$path" ]; then
+    if [ -L "$top/$path" ] || [ ! -f "$top/$path" ]; then
         echo "Public tree contains a non-regular tracked path: $path" >&2
         exit 1
     fi
-    size=$(wc -c < "./$path" | tr -d ' ')
+    size=$(wc -c < "$top/$path" | tr -d ' ')
     if [ "$size" -gt "$size_limit" ]; then
         echo "Public tree contains an oversized tracked file: $path" >&2
         exit 1
     fi
-    if ! LC_ALL=C tr -d '\000' < "./$path" | cmp -s - "./$path"; then
+    if ! LC_ALL=C tr -d '\000' < "$top/$path" | cmp -s - "$top/$path"; then
         echo "Public tree contains an unlisted binary file: $path" >&2
         exit 1
     fi

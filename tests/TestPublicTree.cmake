@@ -72,6 +72,17 @@ git("${repo}" add planted/oversize.txt)
 check("${repo}" 1 "oversized tracked file")
 git("${repo}" rm -q -f -- planted/oversize.txt)
 
+# A run below the repository root still checks the whole tree: the oversized
+# file at the root is caught from a subdirectory (the listing is top-anchored).
+file(MAKE_DIRECTORY "${repo}/sub")
+file(WRITE "${repo}/sub/keep.txt" "keep\n")
+git("${repo}" add sub/keep.txt)
+file(WRITE "${repo}/root-oversize.txt" "${padding}")
+git("${repo}" add root-oversize.txt)
+check("${repo}/sub" 1 "oversized tracked file")
+git("${repo}" rm -q -f -- root-oversize.txt)
+git("${repo}" rm -q -f -- sub/keep.txt)
+
 # A tracked symlink is refused as a non-regular path.
 file(MAKE_DIRECTORY "${repo}/planted")
 file(CREATE_LINK "missing-target" "${repo}/planted/link" SYMBOLIC)
