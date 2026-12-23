@@ -1340,7 +1340,14 @@ int jw_exception_step(const jw_machine *m, jw_state *s, uint32_t op,
     if (op==0x4e73) {
         uint32_t restored_sr,restored_pc;
         *address=s->sp;
-        if (!mem_extent(*address,6)) return -1;
+        if (!mem_extent(*address,6)) {
+            /* The six-byte frame read is a data access: record its kind and
+             * extent so a profile-5 RTE at an odd SSP converts to vector 3 and
+             * then refuses the delivery, exactly as RTS and the other stack
+             * forms do. */
+            writes->access=JW_ACCESS_READ;writes->access_width=6u;
+            return -1;
+        }
         restored_sr=mem_read(m,*address,2);restored_pc=mem_read(m,*address+2u,4);
         if (restored_sr&~UINT32_C(0x271f)) {*fault_kind=JW_FAULT_STATUS;return -1;}
         *address=restored_pc;

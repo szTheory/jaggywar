@@ -531,6 +531,12 @@ static const aerr_fail aerr_fails[] = {
      JW_FAULT_EXCEPTION_DELIVERY, 0x00000c, 0, 0, 1},
     {"aerr handler out of ram", {0x2210}, 0x2700, 0x8000, 0x0c, 0x200000, {{A0, 0x1801}}, {{0}},
      JW_FAULT_EXCEPTION_DELIVERY, 0x200000, 0, 0, 1},
+    /* RTE reads its six-byte frame as a data access, so a profile-5 RTE at an
+     * odd SSP converts to vector 3 and then refuses the group-0 delivery
+     * atomically: the double fault keeps the delivery fault and changes nothing
+     * but the fault record. */
+    {"rte odd ssp", {0x4e73}, 0x2700, 0x8001, 0x0c, 0x2000, {{0}}, {{0}},
+     JW_FAULT_EXCEPTION_DELIVERY, 0x8001, 0, 0, 1},
     {"aerr double fault", {0x2210}, 0x2700, 0x8001, 0x0c, 0x2000, {{A0, 0x1801}}, {{0}},
      JW_FAULT_EXCEPTION_DELIVERY, 0x8001, 0, 0, 1},
 };
