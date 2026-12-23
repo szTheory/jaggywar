@@ -352,7 +352,34 @@ static int aerr_programs(jw_machine *m)
         CHECK(m->state.fault == JW_FAULT_NONE && m->state.pc == 0x1006 && m->state.stopped == 1);
         CHECK(m->state.d[1] == 0xdeadbeef && m->state.sp == 0x8000);
     }
-    printf("aerr programs: discard-and-resume and repair-and-redirect both end at the STOP\n");
+    /* Bounded loop: MOVE.L (A0),D1 at $1000 re-faults, the handler discards the
+     * eight extra bytes and RTEs to the stacked PC, and BRA.S at $1002 jumps
+     * back, so the loop never terminates on its own. The per-call step budget
+     * bounds it: 100 retired instructions then JW_STOP_BUDGET, no fault and no
+     * host hang. */
+    {
+        static const uint16_t words[2] = {0x2210, 0x60fc};
+        set_up(m, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM, words, 2, 0x2700);
+        *register_field(&m->state, A0) = 0x1801;
+        m->state.sp = 0x200000;
+        store(m, 0x0c, 4, 0x1100);      /* vector 3 slot */
+        store(m, 0x1100, 2, 0x508f);    /* ADDQ.L #8,SP */
+        store(m, 0x1102, 2, 0x4e73);    /* RTE */
+        CHECK(jw_machine_advance(m, 100, &pressed, &result) == JW_OK);
+        CHECK(result.stop_reason == JW_STOP_BUDGET && result.retired_instructions == 100);
+        CHECK(m->state.fault == JW_FAULT_NONE);
+        /* A fresh setup with a one-step budget stops after the single delivery
+         * with no fault and no hang. */
+        set_up(m, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM, words, 2, 0x2700);
+        *register_field(&m->state, A0) = 0x1801;
+        m->state.sp = 0x200000;
+        store(m, 0x0c, 4, 0x1100);
+        store(m, 0x1100, 2, 0x508f);
+        store(m, 0x1102, 2, 0x4e73);
+        CHECK(jw_machine_advance(m, 1, &pressed, &result) == JW_OK);
+        CHECK(result.retired_instructions == 1 && m->state.fault == JW_FAULT_NONE);
+    }
+    printf("aerr programs: discard-and-resume, repair-and-redirect and the bounded loop all stop cleanly\n");
     return 0;
 }
 

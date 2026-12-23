@@ -470,6 +470,15 @@ static const aerr_row aerr_rows[] = {
      * vector 3; Z is set. */
     {"even address at the arena edge", {0x2010}, 0x2700, 0x8000, 0, 0, {{A0, 0xfffe}}, {{0}},
      0, {0}, 0x2704, 0x1002, 0x8000, {{D0, 0}}, 0, 0, 0},
+    /* The frame overlaps vector slot 3: the manual pushes the frame before it
+     * reads the vector (MC68000UM section 6.3.9.1), so the handler is taken
+     * from the pushed bytes. A7 $1a puts the 14-byte frame at $0c, exactly slot
+     * 3; the handler is the status word $0015 then the access-address high word
+     * $0000, so the PC after delivery is $00150000. The 14 bytes at $0c read
+     * back as pushed and A7 ends at $0000000c. */
+    {"frame over vector slot 3", {0x2210}, 0x2700, 0x1a, 0, 0, {{A0, 0x1801}}, {{0}},
+     0x0c, {0x00, 0x15, 0x00, 0x00, 0x18, 0x01, 0x22, 0x10, 0x27, 0x00, 0x00, 0x00, 0x10, 0x02},
+     0x2700, 0x00150000, 0x0c, {{0}}, 0, 0, 0},
 };
 
 /* Access failures on profile 5 that keep the address fault: an odd instruction
@@ -492,6 +501,27 @@ static const aerr_fail aerr_fails[] = {
      * accesses stay faults by the same RAM bound. */
     {"odd device write", {0x3080}, 0x2700, 0x8000, 0, 0, {{A0, 0x00f03001}}, {{0}},
      JW_FAULT_ADDRESS, 0x00f03001, 0, 0, 1},
+    /* AERR-03 delivery refusals. A measured odd long read converts to vector 3,
+     * then the entry refuses atomically: an odd stack pointer, a stack pointer
+     * below the 14-byte frame, a stack pointer inside [6,14), an odd handler and
+     * an out-of-RAM handler. Each leaves the machine unchanged but the fault
+     * record. A failed vector-3 delivery during conversion is the double fault;
+     * the hardware halt is unmodeled, so the delivery fault is the stated
+     * policy. */
+    {"aerr odd ssp", {0x2210}, 0x2700, 0x8001, 0x0c, 0x2000, {{A0, 0x1801}}, {{0}},
+     JW_FAULT_EXCEPTION_DELIVERY, 0x8001, 0, 0, 1},
+    {"aerr ssp below the frame", {0x2210}, 0x2700, 0x000006, 0x0c, 0x2000, {{A0, 0x1801}}, {{0}},
+     JW_FAULT_EXCEPTION_DELIVERY, 6, 0, 0, 1},
+    /* The old six-byte check would have accepted sp 8 (8 >= 6); the group-0 path
+     * requires 14 bytes, so no partial six-byte frame commits. */
+    {"aerr ssp inside [6,14)", {0x2210}, 0x2700, 0x000008, 0x0c, 0x2000, {{A0, 0x1801}}, {{0}},
+     JW_FAULT_EXCEPTION_DELIVERY, 8, 0, 0, 1},
+    {"aerr odd handler", {0x2210}, 0x2700, 0x8000, 0x0c, 0x2001, {{A0, 0x1801}}, {{0}},
+     JW_FAULT_EXCEPTION_DELIVERY, 0x2001, 0, 0, 1},
+    {"aerr handler out of ram", {0x2210}, 0x2700, 0x8000, 0x0c, 0x200000, {{A0, 0x1801}}, {{0}},
+     JW_FAULT_EXCEPTION_DELIVERY, 0x200000, 0, 0, 1},
+    {"aerr double fault", {0x2210}, 0x2700, 0x8001, 0x0c, 0x2000, {{A0, 0x1801}}, {{0}},
+     JW_FAULT_EXCEPTION_DELIVERY, 0x8001, 0, 0, 1},
 };
 
 /* The same words on every profile. A profile 1 to 3 machine has no exceptions: a
