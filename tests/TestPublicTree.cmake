@@ -52,6 +52,13 @@ file(TO_CMAKE_PATH "${repo}" url)
 git("${JW_TEST_DIR}" clone -q --depth 1 "file://${url}" shallow)
 check("${JW_TEST_DIR}/shallow" 1 "full-depth clone" --history)
 
+# An unlisted binary fails even though it is small: the allowlist is exact-path.
+file(MAKE_DIRECTORY "${repo}/planted")
+file(COPY "${JW_SOURCE_DIR}/tests/data/m68000-movem.bin" DESTINATION "${repo}/planted")
+git("${repo}" add planted/m68000-movem.bin)
+check("${repo}" 1 "unlisted binary file")
+git("${repo}" rm -q -f -- planted/m68000-movem.bin)
+
 # Home paths are assembled here so this file does not hold one.
 set(root "/")
 set(users "Users")

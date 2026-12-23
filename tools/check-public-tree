@@ -19,6 +19,53 @@ if [ -n "$paths" ]; then
     exit 1
 fi
 
+# Refuse an oversized or binary tracked file unless it is an exact allowlist entry.
+# The allowlist is resolved from this script's directory so the scratch-repo
+# control in tests/TestPublicTree.cmake reads the real list, not a local one.
+size_limit=1048576
+script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+allowlist="$script_dir/public-tree-allowlist.txt"
+if [ ! -r "$allowlist" ]; then
+    echo 'Public tree allowlist is missing or unreadable.' >&2
+    exit 1
+fi
+index=$(mktemp "${TMPDIR:-/tmp}/check-public-tree.XXXXXX") || {
+    echo 'Public tree check cannot create a temporary file.' >&2
+    exit 1
+}
+trap 'rm -f "$index"' EXIT
+# Capture the whole index into a file so no exit runs inside a pipeline subshell.
+git ls-files --cached > "$index"
+listed=0
+while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    listed=$((listed + 1))
+    if grep -qxF -e "$path" "$allowlist"; then
+        continue
+    fi
+    if [ ! -e "./$path" ] && [ ! -L "./$path" ]; then
+        echo "Public tree index lists a path absent from the worktree: $path" >&2
+        exit 1
+    fi
+    if [ -L "./$path" ] || [ ! -f "./$path" ]; then
+        echo "Public tree contains a non-regular tracked path: $path" >&2
+        exit 1
+    fi
+    size=$(wc -c < "./$path" | tr -d ' ')
+    if [ "$size" -gt "$size_limit" ]; then
+        echo "Public tree contains an oversized tracked file: $path" >&2
+        exit 1
+    fi
+    if ! LC_ALL=C tr -d '\000' < "./$path" | cmp -s - "./$path"; then
+        echo "Public tree contains an unlisted binary file: $path" >&2
+        exit 1
+    fi
+done < "$index"
+if [ "$listed" -eq 0 ]; then
+    echo 'Public tree has no tracked files; the check cannot be vacuous.' >&2
+    exit 1
+fi
+
 # Absolute home directory paths in any tracked file, binaries included.
 status=0
 git grep --cached -nIE -e '(^|[^A-Za-z0-9_.])(/Users/|/home/|[A-Za-z]:\\+Users\\+)[A-Za-z0-9_]' \
