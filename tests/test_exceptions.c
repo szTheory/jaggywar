@@ -233,6 +233,46 @@ static int exception_rows(jw_machine *m, jw_machine *other)
     return run_refusals(m, other);
 }
 
+/* AERR-01 end to end on profile 5: the measured odd MOVEM.L d16(A4) long read
+ * delivers the 14-byte group-0 frame and the handler discards the extra eight
+ * bytes and RTEs to the stacked PC. Instruction at $1000: MOVEM.L d16(A4),regs
+ * with displacement 1 and mask D1; A4 $1800, so the effective address is
+ * $1801 and the first transfer is refused. The decode has consumed both
+ * extension words, so the stacked PC is $1006 (first word + 6). The frame at
+ * $8000-14 = $7FF2, in MC68000UM Fig. 6-7 memory order: status word $0015
+ * (R/W=1 read, I/N=0, FC=5 supervisor), access address $00001801, instruction
+ * register $4CEC, stacked SR $2700, stacked PC $00001006. The handler at $2000
+ * is ADDQ.L #8,SP then RTE, which resumes at $1006 (MOVEQ #5,D0). D1 keeps its
+ * base value: the refused transfer set no register. */
+static int aerr_tracer(void)
+{
+    static const uint16_t words[3] = {0x4cec, 0x0001, 0x0002};
+    static const uint8_t frame[14] = {0x00, 0x15, 0x00, 0x00, 0x18, 0x01, 0x4c, 0xec,
+                                      0x27, 0x00, 0x00, 0x00, 0x10, 0x06};
+    jw_machine *m = NULL;
+    jw_config config = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM};
+    jw_advance_result result;
+    CHECK(jw_machine_create(&config, &m) == JW_OK);
+    set_up(m, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM, words, 3, 0x2700);
+    *register_field(&m->state, A4) = 0x1800;
+    m->state.sp = 0x8000;
+    store(m, 0x0c, 4, 0x2000);          /* vector 3 slot */
+    store(m, 0x2000, 2, 0x508f);        /* ADDQ.L #8,SP */
+    store(m, 0x2002, 2, 0x4e73);        /* RTE */
+    store(m, 0x1006, 2, 0x7005);        /* MOVEQ #5,D0 */
+    CHECK(jw_machine_advance(m, 1, &pressed, &result) == JW_OK && result.retired_instructions == 1);
+    CHECK(m->state.fault == JW_FAULT_NONE && m->state.pc == 0x2000 && m->state.sp == 0x7ff2 &&
+          m->state.sr == 0x2700);
+    CHECK(!memcmp(m->ram + 0x7ff2, frame, sizeof(frame)));
+    CHECK(jw_machine_advance(m, 3, &pressed, &result) == JW_OK && result.retired_instructions == 3);
+    CHECK(m->state.fault == JW_FAULT_NONE && m->state.pc == 0x1008 && m->state.sp == 0x8000);
+    CHECK(m->state.d[0] == 5 && m->state.d[1] == base_d[1]);
+    printf("aerr tracer: odd MOVEM.L read delivers 14 bytes, resumes at %x with D0 %u\n",
+           (unsigned)m->state.pc, (unsigned)m->state.d[0]);
+    jw_machine_destroy(m);
+    return 0;
+}
+
 
 /* User and supervisor mode end to end: a program drops to user mode, traps twice
  * and returns through RTE, and the same program run in chunks of 1 and of 17
@@ -574,8 +614,9 @@ int main(int argc, char **argv)
     jw_config config = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_EXCEPTIONS};
     int status;
     CHECK(other && jw_machine_create(&config, &m) == JW_OK);
-    if (argc == 1) status = surface() || lifecycle() || exception_rows(m, other) || tracer() || predicate_agreement() ||
-                 privilege_matrix(m, other) || move_from_sr_matrix(m) || interrupt_rows(m, other) || vector_flags();
+    if (argc == 1) status = surface() || lifecycle() || exception_rows(m, other) || aerr_tracer() || tracer() ||
+                 predicate_agreement() || privilege_matrix(m, other) || move_from_sr_matrix(m) ||
+                 interrupt_rows(m, other) || vector_flags();
     else if (argc == 4 && !strcmp(argv[1], "--identity"))
         status = run_identity(argv[2], 0) || run_identity(argv[3], 0);
     else if (argc == 4 && !strcmp(argv[1], "--expect-wrong-identity"))
