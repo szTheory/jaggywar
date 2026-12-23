@@ -296,6 +296,66 @@ static int run_aerr_rows(jw_machine *m, jw_machine *other)
     return 0;
 }
 
+/* AERR-02 end to end on profile 5. Program A: the measured odd long write is
+ * delivered, the handler discards the eight extra group-0 bytes and RTEs to the
+ * stacked PC, and the aborted write commits no memory or register effect. The
+ * manual's RTE pops only the six-byte SR + PC frame (MC68000UM section 6.3.9.1),
+ * so a handler that does not need the group-0 fields discards them and resumes.
+ * Program B: the handler repairs the base register and rewrites the stacked PC
+ * so the faulting instruction re-executes. The emulator does not complete or
+ * retry the aborted access on its own; the handler chose to re-execute. */
+static int aerr_programs(jw_machine *m)
+{
+    jw_advance_result result;
+    /* Program A: MOVE.L D0,(A0) at $1000 with A0 odd; MOVEQ #5,D0 at $1002;
+     * STOP #$2700 at $1004. The STOP makes the run terminate: without it the
+     * resumed MOVEQ would fall through zeroed RAM to the handler at $1100,
+     * whose RTE would pop a zero status register and fault. */
+    {
+        static const uint16_t words[4] = {0x2080, 0x7005, 0x4e72, 0x2700};
+        set_up(m, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM, words, 4, 0x2700);
+        *register_field(&m->state, A0) = 0x1801;
+        *register_field(&m->state, D0) = 0xcafebabe;
+        m->state.sp = 0x8000;
+        store(m, 0x0c, 4, 0x1100);      /* vector 3 slot */
+        store(m, 0x1100, 2, 0x508f);    /* ADDQ.L #8,SP */
+        store(m, 0x1102, 2, 0x4e73);    /* RTE */
+        CHECK(jw_machine_advance(m, 1, &pressed, &result) == JW_OK && result.retired_instructions == 1);
+        CHECK(m->state.fault == JW_FAULT_NONE && m->state.pc == 0x1100 && m->state.sp == 0x7ff2);
+        CHECK(jw_machine_advance(m, 10, &pressed, &result) == JW_OK);
+        CHECK(m->state.fault == JW_FAULT_NONE && m->state.pc == 0x1008 && m->state.stopped == 1);
+        CHECK(m->state.d[0] == 5 && m->state.sp == 0x8000);
+        CHECK(!m->ram[0x1800] && !m->ram[0x1801] && !m->ram[0x1802] && !m->ram[0x1803]);
+    }
+    /* Program B: MOVE.L (A0),D1 at $1000 with A0 odd; STOP #$2700 at $1002.
+     * The handler LEA 0x1800.L,A0 repairs the base, ADDQ.L #8,SP discards the
+     * eight extra bytes, MOVE.L #0x1000,2(SP) redirects the stacked PC to the
+     * faulting instruction, and RTE re-executes it deliberately at the even
+     * address. */
+    {
+        static const uint16_t words[4] = {0x2210, 0x4e72, 0x2700, 0};
+        set_up(m, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM, words, 4, 0x2700);
+        *register_field(&m->state, A0) = 0x1801;
+        m->state.sp = 0x8000;
+        store(m, 0x1800, 4, 0xdeadbeef);
+        store(m, 0x0c, 4, 0x1100);      /* vector 3 slot */
+        store(m, 0x1100, 2, 0x41f9);    /* LEA 0x1800.L,A0 */
+        store(m, 0x1102, 4, 0x00001800);
+        store(m, 0x1106, 2, 0x508f);    /* ADDQ.L #8,SP */
+        store(m, 0x1108, 2, 0x2f7c);    /* MOVE.L #0x1000,2(SP) */
+        store(m, 0x110a, 4, 0x00001000);
+        store(m, 0x110e, 2, 0x0002);
+        store(m, 0x1110, 2, 0x4e73);    /* RTE */
+        CHECK(jw_machine_advance(m, 1, &pressed, &result) == JW_OK && result.retired_instructions == 1);
+        CHECK(m->state.fault == JW_FAULT_NONE && m->state.pc == 0x1100 && m->state.sp == 0x7ff2);
+        CHECK(jw_machine_advance(m, 10, &pressed, &result) == JW_OK);
+        CHECK(m->state.fault == JW_FAULT_NONE && m->state.pc == 0x1006 && m->state.stopped == 1);
+        CHECK(m->state.d[1] == 0xdeadbeef && m->state.sp == 0x8000);
+    }
+    printf("aerr programs: discard-and-resume and repair-and-redirect both end at the STOP\n");
+    return 0;
+}
+
 /* User and supervisor mode end to end: a program drops to user mode, traps twice
  * and returns through RTE, and the same program run in chunks of 1 and of 17
  * steps ends in the same machine. The program, at $1000:
@@ -637,7 +697,7 @@ int main(int argc, char **argv)
     int status;
     CHECK(other && jw_machine_create(&config, &m) == JW_OK);
     if (argc == 1) status = surface() || lifecycle() || exception_rows(m, other) || aerr_tracer() ||
-                 run_aerr_rows(m, other) || tracer() || predicate_agreement() ||
+                 run_aerr_rows(m, other) || aerr_programs(m) || tracer() || predicate_agreement() ||
                  privilege_matrix(m, other) || move_from_sr_matrix(m) || interrupt_rows(m, other) ||
                  vector_flags();
     else if (argc == 4 && !strcmp(argv[1], "--identity"))
