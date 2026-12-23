@@ -121,6 +121,25 @@ function(validate_projection file expected_runs expected_fields)
   if(NOT "${run_seconds}" MATCHES "^[0-9]+[.][0-9]+$")
     message(FATAL_ERROR "run_field_unit: run_seconds")
   endif()
+  # The display figure is load-bearing, not cosmetic: its first eight decimal
+  # places must equal run_ticks * system_clocks_per_tick / system_clock_hz (the
+  # integer floor), so a stale value fails even though the tick and clock figures
+  # above are pinned. The projection carries 0.0443628359 for 131072 x 9 /
+  # 26590906 = 0.044362835925..., whose first eight decimal places are 04436283.
+  string(REGEX MATCH "^[0-9]+[.]([0-9]+)$" seconds_parts "${run_seconds}")
+  set(seconds_frac "${CMAKE_MATCH_1}00000000")
+  string(SUBSTRING "${seconds_frac}" 0 8 shown_seconds_frac)
+  math(EXPR expected_seconds_frac
+    "${run_ticks} * ${clocks} * 100000000 / ${clock_hz}")
+  string(LENGTH "${expected_seconds_frac}" expected_seconds_length)
+  if(expected_seconds_length LESS 8)
+    math(EXPR seconds_pad "8 - ${expected_seconds_length}")
+    string(REPEAT "0" ${seconds_pad} seconds_pad_zeros)
+    set(expected_seconds_frac "${seconds_pad_zeros}${expected_seconds_frac}")
+  endif()
+  if(NOT "${shown_seconds_frac}" STREQUAL "${expected_seconds_frac}")
+    message(FATAL_ERROR "run_field_unit: run_seconds")
+  endif()
 
   projection_get(native_completed schema "${json}" native_run last_completed)
   projection_get(native_changed schema "${json}" native_run last_changed)
@@ -348,5 +367,9 @@ control(fields_per_run "\"fields_per_run\": 2.66" "\"fields_per_run\": 2.67"
 control(fields_per_run_source
   "\"fields_per_run_source\": \"jw_run_field_unit\""
   "\"fields_per_run_source\": \"other\"" "fields_per_run_source")
+# A stale run_seconds is rejected even though the tick and clock figures above
+# are pinned: 0.5 is shape-valid but disagrees with 131072 x 9 / 26590906.
+control(run_seconds "\"run_seconds\": 0.0443628359" "\"run_seconds\": 0.5"
+  "run_seconds")
 
 message(STATUS "run_field_unit: runs=${measured_runs} fields=${measured_fields} scaled=${measured_scaled} controls=${control_count}")
