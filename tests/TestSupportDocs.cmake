@@ -353,6 +353,17 @@ function(check_policy_boot root)
   foreach(term $4000 $2000 "A0 = start" boot_state_divergence "synthetic PIT" $100 MEMCON1 I2S)
     require_term("${divergence_flat}" "${term}" "${divergence_where}")
   endforeach()
+  # Every divergence is its own row, so deleting one is a failure rather than a
+  # loss that the surviving terms mask; and the table is closed at eight rows.
+  foreach(name "Stack pointer" "Status register" "A0" "Boot ROM" "Normal-path device state" "Memory map" "Vector table" "Timer")
+    require_table_row("${divergence}" "${name}" "${divergence_where}" divergence_row)
+  endforeach()
+  # Eight data rows plus the header row; a ninth difference is refused too.
+  string(REGEX MATCHALL "\n[|] [A-Za-z0-9]" divergence_rows "${divergence}")
+  list(LENGTH divergence_rows divergence_row_count)
+  if(NOT divergence_row_count EQUAL 9)
+    message(FATAL_ERROR "JW_DOCS: ${divergence_where} has ${divergence_row_count} table rows, expected 8 data rows and a header")
+  endif()
 
   section_of("${page}" "Bounded run: budget and stopping rules" docs/policy-boot.md budget)
   collapse_whitespace("${budget}" budget_flat)
@@ -385,7 +396,9 @@ function(check_policy_boot root)
   # the count rather than a row-shape failure.
   string(REGEX MATCHALL "Stop[.]" decisions "${classes}")
   list(LENGTH decisions decision_count)
-  if(decision_count LESS 10)
+  # Exactly ten: a closure claim fails by addition as well as by omission, so an
+  # eleventh class row must be refused rather than accepted as "at least ten".
+  if(NOT decision_count EQUAL 10)
     message(FATAL_ERROR "JW_DOCS: docs/policy-boot.md classification has ${decision_count} decisions, expected 10")
   endif()
   foreach(name IN LISTS class_names)
@@ -521,5 +534,11 @@ control(policy-entry-row-label docs/policy-boot.md "| RAM | cleared | Existing r
 control(policy-entry-alt docs/policy-boot.md "boot-ROM residue" "residue" "does not contain 'boot-ROM residue'")
 control(policy-entry-row docs/policy-boot.md "| handoff |" "| removed |" "has no row")
 control(policy-class-evidence docs/policy-boot.md "| Stop. Record the register family" "| | Stop. Record the register family" "must have 5 non-empty cells")
+# The divergence table is per-row: deleting one difference is refused.
+control(policy-divergence-row docs/policy-boot.md "| Boot ROM | executed from its reset vectors | not executed |
+" "" "has no row")
+# Closure fails by addition too: an eleventh class row is refused.
+control(policy-class-eleven docs/policy-boot.md "| 10 | Insufficient evidence (default)" "| 11 | Extra class | reachable when a row is added | an extra row | Stop. Record it. |
+| 10 | Insufficient evidence (default)" "expected 10")
 
 message(STATUS "JW_DOCS: ${control_count} controls ran")
