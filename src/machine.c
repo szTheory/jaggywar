@@ -368,8 +368,12 @@ static int cpu_step(jw_machine *machine, const jw_input *input, int *timer_resta
     } else if ((op & 0xfff8) == 0x0c40 || (op & 0xfff8) == 0x0c80) {
         uint32_t size = (op & 0x80) ? 4u : 2u;
         uint32_t mask = size == 2 ? UINT32_C(0xffff) : UINT32_MAX;
+        /* The immediate is part of the instruction stream, not a data operand:
+         * fetch it like every other immediate so a refused read sets no
+         * data-access kind and cannot be converted to an address error. */
         address = pc+2;
-        if (!jw_bus_read(machine, &next, &writes, address, size, &value)) goto fail;
+        if (!mem_read_extent(machine, address, size)) goto fail;
+        value = mem_read(machine, address, size);
         jw_arithmetic_flags(&next, next.d[op & 7], value, next.d[op & 7]-value, mask, 1);
         next.pc = pc+2+size;
     } else if ((op & 0xff00) == 0x6000 || (op & 0xff00) == 0x6600) {
