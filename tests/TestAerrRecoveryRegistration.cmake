@@ -94,8 +94,46 @@ stage_tree(list-deletion root)
 remove_from_required_list("${root}")
 require_failure("${root}" "CMakeLists.txt lacks jw_${id}_guest_rebuild")
 
-# 2. Remove one aerr_recovery occurrence from cmake/Verify.cmake so only three
-# remain, below the required four.
+# 2. Comment out jw_<id>_guest_rebuild inside the JW_REQUIRED_TESTS statement,
+# keeping the statement parseable and the add_test line intact. The row is no
+# longer registered even though its text is still in the file, so a
+# comment-blind scan would pass and this must fail.
+function(comment_out_required_row root)
+  set(path "${root}/CMakeLists.txt")
+  file(READ "${path}" before)
+  string(REGEX MATCHALL "list\\(APPEND JW_REQUIRED_TESTS[^)]*\\)" statements "${before}")
+  set(found_statement "")
+  foreach(statement IN LISTS statements)
+    string(FIND "${statement}" "jw_${id}_guest_rebuild" hit)
+    if(NOT hit EQUAL -1)
+      set(found_statement "${statement}")
+      break()
+    endif()
+  endforeach()
+  if(found_statement STREQUAL "")
+    message(FATAL_ERROR "JW_GUEST_REGISTRATION: control setup found no JW_REQUIRED_TESTS list containing jw_${id}_guest_rebuild")
+  endif()
+  # End the comment at an inserted newline so the remaining rows and the
+  # closing paren stay live; the row itself is now only a comment.
+  string(REPLACE "jw_${id}_guest_rebuild" "# jw_${id}_guest_rebuild\n  " fixed_statement "${found_statement}")
+  if(fixed_statement STREQUAL found_statement)
+    message(FATAL_ERROR "JW_GUEST_REGISTRATION: control did not comment out the row")
+  endif()
+  string(REPLACE "${found_statement}" "${fixed_statement}" after "${before}")
+  if(after STREQUAL before)
+    message(FATAL_ERROR "JW_GUEST_REGISTRATION: control did not change CMakeLists.txt")
+  endif()
+  string(FIND "${after}" "add_test(NAME jw_${id}_guest_rebuild" still_add_test)
+  if(still_add_test EQUAL -1)
+    message(FATAL_ERROR "JW_GUEST_REGISTRATION: control removed the add_test line instead of commenting the list entry")
+  endif()
+  file(WRITE "${path}" "${after}")
+endfunction()
+stage_tree(commented-row root)
+comment_out_required_row("${root}")
+require_failure("${root}" "CMakeLists.txt lacks jw_${id}_guest_rebuild")
+
+# 3. Remove aerr_recovery from the identity allow-list in cmake/Verify.cmake.
 stage_tree(verify-deletion root)
 set(path "${root}/cmake/Verify.cmake")
 file(READ "${path}" before)
@@ -117,9 +155,31 @@ if(NOT remaining_count EQUAL 3)
   message(FATAL_ERROR "JW_GUEST_REGISTRATION: control expected three remaining ${id} occurrences, found ${remaining_count}")
 endif()
 file(WRITE "${path}" "${after}")
-require_failure("${root}" "cmake/Verify.cmake lacks ${id}")
+require_failure("${root}" "cmake/Verify.cmake lacks ${id} in the guest identity allow-list")
 
-# 3. Remove the discovery-guard token from tests/TestVerification.cmake.
+# 4. Remove aerr_recovery from one guest loop in cmake/Verify.cmake and add a
+# comment carrying the id, so the raw occurrence count stays at four. A
+# count-only check would pass; the loop no longer binds the guest, so the
+# structural check must fail.
+stage_tree(verify-loop-deletion root)
+set(path "${root}/cmake/Verify.cmake")
+file(READ "${path}" before)
+set(full_loop "foreach(guest timed catch menu_input colorcard bitmap320 exceptions arith_ea dsp_lifecycle development ${id})")
+set(short_loop "foreach(guest timed catch menu_input colorcard bitmap320 exceptions arith_ea dsp_lifecycle development)")
+string(REPLACE "${full_loop}" "${short_loop}" after "${before}")
+if(after STREQUAL before)
+  message(FATAL_ERROR "JW_GUEST_REGISTRATION: control found no guest loop with ${id} to shorten")
+endif()
+string(APPEND after "\n# ${id} placeholder\n")
+string(REGEX MATCHALL "${id}" remaining "${after}")
+list(LENGTH remaining remaining_count)
+if(NOT remaining_count EQUAL 4)
+  message(FATAL_ERROR "JW_GUEST_REGISTRATION: control expected four raw ${id} occurrences, found ${remaining_count}")
+endif()
+file(WRITE "${path}" "${after}")
+require_failure("${root}" "cmake/Verify.cmake lacks ${id} in a guest loop")
+
+# 5. Remove the discovery-guard token from tests/TestVerification.cmake.
 stage_tree(discovery-deletion root)
 set(path "${root}/tests/TestVerification.cmake")
 file(READ "${path}" before)
@@ -130,7 +190,7 @@ endif()
 file(WRITE "${path}" "${after}")
 require_failure("${root}" "tests/TestVerification.cmake lacks ^jw_${id}_")
 
-# 4. Remove the id from the recipe's identity allow-list.
+# 6. Remove the id from the recipe's identity allow-list.
 stage_tree(allow-list-deletion root)
 set(path "${root}/cmake/BuildDevelopmentGuest.cmake")
 file(READ "${path}" before)
@@ -141,21 +201,42 @@ endif()
 file(WRITE "${path}" "${after}")
 require_failure("${root}" "cmake/BuildDevelopmentGuest.cmake lacks ${id}")
 
-# 5. Append to the recipe without updating the copied provenance, so the digest
+# 7. Append to the recipe without updating the copied provenance, so the digest
 # check fails before any guest build.
 stage_tree(recipe-digest-drift root)
 set(path "${root}/cmake/BuildDevelopmentGuest.cmake")
 file(APPEND "${path}" "\n# registration-control mutation\n")
 require_failure("${root}" "fixtures/development/provenance.cmake lacks")
 
-# 6. Remove the headless file-route token from the copied CMakeLists.txt, so the
-# headless row is no longer registered on hosts with a file route.
-stage_tree(headless-deletion root)
+# 8. Remove jw_<id>_headless from the JW_FILE_ROUTE_TESTS statement only,
+# leaving its add_test line intact. A whole-file token scan would still see the
+# add_test name, so only statement scoping catches this.
+stage_tree(headless-list-deletion root)
 set(path "${root}/CMakeLists.txt")
 file(READ "${path}" before)
-string(REPLACE "jw_${id}_headless" "" after "${before}")
+string(REGEX MATCHALL "list\\(APPEND JW_FILE_ROUTE_TESTS[^)]*\\)" statements "${before}")
+set(found_statement "")
+foreach(statement IN LISTS statements)
+  string(FIND "${statement}" "jw_${id}_headless" hit)
+  if(NOT hit EQUAL -1)
+    set(found_statement "${statement}")
+    break()
+  endif()
+endforeach()
+if(found_statement STREQUAL "")
+  message(FATAL_ERROR "JW_GUEST_REGISTRATION: control setup found no JW_FILE_ROUTE_TESTS list containing jw_${id}_headless")
+endif()
+string(REPLACE " jw_${id}_headless" "" fixed_statement "${found_statement}")
+if(fixed_statement STREQUAL found_statement)
+  message(FATAL_ERROR "JW_GUEST_REGISTRATION: control did not change the JW_FILE_ROUTE_TESTS statement")
+endif()
+string(REPLACE "${found_statement}" "${fixed_statement}" after "${before}")
 if(after STREQUAL before)
   message(FATAL_ERROR "JW_GUEST_REGISTRATION: control did not change CMakeLists.txt")
+endif()
+string(FIND "${after}" "add_test(NAME jw_${id}_headless" still_add_test)
+if(still_add_test EQUAL -1)
+  message(FATAL_ERROR "JW_GUEST_REGISTRATION: control removed the add_test line instead of the list entry")
 endif()
 file(WRITE "${path}" "${after}")
 require_failure("${root}" "CMakeLists.txt lacks jw_${id}_headless")
