@@ -479,6 +479,12 @@ static const aerr_row aerr_rows[] = {
     {"frame over vector slot 3", {0x2210}, 0x2700, 0x1a, 0, 0, {{A0, 0x1801}}, {{0}},
      0x0c, {0x00, 0x15, 0x00, 0x00, 0x18, 0x01, 0x22, 0x10, 0x27, 0x00, 0x00, 0x00, 0x10, 0x02},
      0x2700, 0x00150000, 0x0c, {{0}}, 0, 0, 0},
+    /* SSP boundary: an even SSP of $1000 leaves exactly 14 bytes below it, the
+     * smallest successful group-0 frame. The frame at $0FF2 is the same
+     * measured odd long read. */
+    {"ssp exactly 14 bytes", {0x2210}, 0x2700, 0x1000, 0x0c, 0x2000, {{A0, 0x1801}}, {{0}},
+     0xff2, {0x00, 0x15, 0x00, 0x00, 0x18, 0x01, 0x22, 0x10, 0x27, 0x00, 0x00, 0x00, 0x10, 0x02},
+     0x2700, 0x2000, 0xff2, {{0}}, 0, 0, 0},
 };
 
 /* Access failures on profile 5 that keep the address fault: an odd instruction
@@ -518,6 +524,11 @@ static const aerr_fail aerr_fails[] = {
      JW_FAULT_EXCEPTION_DELIVERY, 8, 0, 0, 1},
     {"aerr odd handler", {0x2210}, 0x2700, 0x8000, 0x0c, 0x2001, {{A0, 0x1801}}, {{0}},
      JW_FAULT_EXCEPTION_DELIVERY, 0x2001, 0, 0, 1},
+    /* One byte short: an even SSP of $0C has only 12 bytes below it, so the
+     * group-0 frame cannot be staged. The old six-byte check would have
+     * accepted it. */
+    {"aerr ssp 12 bytes", {0x2210}, 0x2700, 0x00000c, 0x0c, 0x2000, {{A0, 0x1801}}, {{0}},
+     JW_FAULT_EXCEPTION_DELIVERY, 0x00000c, 0, 0, 1},
     {"aerr handler out of ram", {0x2210}, 0x2700, 0x8000, 0x0c, 0x200000, {{A0, 0x1801}}, {{0}},
      JW_FAULT_EXCEPTION_DELIVERY, 0x200000, 0, 0, 1},
     {"aerr double fault", {0x2210}, 0x2700, 0x8001, 0x0c, 0x2000, {{A0, 0x1801}}, {{0}},

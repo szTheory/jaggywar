@@ -21,6 +21,8 @@ static void put32(uint8_t *p, uint32_t n)
 { p[0] = (uint8_t)(n >> 24); p[1] = (uint8_t)(n >> 16); p[2] = (uint8_t)(n >> 8); p[3] = (uint8_t)n; }
 static void put16(uint8_t *p, uint32_t n)
 { p[0] = (uint8_t)(n >> 8); p[1] = (uint8_t)n; }
+static void put32le(uint8_t *p, uint32_t n)
+{ p[0] = (uint8_t)n; p[1] = (uint8_t)(n >> 8); p[2] = (uint8_t)(n >> 16); p[3] = (uint8_t)(n >> 24); }
 
 /* MOVEQ #5,D0 then STOP #$2700, as an envelope naming `profile`. */
 #define SMALL_BYTES 38u
@@ -293,6 +295,174 @@ static int run_aerr_rows(jw_machine *m, jw_machine *other)
         fprintf(stderr, "aerr: TRAP #3 six-byte frame on profile 5\n");
         return 1;
     }
+    return 0;
+}
+
+/* Standard FNV-1a 64, the same change detector the accepted-set ratchet uses. */
+#define JW_FNV1A64_OFFSET 14695981039346656037ull
+#define JW_FNV1A64_PRIME 1099511628211ull
+static uint64_t fnv1a64(const uint8_t *bytes, size_t length)
+{
+    uint64_t hash = JW_FNV1A64_OFFSET;
+    size_t i;
+    for (i = 0; i < length; ++i) { hash ^= bytes[i]; hash *= JW_FNV1A64_PRIME; }
+    return hash;
+}
+
+/* The fault record and the state it left, as 29 little-endian uint32_t fields:
+ * fault, fault_processor, fault_pc, fault_address, fault_opcode,
+ * fault_opcode_valid, pc, sp, inactive_sp, sr, d[0..7], a[0..6], stopped,
+ * total_steps, retired_instructions, interrupt_entries. The `wrong` flag flips
+ * the low byte of the serialized fault_address so a control can prove the
+ * comparison is able to fail. */
+static uint64_t fault_record_digest(const jw_state *s, int wrong)
+{
+    uint8_t buf[29 * 4];
+    uint32_t field[29];
+    unsigned i, k = 0;
+    field[0] = (uint32_t)s->fault; field[1] = s->fault_processor; field[2] = s->fault_pc;
+    field[3] = s->fault_address; field[4] = s->fault_opcode; field[5] = s->fault_opcode_valid;
+    field[6] = s->pc; field[7] = s->sp; field[8] = s->inactive_sp; field[9] = s->sr;
+    for (i = 0; i < 8; ++i) field[10 + i] = s->d[i];
+    for (i = 0; i < 7; ++i) field[18 + i] = s->a[i];
+    field[25] = s->stopped; field[26] = (uint32_t)s->total_steps;
+    field[27] = (uint32_t)s->retired_instructions; field[28] = (uint32_t)s->interrupt_entries;
+    for (i = 0; i < 29; ++i) { put32le(buf + k, field[i]); k += 4; }
+    if (wrong) buf[12] ^= 1u;
+    return fnv1a64(buf, sizeof(buf));
+}
+
+/* One odd access on a machine created with the profile-4 config and then set
+ * up for `profile` must keep the pre-change fault record. Profile 1 has no
+ * development decode, so it runs the absolute-long form. */
+static int digest_case(jw_machine *m, uint32_t profile, uint64_t *digest)
+{
+    static const uint16_t read[1] = {0x2010};                       /* MOVE.L (A0),D0 */
+    static const uint16_t read_long[3] = {0x2039, 0x0000, 0x1801};  /* MOVE.L 0x1801.L,D0 */
+    jw_advance_result result;
+    if (profile == 1) set_up(m, profile, read_long, 3, 0x2700);
+    else {
+        set_up(m, profile, read, 1, 0x2700);
+        *register_field(&m->state, A0) = 0x1801;
+    }
+    CHECK(jw_machine_advance(m, 1, &pressed, &result) == JW_GUEST_FAULT && !result.actual_steps);
+    CHECK(m->state.fault == JW_FAULT_ADDRESS && m->state.fault_address == 0x1801 &&
+          m->state.fault_opcode == (profile == 1 ? 0x2039u : 0x2010u) && m->state.fault_opcode_valid == 1);
+    *digest = fault_record_digest(&m->state, 0);
+    return 0;
+}
+
+/* Profiles 1-4 stay byte-identical: the odd access keeps JW_FAULT_ADDRESS and
+ * the fault record matches a digest captured from the pre-change tree at HEAD
+ * 0586e5f, before any Plan 62-01 src/ change, with exactly this serialization.
+ * The Plan 62-01 conversion is gated on profile id 5, so these records must not
+ * move. The accepted-set ratchets (2,733 / 31,798 / 31,798 / 32,359) are the
+ * independent byte-identity evidence for the corpus; the control
+ * --wrong-aerr-digest flips one serialized byte and must fail. */
+static int aerr_digest(jw_machine *m)
+{
+    static const uint64_t pinned[4] = {0xf9736191805b4566ull, 0x8bbf00e78a82231eull,
+                                       0x8bbf00e78a82231eull, 0x8bbf00e78a82231eull};
+    uint32_t profile;
+    for (profile = 1; profile <= 4; ++profile) {
+        uint64_t digest = 0;
+        if (digest_case(m, profile, &digest)) { fprintf(stderr, "aerr digest profile %u\n", (unsigned)profile); return 1; }
+        if (digest != pinned[profile - 1]) {
+            fprintf(stderr, "aerr digest profile %u: %016llx\n", (unsigned)profile, (unsigned long long)digest);
+            return 1;
+        }
+    }
+    printf("aerr digest: profiles 1-4 match the pre-change fault records\n");
+    return 0;
+}
+
+/* Determinism across reset, replay and work-step partition. The program is
+ * loaded from a JGD1 image, not set_up: jw_machine_reset clears RAM and restores
+ * only the loaded payload, so a set_up machine has no program after a reset and
+ * a reset/replay assertion on it would be vacuous. The program installs vector
+ * slot 3 inside the loaded image (the slot itself is not in the payload, so a
+ * reset zeroes it and the program reinstalls it), reads an odd long, and the
+ * handler discards the eight extra group-0 bytes and RTEs to the stacked PC.
+ *   0x1000 MOVE.L #0x1100,0xC.L   0x23fc 00001100 0000000c
+ *   0x100a LEA 0x1801.L,A0        0x41f9 00001801
+ *   0x1010 MOVE.L (A0),D1         0x2210   (the faulting read; stacked PC 0x1012)
+ *   0x1012 MOVEQ #5,D0            0x7005
+ *   0x1014 STOP #$2700            0x4e72 2700
+ *   0x1100 ADDQ.L #8,SP; RTE      0x508f 4e73 */
+#define AERR_DET_PAYLOAD 0x104u
+static void aerr_det_envelope(uint8_t *bytes)
+{
+    memset(bytes, 0, 32 + AERR_DET_PAYLOAD);
+    memcpy(bytes, "JGD1", 4);
+    put16(bytes + 4, 1); put16(bytes + 6, 32);
+    put32(bytes + 8, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
+    put32(bytes + 12, 0x1000); put32(bytes + 16, 0x1000); put32(bytes + 20, 0x200000);
+    put32(bytes + 24, AERR_DET_PAYLOAD);
+    put16(bytes + 32 + 0x00, 0x23fc);
+    put32(bytes + 32 + 0x02, 0x00001100);
+    put32(bytes + 32 + 0x06, 0x0000000c);
+    put16(bytes + 32 + 0x0a, 0x41f9);
+    put32(bytes + 32 + 0x0c, 0x00001801);
+    put16(bytes + 32 + 0x10, 0x2210);
+    put16(bytes + 32 + 0x12, 0x7005);
+    put16(bytes + 32 + 0x14, 0x4e72);
+    put16(bytes + 32 + 0x16, 0x2700);
+    put16(bytes + 32 + 0x100, 0x508f);
+    put16(bytes + 32 + 0x102, 0x4e73);
+}
+
+/* Load the image and run to the STOP in chunks of `chunk` steps. */
+static int aerr_det_load(jw_machine *m)
+{
+    uint8_t image[32 + AERR_DET_PAYLOAD];
+    aerr_det_envelope(image);
+    CHECK(jw_machine_load(m, image, sizeof(image)) == JW_OK);
+    return 0;
+}
+
+static int aerr_det_advance(jw_machine *m, uint32_t chunk)
+{
+    jw_input input = {{0, 0}};
+    jw_advance_result result;
+    unsigned rounds = 0;
+    do {
+        CHECK(jw_machine_advance(m, chunk, &input, &result) == JW_OK);
+        CHECK(++rounds < 1000000u);
+    } while (result.stop_reason != JW_STOP_WAITING);
+    return 0;
+}
+
+static int aerr_det_run(jw_machine *m, uint32_t chunk)
+{
+    CHECK(!aerr_det_load(m));
+    return aerr_det_advance(m, chunk);
+}
+
+static int aerr_determinism(void)
+{
+    static const uint32_t chunks[] = {1, 17, 257, 1000000};
+    jw_config config = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM};
+    jw_machine *whole = NULL, *m = NULL;
+    size_t i;
+    CHECK(jw_machine_create(&config, &whole) == JW_OK && jw_machine_create(&config, &m) == JW_OK);
+    CHECK(!aerr_det_run(whole, 1000000));
+    CHECK(whole->state.fault == JW_FAULT_NONE && whole->state.d[0] == 5 && whole->state.d[1] == 0 &&
+          whole->state.a[0] == 0x1801 && whole->state.stopped == 1 && whole->state.pc == 0x1018 &&
+          whole->state.sp == 0x200000);
+    for (i = 0; i < sizeof(chunks)/sizeof(chunks[0]); ++i) {
+        CHECK(!aerr_det_run(m, chunks[i]));
+        CHECK(same_machine(m, whole));
+        /* A reset clears RAM but restores the loaded payload, so the replay
+         * (with no reload) reinstalls slot 3 and reaches the same machine. */
+        if (chunks[i] == 257) {
+            CHECK(jw_machine_reset(m) == JW_OK);
+            CHECK(!aerr_det_advance(m, 257));
+            CHECK(same_machine(m, whole));
+        }
+    }
+    printf("aerr determinism: chunks 1, 17, 257 and 1000000 and a reset replay all reach the same machine\n");
+    jw_machine_destroy(whole);
+    jw_machine_destroy(m);
     return 0;
 }
 
@@ -724,7 +894,8 @@ int main(int argc, char **argv)
     int status;
     CHECK(other && jw_machine_create(&config, &m) == JW_OK);
     if (argc == 1) status = surface() || lifecycle() || exception_rows(m, other) || aerr_tracer() ||
-                 run_aerr_rows(m, other) || aerr_programs(m) || tracer() || predicate_agreement() ||
+                 run_aerr_rows(m, other) || aerr_programs(m) || aerr_digest(m) || aerr_determinism() ||
+                 tracer() || predicate_agreement() ||
                  privilege_matrix(m, other) || move_from_sr_matrix(m) || interrupt_rows(m, other) ||
                  vector_flags();
     else if (argc == 4 && !strcmp(argv[1], "--identity"))
