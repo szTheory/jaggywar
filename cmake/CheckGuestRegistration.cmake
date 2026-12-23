@@ -113,12 +113,12 @@ foreach(token "jw_${id}_image" "JW_GUEST_CHECKER_${id}" "jw-test-aerr-recovery")
   endif()
 endforeach()
 
-# 2. cmake/Verify.cmake: the receipt-identity allow-list plus the three guest
-# loops. An occurrence count is not a structural check: an id removed from one
-# loop and added as a comment elsewhere keeps the count, while the loop no
-# longer binds the guest's manifest. Require the id inside the allow-list
-# statement and inside every foreach(guest ...) statement, and require exactly
-# the three loops this phase uses, so neither move can pass.
+# 2. cmake/Verify.cmake: the receipt-identity allow-list plus the guest loops.
+# A bare loop count cannot tell the manifest-binding loop from the others, so
+# anchor on the jw_guest_manifest call: it must sit inside a foreach(guest ...)
+# loop (not after the loop has closed) whose header names the id. Then require
+# the id inside every foreach(guest ...) loop so a row removed from any loop is
+# still visible.
 jw_registration_file("cmake/Verify.cmake" verify_text)
 jw_registration_uncommented("${verify_text}" verify_text)
 set(verify_allow_pattern [=[if\(NOT id MATCHES "\^[^"]*\$"\)]=])
@@ -130,11 +130,30 @@ string(FIND "${verify_allow}" "${id}" verify_allow_found)
 if(verify_allow_found EQUAL -1)
   message(FATAL_ERROR "JW_GUEST_REGISTRATION: cmake/Verify.cmake lacks ${id} in the guest identity allow-list")
 endif()
-string(REGEX MATCHALL "foreach\\(guest [^)]*\\)" verify_loops "${verify_text}")
-list(LENGTH verify_loops verify_loop_count)
-if(NOT verify_loop_count EQUAL 3)
-  message(FATAL_ERROR "JW_GUEST_REGISTRATION: cmake/Verify.cmake has ${verify_loop_count} guest loops, expected 3")
+string(FIND "${verify_text}" "jw_guest_manifest(" binding_call REVERSE)
+if(binding_call EQUAL -1)
+  message(FATAL_ERROR "JW_GUEST_REGISTRATION: cmake/Verify.cmake lacks the guest manifest binding")
 endif()
+string(SUBSTRING "${verify_text}" 0 ${binding_call} before_binding)
+string(FIND "${before_binding}" "foreach(guest " binding_loop_open REVERSE)
+if(binding_loop_open EQUAL -1)
+  message(FATAL_ERROR "JW_GUEST_REGISTRATION: cmake/Verify.cmake binds the manifest outside a guest loop")
+endif()
+string(SUBSTRING "${before_binding}" ${binding_loop_open} -1 binding_loop_rest)
+string(FIND "${binding_loop_rest}" "endforeach" binding_loop_closed)
+if(NOT binding_loop_closed EQUAL -1)
+  message(FATAL_ERROR "JW_GUEST_REGISTRATION: cmake/Verify.cmake binds the manifest outside a guest loop")
+endif()
+string(FIND "${binding_loop_rest}" ")" binding_loop_end)
+if(binding_loop_end EQUAL -1)
+  message(FATAL_ERROR "JW_GUEST_REGISTRATION: cmake/Verify.cmake has a malformed guest loop")
+endif()
+string(SUBSTRING "${binding_loop_rest}" 0 ${binding_loop_end} binding_loop_header)
+string(FIND "${binding_loop_header}" "${id}" binding_loop_found)
+if(binding_loop_found EQUAL -1)
+  message(FATAL_ERROR "JW_GUEST_REGISTRATION: cmake/Verify.cmake lacks ${id} in the guest manifest loop")
+endif()
+string(REGEX MATCHALL "foreach\\(guest [^)]*\\)" verify_loops "${verify_text}")
 foreach(loop IN LISTS verify_loops)
   string(FIND "${loop}" "${id}" verify_loop_found)
   if(verify_loop_found EQUAL -1)
