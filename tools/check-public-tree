@@ -55,9 +55,6 @@ export top allowlist size_limit
 if ! xargs -0 sh -c '
     for path do
         [ -n "$path" ] || continue
-        if grep -qxF -e "$path" "$allowlist"; then
-            continue
-        fi
         if [ ! -e "$top/$path" ] && [ ! -L "$top/$path" ]; then
             echo "Public tree index lists a path absent from the worktree: $path" >&2
             exit 255
@@ -71,6 +68,10 @@ if ! xargs -0 sh -c '
         if [ "$size" -gt "$size_limit" ]; then
             echo "Public tree contains an oversized tracked file: $path" >&2
             exit 255
+        fi
+        # The allowlist permits known binaries by path; it never exempts size.
+        if grep -qxF -e "$path" "$allowlist"; then
+            continue
         fi
         blobfile=$(mktemp "${TMPDIR:-/tmp}/check-public-tree.blob.XXXXXX") || exit 255
         git -C "$top" cat-file blob "$blob" > "$blobfile"

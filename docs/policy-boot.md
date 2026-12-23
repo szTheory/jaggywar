@@ -204,5 +204,7 @@ detection and the exact-path allowlist `tools/public-tree-allowlist.txt`, with
 planted controls in `tests/TestPublicTree.cmake`.
 
 The residual limitation is recorded: the size and binary block scans the index in
-both modes, historical blobs are not scanned, and a NUL-free binary under 1 MiB
-evades both checks.
+both modes; the allowlisted paths are exempt from the binary check and trusted by
+path rather than by content, though they remain subject to the size limit;
+historical blobs are not scanned; and a NUL-free binary under 1 MiB evades both
+checks.

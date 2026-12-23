@@ -101,6 +101,15 @@ file(WRITE "${repo}/planted/m68000-movem.bin" "now text\n")
 check("${repo}" 1 "unlisted binary file")
 git("${repo}" rm -q -f -- planted/m68000-movem.bin)
 
+# The allowlist permits known binaries by path but never exempts the size limit:
+# an oversized file at an allowlisted path is still refused.
+file(WRITE "${repo}/tests/data/m68000-movem.bin" "${padding}")
+git("${repo}" add tests/data/m68000-movem.bin)
+check("${repo}" 1 "oversized tracked file")
+file(COPY "${JW_SOURCE_DIR}/tests/data/m68000-movem.bin" DESTINATION "${repo}/tests/data")
+git("${repo}" add tests/data/m68000-movem.bin)
+check("${repo}" 0 "^$")
+
 # A tracked symlink is refused as a non-regular path.
 file(MAKE_DIRECTORY "${repo}/planted")
 file(CREATE_LINK "missing-target" "${repo}/planted/link" SYMBOLIC)
