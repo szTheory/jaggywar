@@ -13,6 +13,11 @@ if(NOT DEFINED JW_GUEST_ID OR "${JW_GUEST_ID}" STREQUAL "")
   message(FATAL_ERROR "JW_GUEST_REGISTRATION: JW_GUEST_ID is required")
 endif()
 set(id "${JW_GUEST_ID}")
+# The id names fixture paths that are include()d below, so it must be a plain
+# token. The current callers pass literals, but the preflight is reusable.
+if(NOT id MATCHES "^[a-z0-9_]+$")
+  message(FATAL_ERROR "JW_GUEST_REGISTRATION: unsupported fixture id")
+endif()
 get_filename_component(root "${JW_ROOT}" ABSOLUTE)
 
 # Read a repository-relative regular file into a variable in the caller's scope.
@@ -33,13 +38,24 @@ function(jw_registration_require path token)
   endif()
 endfunction()
 
-# Extract every list(APPEND JW_REQUIRED_TESTS ...) statement. A whole-file scan
-# is not enough: the row names also appear on their add_test lines, so deleting
-# only the list entry would still pass. Scoping to these statements makes that
-# deletion visible.
+# Strip CMake line comments from text before any token scan. A commented-out
+# row is not registered, so it must not satisfy the check; without this a row
+# that has been commented out inside a list still passes.
+function(jw_registration_uncommented text out)
+  string(REGEX REPLACE "#[^\n]*" "" stripped "${text}")
+  set(${out} "${stripped}" PARENT_SCOPE)
+endfunction()
+
+# Extract every statement that builds JW_REQUIRED_TESTS, whether it is the
+# initial set(...) or a later list(APPEND ...). A whole-file scan is not
+# enough: the row names also appear on their add_test lines, so deleting only
+# the list entry would still pass. Scoping to these statements makes that
+# deletion visible. Comments are stripped first so a commented-out row cannot
+# satisfy the check.
 function(jw_registration_required_list path out)
   jw_registration_file("${path}" text)
-  string(REGEX MATCHALL "list\\(APPEND JW_REQUIRED_TESTS[^)]*\\)" statements "${text}")
+  jw_registration_uncommented("${text}" text)
+  string(REGEX MATCHALL "(set\\(JW_REQUIRED_TESTS[^)]*\\)|list\\(APPEND JW_REQUIRED_TESTS[^)]*\\))" statements "${text}")
   string(JOIN "\n" region ${statements})
   set(${out} "${region}" PARENT_SCOPE)
 endfunction()
@@ -63,6 +79,7 @@ endforeach()
 # list-only deletion is visible even while its add_test line remains.
 function(jw_registration_file_route_list path out)
   jw_registration_file("${path}" text)
+  jw_registration_uncommented("${text}" text)
   string(REGEX MATCHALL "list\\(APPEND JW_FILE_ROUTE_TESTS[^)]*\\)" statements "${text}")
   string(JOIN "\n" region ${statements})
   set(${out} "${region}" PARENT_SCOPE)
@@ -82,13 +99,34 @@ foreach(token "jw_${id}_image" "JW_GUEST_CHECKER_${id}" "jw-test-aerr-recovery")
   endif()
 endforeach()
 
-# 2. cmake/Verify.cmake: the receipt-identity regex plus the three guest loops.
+# 2. cmake/Verify.cmake: the receipt-identity allow-list plus the three guest
+# loops. An occurrence count is not a structural check: an id removed from one
+# loop and added as a comment elsewhere keeps the count, while the loop no
+# longer binds the guest's manifest. Require the id inside the allow-list
+# statement and inside every foreach(guest ...) statement, and require exactly
+# the three loops this phase uses, so neither move can pass.
 jw_registration_file("cmake/Verify.cmake" verify_text)
-string(REGEX MATCHALL "${id}" verify_matches "${verify_text}")
-list(LENGTH verify_matches verify_count)
-if(verify_count LESS 4)
-  message(FATAL_ERROR "JW_GUEST_REGISTRATION: cmake/Verify.cmake lacks ${id}")
+jw_registration_uncommented("${verify_text}" verify_text)
+set(verify_allow_pattern [=[if\(NOT id MATCHES "\^[^"]*\$"\)]=])
+string(REGEX MATCH "${verify_allow_pattern}" verify_allow "${verify_text}")
+if(verify_allow STREQUAL "")
+  message(FATAL_ERROR "JW_GUEST_REGISTRATION: cmake/Verify.cmake lacks the guest identity allow-list")
 endif()
+string(FIND "${verify_allow}" "${id}" verify_allow_found)
+if(verify_allow_found EQUAL -1)
+  message(FATAL_ERROR "JW_GUEST_REGISTRATION: cmake/Verify.cmake lacks ${id} in the guest identity allow-list")
+endif()
+string(REGEX MATCHALL "foreach\\(guest [^)]*\\)" verify_loops "${verify_text}")
+list(LENGTH verify_loops verify_loop_count)
+if(NOT verify_loop_count EQUAL 3)
+  message(FATAL_ERROR "JW_GUEST_REGISTRATION: cmake/Verify.cmake has ${verify_loop_count} guest loops, expected 3")
+endif()
+foreach(loop IN LISTS verify_loops)
+  string(FIND "${loop}" "${id}" verify_loop_found)
+  if(verify_loop_found EQUAL -1)
+    message(FATAL_ERROR "JW_GUEST_REGISTRATION: cmake/Verify.cmake lacks ${id} in a guest loop")
+  endif()
+endforeach()
 
 # 3. tests/TestVerification.cmake: the discovery guard and the binder loop.
 jw_registration_require("tests/TestVerification.cmake" "^jw_${id}_")
