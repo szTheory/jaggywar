@@ -30,13 +30,22 @@ classified.
 
 ## Provenance labels
 
-Every claim in this contract carries one of four labels:
+Every claim in this contract carries one of the labels below: four provenance
+labels that state how the claim is grounded, and three status labels that record
+the emulator's existing behaviour or a structural property rather than a manual
+claim.
 
 - **Documented** — a primary manual, with the exact section, stated as a fact.
 - **Policy** — a stated emulator choice the manuals do not settle.
 - **Third-party** — cited but not authoritative; a secondary or emulator-derived
   report.
 - **Conventional** — widely reported with no primary source.
+- **Existing reset behaviour** — the current emulator already produces this state
+  at reset; an observation about the model, not a manual claim.
+- **Existing behaviour, stated** — current profile behaviour named here rather
+  than newly specified.
+- **Structural** — a structural property of the policy entry, such as a component
+  absent by construction.
 
 Documented, Policy, Third-party and Conventional stay distinct. Documented is
 used for the reset mechanics and the manual's section citations; Policy for the

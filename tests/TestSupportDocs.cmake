@@ -280,7 +280,10 @@ function(check_policy_boot root)
       "Documented::a primary manual"
       "Policy::a stated emulator choice"
       "Third-party::cited but not authoritative"
-      "Conventional::widely reported with no primary source")
+      "Conventional::widely reported with no primary source"
+      "Existing reset behaviour::an observation about the model"
+      "Existing behaviour, stated::named here rather than newly specified"
+      "Structural::absent by construction")
     string(REPLACE "::" ";" pair "${entry}")
     list(GET pair 0 label)
     list(GET pair 1 definition)
@@ -508,6 +511,9 @@ control(policy-vocab-documented docs/policy-boot.md "a primary manual" "a manual
 control(policy-vocab-policy docs/policy-boot.md "a stated emulator choice" "a choice" "does not contain 'a stated emulator choice'")
 control(policy-vocab-third-party docs/policy-boot.md "cited but not authoritative" "cited" "does not contain 'cited but not authoritative'")
 control(policy-vocab-conventional docs/policy-boot.md "widely reported with no primary source" "widely reported" "does not contain 'widely reported with no primary source'")
+control(policy-vocab-existing-reset docs/policy-boot.md "an observation about the model" "an observation" "does not contain 'an observation about the model'")
+control(policy-vocab-existing-stated docs/policy-boot.md "than newly specified" "than specified" "does not contain 'named here rather than newly specified'")
+control(policy-vocab-structural docs/policy-boot.md "absent by construction" "absent" "does not contain 'absent by construction'")
 control(policy-entry-label docs/policy-boot.md "Existing behaviour, stated" "Existing" "does not contain 'Existing behaviour, stated'")
 control(policy-entry-alt docs/policy-boot.md "boot-ROM residue" "residue" "does not contain 'boot-ROM residue'")
 control(policy-entry-row docs/policy-boot.md "| handoff |" "| removed |" "has no row")
