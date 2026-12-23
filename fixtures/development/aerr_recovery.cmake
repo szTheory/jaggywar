@@ -13,4 +13,4 @@ set(JW_GUEST_HEX_SHA256 "f450f792934108994eae2f569d2258d2fda7c2a44f58aa61c859311
 set(JW_GUEST_SOURCE_RIGHTS "Original project-authored assembly for local development and testing")
 set(JW_GUEST_ASSET_RIGHTS "None - no imported assets")
 set(JW_GUEST_IMAGE_RIGHTS "Original instructions and JGD1 header - Apache-2.0")
-set(JW_GUEST_ORACLE "NXP MC68000UM Fig. 6-7 group-0 frame order and status-word bits; source listing addresses; independent arithmetic")
+set(JW_GUEST_ORACLE "NXP MC68000UM Fig. 6-7 group-0 frame order and status-word bits, source listing addresses, independent arithmetic")
