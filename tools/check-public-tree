@@ -101,7 +101,17 @@ if ! xargs -0 sh -c '
             exit 255
         fi
         # The allowlist permits known binaries by path; it never exempts size.
-        if grep -qxF -e "$path" "$allowlist"; then
+        # Compare whole lines exactly: `grep -F -x` would split a path holding a
+        # newline into several patterns, and -x matches if ANY pattern equals an
+        # allowlist line, so such a path could borrow the permit of a listed entry.
+        allowed=no
+        while IFS= read -r entry || [ -n "$entry" ]; do
+            if [ "$entry" = "$path" ]; then
+                allowed=yes
+                break
+            fi
+        done < "$allowlist"
+        if [ "$allowed" = yes ]; then
             continue
         fi
         blobfile=$(mktemp "${TMPDIR:-/tmp}/check-public-tree.blob.XXXXXX") || exit 255

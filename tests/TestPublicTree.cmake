@@ -101,6 +101,16 @@ file(WRITE "${repo}/planted/m68000-movem.bin" "now text\n")
 check("${repo}" 1 "unlisted binary file")
 git("${repo}" rm -q -f -- planted/m68000-movem.bin)
 
+# An allowlist entry is matched as one whole line. A second path that begins
+# with a listed entry and continues after a newline must not borrow its permit
+# by splitting into several match candidates; the listed path itself still passes.
+string(ASCII 10 nl)
+file(COPY "${JW_SOURCE_DIR}/tests/data/m68000-movem.bin" DESTINATION "${repo}/planted")
+file(RENAME "${repo}/planted/m68000-movem.bin" "${repo}/tests/data/m68000-movem.bin${nl}zzz")
+git("${repo}" add "tests/data/m68000-movem.bin${nl}zzz")
+check("${repo}" 1 "unlisted binary file")
+git("${repo}" rm -q -f -- "tests/data/m68000-movem.bin${nl}zzz")
+
 # The allowlist permits known binaries by path but never exempts the size limit:
 # an oversized file at an allowlisted path is still refused.
 file(WRITE "${repo}/tests/data/m68000-movem.bin" "${padding}")
