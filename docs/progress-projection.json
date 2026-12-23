@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "milestone": "v0.19",
+  "milestone": "v0.20",
   "units": {
     "run_ticks": 131072,
     "system_clocks_per_tick": 9,
