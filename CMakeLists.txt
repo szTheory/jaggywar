@@ -30,7 +30,7 @@ else()
   set(JW_UNAVAILABLE_FILE_ROUTE_TESTS)
   list(APPEND JW_REQUIRED_TESTS ${JW_FILE_ROUTE_TESTS})
 endif()
-list(APPEND JW_REQUIRED_TESTS jw_timed_guest_rebuild jw_timed_guest jw_catch_guest_rebuild jw_catch_game jw_catch_limits jw_menu_input_guest_rebuild jw_menu_input_guest jw_menu_input_limits jw_dsp_lifecycle_guest_rebuild jw_dsp_lifecycle_guest jw_dsp_lifecycle_neutral jw_colorcard_guest_rebuild jw_colorcard_guest jw_game_replay jw_bitmap320_guest_rebuild jw_bitmap320_guest jw_exceptions_guest_rebuild jw_exceptions_guest jw_arith_ea_guest_rebuild jw_arith_ea_guest jw_aerr_recovery_guest_rebuild jw_aerr_recovery_guest jw_wrap_guest_controls jw_cpu_corpus jw_cpu_corpus_controls jw_cpu_pairs jw_cpu_breadth jw_cpu_breadth_audit jw_opcode_classes jw_opcode_classes_controls jw_compiled_devices jw_compiled_devices_controls jw_compiled_guest jw_compiled_guest_controls jw_compiled_image jw_gitattributes jw_support_docs jw_cpu_support_set jw_exceptions jw_exceptions_controls jw_exceptions_identity jw_exceptions_identity_control jw_evidence_gate jw_evidence_gate_controls jw_run_field_unit)
+list(APPEND JW_REQUIRED_TESTS jw_timed_guest_rebuild jw_timed_guest jw_catch_guest_rebuild jw_catch_game jw_catch_limits jw_menu_input_guest_rebuild jw_menu_input_guest jw_menu_input_limits jw_dsp_lifecycle_guest_rebuild jw_dsp_lifecycle_guest jw_dsp_lifecycle_neutral jw_colorcard_guest_rebuild jw_colorcard_guest jw_game_replay jw_bitmap320_guest_rebuild jw_bitmap320_guest jw_exceptions_guest_rebuild jw_exceptions_guest jw_arith_ea_guest_rebuild jw_arith_ea_guest jw_aerr_recovery_guest_rebuild jw_aerr_recovery_guest jw_aerr_recovery_neutral jw_aerr_recovery_controls jw_wrap_guest_controls jw_cpu_corpus jw_cpu_corpus_controls jw_cpu_pairs jw_cpu_breadth jw_cpu_breadth_audit jw_opcode_classes jw_opcode_classes_controls jw_compiled_devices jw_compiled_devices_controls jw_compiled_guest jw_compiled_guest_controls jw_compiled_image jw_gitattributes jw_support_docs jw_cpu_support_set jw_exceptions jw_exceptions_controls jw_exceptions_identity jw_exceptions_identity_control jw_evidence_gate jw_evidence_gate_controls jw_run_field_unit)
 
 function(jw_c_target target)
   set_target_properties(${target} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
@@ -363,6 +363,24 @@ endif()
   set_tests_properties(jw_aerr_recovery_guest_rebuild PROPERTIES TIMEOUT 60 FIXTURES_SETUP jw_aerr_recovery_image)
   add_test(NAME jw_aerr_recovery_guest COMMAND jw-test-aerr-recovery "${CMAKE_BINARY_DIR}/aerr_recovery.jgd" --check)
   set_tests_properties(jw_aerr_recovery_guest PROPERTIES TIMEOUT 60 FIXTURES_REQUIRED jw_aerr_recovery_image)
+  add_test(NAME jw_aerr_recovery_neutral COMMAND jw-test-aerr-recovery "${CMAKE_BINARY_DIR}/aerr_recovery.jgd" --neutral)
+  set_tests_properties(jw_aerr_recovery_neutral PROPERTIES TIMEOUT 60 FIXTURES_REQUIRED jw_aerr_recovery_image)
+  # The planted-wrong log word and the +4/+8 stacked-PC modes must each exit 1
+  # with the semantic marker, so the oracle cannot be satisfied by copying the
+  # emulator's output. The recipe's own --expect-wrong control stays independent.
+  set(JW_AERR_RECOVERY_CONTROLS "--expect-wrong" "--expect-offset4" "--expect-offset8")
+  set(JW_AERR_RECOVERY_CONTROL_SCRIPT "cmake_minimum_required(VERSION 3.20)\n")
+  foreach(control IN LISTS JW_AERR_RECOVERY_CONTROLS)
+    string(APPEND JW_AERR_RECOVERY_CONTROL_SCRIPT "execute_process(COMMAND \"$<TARGET_FILE:jw-test-aerr-recovery>\" \"${CMAKE_BINARY_DIR}/aerr_recovery.jgd\" ${control}
+  RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 30)
+if(NOT result STREQUAL \"1\" OR NOT error MATCHES \"JW_GUEST_SEMANTIC_MISMATCH:\")
+  message(FATAL_ERROR \"Control ${control} was not rejected: \${result}: \${output}\${error}\")
+endif()
+")
+  endforeach()
+  file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/AerrRecoveryControls.cmake" CONTENT "${JW_AERR_RECOVERY_CONTROL_SCRIPT}")
+  add_test(NAME jw_aerr_recovery_controls COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_BINARY_DIR}/AerrRecoveryControls.cmake")
+  set_tests_properties(jw_aerr_recovery_controls PROPERTIES TIMEOUT 60 FIXTURES_REQUIRED jw_aerr_recovery_image)
   if(JW_HOST_FILE_ROUTE_AVAILABLE)
     add_test(NAME jw_exceptions_guest_headless COMMAND "${CMAKE_COMMAND}"
       "-DJW_CLI=$<TARGET_FILE:jaggywar-headless>" "-DJW_IMAGE=${CMAKE_BINARY_DIR}/exceptions.jgd"

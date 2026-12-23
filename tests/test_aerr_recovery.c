@@ -35,6 +35,15 @@
 enum {LOG_ADDRESS=0x3000,LOG_WORDS=12,ENVELOPE_BYTES=300,STEPS=73,
       IR_ADDRESS=0x1030,AFTER_ACCESS=0x1036,HANDLER_ADDRESS=0x1076,FINAL_PC=0x1076};
 
+/* The check modes. CORRECT is the full oracle; WRONG_FLIP is the planted-wrong
+ * log word; OFFSET4 and OFFSET8 pin the stacked PC to the IR address plus four
+ * and eight, which the real +6 frame must fail. */
+enum check_mode {MODE_CORRECT,MODE_WRONG_FLIP,MODE_OFFSET4,MODE_OFFSET8};
+
+/* The three-word faulting form: MOVEM.L 1(A3),D2-D3 (opcode, displacement,
+ * mask). The neutral control patches the displacement word to zero. */
+static const uint8_t faulting_form[6]={0x4c,0xeb,0x00,0x01,0x00,0x0c};
+
 /* The delivered 14-byte group-0 frame, in Fig. 6-7 memory order. */
 static const uint8_t expected_frame[14]={
     0x00,0x15,             /* status word: R/W = 1, I/N = 0, FC = 5 */
@@ -60,6 +69,14 @@ static const uint32_t expected_log[LOG_WORDS]={
     0x00000004u  /* memory check: the long at 0x1800 unchanged */
 };
 
+/* The neutral control executes the same envelope with an even access, so the
+ * handler never runs: log words 0 through 8 stay zero, then the resume path
+ * writes its marker, the sentinel check (sentinels changed, so zero) and the
+ * memory check. */
+static const uint32_t expected_neutral_log[LOG_WORDS]={
+    0u,0u,0u,0u,0u,0u,0u,0u,0u,2u,0u,4u
+};
+
 static uint32_t be32(const uint8_t *p)
 {return ((uint32_t)p[0]<<24)|((uint32_t)p[1]<<16)|((uint32_t)p[2]<<8)|p[3];}
 
@@ -77,11 +94,12 @@ static int run(jw_machine *m,uint32_t chunk,uint64_t *steps_out)
     return 0;
 }
 
-static int verify(jw_machine *m,int wrong)
+static int verify(jw_machine *m,enum check_mode mode)
 {
     uint8_t frame[14],log[4*LOG_WORDS],slot[4],empty[0x78];
     size_t copied=0;jw_state s;unsigned i;
     uint32_t status,access,ir,pc,expected;
+    int wrong=mode==MODE_WRONG_FLIP;
     CHECK(jw_machine_inspect(m,&s)==JW_OK);
     CHECK(s.fault==JW_FAULT_NONE && s.stopped && s.sp==s.initial_stack && s.sr==0x2700u);
     CHECK(s.pc==FINAL_PC && s.total_steps==STEPS && s.retired_instructions==STEPS);
@@ -97,13 +115,21 @@ static int verify(jw_machine *m,int wrong)
     if(access!=0x1801u)MISMATCH("access address %08x is not base 0x1800 + 1",(unsigned)access);
     ir=((uint32_t)frame[6]<<8)|frame[7];
     if(ir!=0x4cebu)MISMATCH("instruction register %04x is not 0x4ceb",(unsigned)ir);
-    /* Stated policy: the stacked PC is the IR address plus six, exactly, and
-     * inside the accepted [2,10] clamp but at neither endpoint. */
+    /* Stated policy. The offset modes deliberately pin the wrong displacement:
+     * the delivered frame carries IR + 6, so +4 and +8 must be rejected. The
+     * correct modes require the exact after_access address and the pinned
+     * interior +6 inside the accepted [2,10] clamp. */
     pc=be32(frame+10);
-    if(pc!=AFTER_ACCESS || pc<IR_ADDRESS || pc-IR_ADDRESS!=6u)
-        MISMATCH("stacked PC %08x is not the after_access listing address",(unsigned)pc);
-    if(pc-IR_ADDRESS<2u || pc-IR_ADDRESS>10u || pc-IR_ADDRESS==2u || pc-IR_ADDRESS==10u)
-        MISMATCH("stacked PC offset %u is not the pinned interior +6",(unsigned)(pc-IR_ADDRESS));
+    if(mode==MODE_OFFSET4 || mode==MODE_OFFSET8){
+        unsigned expected_offset=mode==MODE_OFFSET4?4u:8u;
+        if(pc!=IR_ADDRESS+expected_offset)
+            MISMATCH("stacked PC %08x is not the IR address + %u",(unsigned)pc,expected_offset);
+    }else{
+        if(pc!=AFTER_ACCESS || pc-IR_ADDRESS!=6u)
+            MISMATCH("stacked PC %08x is not the after_access listing address",(unsigned)pc);
+        if(pc-IR_ADDRESS<2u || pc-IR_ADDRESS>10u || pc-IR_ADDRESS==2u || pc-IR_ADDRESS==10u)
+            MISMATCH("stacked PC offset %u is not the pinned interior +6",(unsigned)(pc-IR_ADDRESS));
+    }
     /* The twelve log words, in exact order. */
     CHECK(jw_machine_read_ram(m,LOG_ADDRESS,log,sizeof(log),&copied)==JW_OK && copied==sizeof(log));
     for(i=0;i<LOG_WORDS;++i){
@@ -167,7 +193,7 @@ static int same_result(jw_machine *a,jw_machine *b)
     return 0;
 }
 
-static int check(const char *path,int wrong)
+static int check(const char *path,enum check_mode mode)
 {
     static const uint32_t chunks[]={1,17,257,1000000};
     static uint8_t image[JW_MAX_CONTENT_BYTES+1];
@@ -177,7 +203,7 @@ static int check(const char *path,int wrong)
     CHECK(f);size=fread(image,1,sizeof(image),f);CHECK(!ferror(f) && !fclose(f) && size==ENVELOPE_BYTES);
     CHECK(jw_machine_create(&config,&whole)==JW_OK && jw_machine_load(whole,image,size)==JW_OK);
     CHECK(!run(whole,1000000,&steps));
-    if(verify(whole,wrong)){jw_machine_destroy(whole);return 1;}
+    if(verify(whole,mode)){jw_machine_destroy(whole);return 1;}
     /* The same envelope run in four chunk sizes, and a reset replay after the
      * seventeen-step chunk, must reach the same final state, frame and log as
      * the whole run. */
@@ -185,11 +211,11 @@ static int check(const char *path,int wrong)
         m=NULL;
         CHECK(jw_machine_create(&config,&m)==JW_OK && jw_machine_load(m,image,size)==JW_OK);
         CHECK(!run(m,chunks[i],&steps));
-        if(verify(m,0) || same_state(m,whole) || same_result(m,whole)){jw_machine_destroy(m);jw_machine_destroy(whole);return 1;}
+        if(verify(m,MODE_CORRECT) || same_state(m,whole) || same_result(m,whole)){jw_machine_destroy(m);jw_machine_destroy(whole);return 1;}
         if(chunks[i]==17){
             /* A reset replays the same run and ends in the same state. */
             CHECK(jw_machine_reset(m)==JW_OK && !run(m,257,&steps));
-            if(verify(m,0) || same_state(m,whole) || same_result(m,whole)){jw_machine_destroy(m);jw_machine_destroy(whole);return 1;}
+            if(verify(m,MODE_CORRECT) || same_state(m,whole) || same_result(m,whole)){jw_machine_destroy(m);jw_machine_destroy(whole);return 1;}
         }
         jw_machine_destroy(m);
     }
@@ -197,8 +223,54 @@ static int check(const char *path,int wrong)
     return 0;
 }
 
+/* Neutral control: the same envelope with the faulting instruction's
+ * displacement patched from one to zero. The access becomes even, no vector 3
+ * is taken, the MOVEM.L executes, and the guest reaches a distinct checked
+ * result. The patch location is found by scanning the payload for the exact
+ * six-byte form; zero or multiple matches is a hard failure, and a patch that
+ * changes no byte is a hard failure. */
+static int neutral(const char *path)
+{
+    static uint8_t image[JW_MAX_CONTENT_BYTES+1];
+    uint8_t patched[JW_MAX_CONTENT_BYTES+1],frame[14],log[4*LOG_WORDS];
+    FILE *f=fopen(path,"rb");size_t size,match=SIZE_MAX,copied=0;unsigned i,matches=0;
+    jw_config config={JW_API_VERSION,JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM};
+    jw_machine *m=NULL;uint64_t steps;jw_state s;
+    CHECK(f);size=fread(image,1,sizeof(image),f);CHECK(!ferror(f) && !fclose(f) && size==ENVELOPE_BYTES);
+    for(i=32u;i+sizeof(faulting_form)<=size;++i){
+        if(!memcmp(image+i,faulting_form,sizeof(faulting_form))){match=i;++matches;}
+    }
+    if(matches!=1u)MISMATCH("neutral scan found %u matches of the three-word form, expected exactly 1",matches);
+    memcpy(patched,image,size);
+    patched[match+2]=0x00u;patched[match+3]=0x00u;
+    if(patched[match+2]==image[match+2] && patched[match+3]==image[match+3])
+        MISMATCH("neutral patch changed no displacement byte");
+    CHECK(jw_machine_create(&config,&m)==JW_OK && jw_machine_load(m,patched,size)==JW_OK);
+    CHECK(!run(m,1000000,&steps));
+    CHECK(jw_machine_inspect(m,&s)==JW_OK);
+    if(s.fault!=JW_FAULT_NONE || !s.stopped || s.sp!=s.initial_stack || s.sr!=0x2700u)
+        MISMATCH("neutral state fault=%u stopped=%u sp=%08x initial=%08x sr=%04x",
+            (unsigned)s.fault,(unsigned)s.stopped,(unsigned)s.sp,(unsigned)s.initial_stack,(unsigned)s.sr);
+    if(s.d[2]!=0xdeadbeefu || s.d[3]!=0x00000000u)
+        MISMATCH("neutral d2=%08x d3=%08x",(unsigned)s.d[2],(unsigned)s.d[3]);
+    /* No frame was written: the 14 bytes below the initial stack stay zero. */
+    CHECK(jw_machine_read_ram(m,s.initial_stack-14u,frame,sizeof(frame),&copied)==JW_OK && copied==sizeof(frame));
+    for(i=0;i<sizeof(frame);++i)if(frame[i])MISMATCH("neutral frame byte %u is %02x, expected zero",i,frame[i]);
+    CHECK(jw_machine_read_ram(m,LOG_ADDRESS,log,sizeof(log),&copied)==JW_OK && copied==sizeof(log));
+    for(i=0;i<LOG_WORDS;++i){
+        if(be32(log+4u*i)!=expected_neutral_log[i])
+            MISMATCH("neutral log word %u is %08x, expected %08x",i,(unsigned)be32(log+4u*i),(unsigned)expected_neutral_log[i]);
+    }
+    jw_machine_destroy(m);
+    return 0;
+}
+
 int main(int argc,char **argv)
 {
-    CHECK(argc==3 && (!strcmp(argv[2],"--check") || !strcmp(argv[2],"--expect-wrong")));
-    return check(argv[1],!strcmp(argv[2],"--expect-wrong"));
+    CHECK(argc==3);
+    if(!strcmp(argv[2],"--neutral"))return neutral(argv[1]);
+    if(!strcmp(argv[2],"--expect-offset4"))return check(argv[1],MODE_OFFSET4);
+    if(!strcmp(argv[2],"--expect-offset8"))return check(argv[1],MODE_OFFSET8);
+    CHECK(!strcmp(argv[2],"--check") || !strcmp(argv[2],"--expect-wrong"));
+    return check(argv[1],!strcmp(argv[2],"--expect-wrong")?MODE_WRONG_FLIP:MODE_CORRECT);
 }
