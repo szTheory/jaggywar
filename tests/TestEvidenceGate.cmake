@@ -31,7 +31,8 @@ function(stage_tree name out)
 endfunction()
 
 # Run the gate over the scratch root and require exit 1 with the marker and the
-# expected reason text.
+# expected reason text. Any additional argument is a text that must NOT appear,
+# so a control can prove it failed for the reason it names.
 function(require_gate_failure root expected)
   execute_process(COMMAND "${CMAKE_COMMAND}" "-DJW_ROOT=${JW_ROOT}" "-DJW_DOC_ROOT=${root}" "-DJW_MODE=check"
       -P "${JW_ROOT}/cmake/EvidenceGate.cmake"
@@ -45,6 +46,12 @@ function(require_gate_failure root expected)
   if(marker EQUAL -1 OR reason EQUAL -1)
     message(FATAL_ERROR "JW_EVIDENCE_GATE: control failed without '${expected}': ${errors}")
   endif()
+  foreach(forbidden IN LISTS ARGN)
+    string(FIND "${errors}" "${forbidden}" at)
+    if(NOT at EQUAL -1)
+      message(FATAL_ERROR "JW_EVIDENCE_GATE: control failed for '${forbidden}' as well: ${errors}")
+    endif()
+  endforeach()
 endfunction()
 
 # Replace one string in a copied file and require the gate to fail.
@@ -69,6 +76,40 @@ function(control_append name file bytes expected)
   stage_tree("${name}" root)
   file(APPEND "${root}/${file}" "${bytes}")
   require_gate_failure("${root}" "${expected}")
+  math(EXPR count "${control_count} + 1")
+  set(control_count ${count} PARENT_SCOPE)
+endfunction()
+
+# Mutate the marked block, re-freeze prior_public_section_digest to the new
+# block, and require the named reason. This proves a figure is bound
+# independently of the frozen digest.
+function(control_block_refrozen name find replace expected)
+  stage_tree("${name}" root)
+  file(READ "${root}/docs/reproducible-evidence.md" before)
+  string(REPLACE "\r\n" "\n" before "${before}")
+  string(REPLACE "${find}" "${replace}" after "${before}")
+  if(after STREQUAL before)
+    message(FATAL_ERROR "JW_EVIDENCE_GATE: control ${name} did not change docs/reproducible-evidence.md")
+  endif()
+  file(WRITE "${root}/docs/reproducible-evidence.md" "${after}")
+  set(opener "<!-- jw:measured-progress:begin -->\n")
+  set(closer "<!-- jw:measured-progress:end -->")
+  string(FIND "${after}" "${opener}" begin)
+  string(FIND "${after}" "${closer}" end)
+  if(begin EQUAL -1 OR end EQUAL -1 OR end LESS begin)
+    message(FATAL_ERROR "JW_EVIDENCE_GATE: control ${name} lost the measured-progress block")
+  endif()
+  string(LENGTH "${opener}" opener_length)
+  math(EXPR start "${begin} + ${opener_length}")
+  math(EXPR length "${end} - ${start}")
+  string(SUBSTRING "${after}" ${start} ${length} block)
+  string(SHA256 new_digest "${block}")
+  file(READ "${root}/docs/progress-projection.json" json)
+  string(JSON old_digest GET "${json}" prior_public_section_digest)
+  string(REPLACE "${old_digest}" "${new_digest}" json "${json}")
+  file(WRITE "${root}/docs/progress-projection.json" "${json}")
+  # The digest now matches, so only the figure check may fail.
+  require_gate_failure("${root}" "${expected}" "progress_section_digest")
   math(EXPR count "${control_count} + 1")
   set(control_count ${count} PARENT_SCOPE)
 endfunction()
@@ -138,5 +179,21 @@ control(projection-milestone docs/progress-projection.json
 control(projection-prior-digest docs/progress-projection.json
   "beb54358d22ba85193ee9d2ccb18a95e6afaa720f96b5494db7e40ff8e017cdd" "x"
   "progress_projection prior_projection_digest")
+# The public page's zero-field advance phrase is bound: changing it fails even
+# though the page is not digest-covered.
+control(continuation-page-advance docs/supported.md
+  "zero-field advance, not progress" "two-field advance, not progress"
+  "continuation_advance")
+# The block's "title marker is near" occurrence is bound independently of the
+# frozen digest: change the figure, re-freeze the digest, and the figure check
+# still fails.
+control_block_refrozen(title-marker-block
+  "title marker is near guest field 1838" "title marker is near guest field 9999"
+  "progress_figure")
+# The page's "title marker near" occurrence is bound: the page is not
+# digest-covered, so only the figure check can catch the change.
+control(title-marker-page docs/supported.md
+  "the title marker near guest field 1838" "the title marker near guest field 9999"
+  "progress_figure")
 
 message(STATUS "JW_EVIDENCE_GATE: ${control_count} controls ran")
