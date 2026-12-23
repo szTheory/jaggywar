@@ -40,28 +40,49 @@ endfunction()
 
 # Strip CMake line comments from text before any token scan. A commented-out
 # row is not registered, so it must not satisfy the check; without this a row
-# that has been commented out inside a list still passes.
+# that has been commented out inside a list still passes. CMake bracket
+# comments (#[[ ... ]] and #[=[ ... ]=]) are multi-line and are not stripped
+# here, so their presence fails closed rather than letting a row hide inside
+# one and pass the scan.
 function(jw_registration_uncommented text out)
+  string(FIND "${text}" "#[[" bracket_open)
+  string(FIND "${text}" "#[=[" bracket_open_eq)
+  if(NOT bracket_open EQUAL -1 OR NOT bracket_open_eq EQUAL -1)
+    message(FATAL_ERROR "JW_GUEST_REGISTRATION: bracket comments are not supported by the registration scan")
+  endif()
   string(REGEX REPLACE "#[^\n]*" "" stripped "${text}")
   set(${out} "${stripped}" PARENT_SCOPE)
 endfunction()
 
-# Extract every statement that builds JW_REQUIRED_TESTS, whether it is the
+# True when token appears in text as a whole token. The boundary classes treat
+# '_' as part of a token, so jw_<id>_guest does not match inside
+# jw_<id>_guest_rebuild; a substring scan would accept the longer row while the
+# shorter one is unregistered.
+function(jw_registration_has_token text token out)
+  string(REGEX MATCH "(^|[^A-Za-z0-9_])${token}([^A-Za-z0-9_]|$)" found "${text}")
+  if(found STREQUAL "")
+    set(${out} FALSE PARENT_SCOPE)
+  else()
+    set(${out} TRUE PARENT_SCOPE)
+  endif()
+endfunction()
+
+# Extract every statement that builds a named test list, whether it is the
 # initial set(...) or a later list(APPEND ...). A whole-file scan is not
 # enough: the row names also appear on their add_test lines, so deleting only
 # the list entry would still pass. Scoping to these statements makes that
 # deletion visible. Comments are stripped first so a commented-out row cannot
 # satisfy the check.
-function(jw_registration_required_list path out)
+function(jw_registration_list path name out)
   jw_registration_file("${path}" text)
   jw_registration_uncommented("${text}" text)
-  string(REGEX MATCHALL "(set\\(JW_REQUIRED_TESTS[^)]*\\)|list\\(APPEND JW_REQUIRED_TESTS[^)]*\\))" statements "${text}")
+  string(REGEX MATCHALL "(set\\(${name}[^)]*\\)|list\\(APPEND ${name}[^)]*\\))" statements "${text}")
   string(JOIN "\n" region ${statements})
   set(${out} "${region}" PARENT_SCOPE)
 endfunction()
 
 # 1. CMakeLists.txt: every test row must be inside the JW_REQUIRED_TESTS list.
-jw_registration_required_list("CMakeLists.txt" required_list)
+jw_registration_list("CMakeLists.txt" JW_REQUIRED_TESTS required_list)
 foreach(row
     "jw_${id}_guest_rebuild"
     "jw_${id}_guest"
@@ -69,24 +90,17 @@ foreach(row
     "jw_${id}_controls"
     "jw_${id}_registration"
     "jw_${id}_registration_control")
-  string(FIND "${required_list}" "${row}" found)
-  if(found EQUAL -1)
+  jw_registration_has_token("${required_list}" "${row}" row_present)
+  if(NOT row_present)
     message(FATAL_ERROR "JW_GUEST_REGISTRATION: CMakeLists.txt lacks ${row}")
   endif()
 endforeach()
 # The headless row is registered in the file-route list, which only joins the
 # required set on hosts with a file route. Require it inside that statement so a
 # list-only deletion is visible even while its add_test line remains.
-function(jw_registration_file_route_list path out)
-  jw_registration_file("${path}" text)
-  jw_registration_uncommented("${text}" text)
-  string(REGEX MATCHALL "list\\(APPEND JW_FILE_ROUTE_TESTS[^)]*\\)" statements "${text}")
-  string(JOIN "\n" region ${statements})
-  set(${out} "${region}" PARENT_SCOPE)
-endfunction()
-jw_registration_file_route_list("CMakeLists.txt" file_route_list)
-string(FIND "${file_route_list}" "jw_${id}_headless" found)
-if(found EQUAL -1)
+jw_registration_list("CMakeLists.txt" JW_FILE_ROUTE_TESTS file_route_list)
+jw_registration_has_token("${file_route_list}" "jw_${id}_headless" headless_present)
+if(NOT headless_present)
   message(FATAL_ERROR "JW_GUEST_REGISTRATION: CMakeLists.txt lacks jw_${id}_headless")
 endif()
 # The image fixture and the checker path have no list-line form, so they are
