@@ -25,6 +25,10 @@ ELF files. No firmware, retail game, save or vendor SDK material is bundled or
 needed. The compiled C guest does ship third-party MIT-0 sources; the
 [development guide](development-guest.md#compiled-c-guest) names them.
 
+The profile-6 policy boot and its bounded-run contract are stated in the
+[policy boot](policy-boot.md) page; the page is a policy statement, not a support
+claim.
+
 ## Video standard
 
 **Supported:** raw software output fields from the selected Object Processor

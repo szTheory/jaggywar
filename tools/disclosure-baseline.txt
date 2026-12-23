@@ -2,6 +2,7 @@ address	0x000000
 address	0x0000000280a0c000
 address	0x000000050140c000
 address	0x0000002a
+address	0x000004
 address	0x00002000
 address	0x00040004
 address	0x00050005
@@ -13,12 +14,17 @@ address	0x12345678
 address	0x1234567a
 address	0x1da800
 address	0x1ffffa
+address	0x1ffffc
 address	0x1fffff
 address	0x200000
 address	0x800000
 address	0x80000000
+address	0x800404
+address	0x802000
 address	0x9fffff
 address	0xc0de0001
+address	0xe00000
+address	0xe00004
 address	0xf00020
 address	0xf00028
 address	0xf0002a
