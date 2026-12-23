@@ -162,11 +162,22 @@ foreach(loop IN LISTS verify_loops)
 endforeach()
 
 # 3. tests/TestVerification.cmake: the discovery guard and the binder loop.
-jw_registration_require("tests/TestVerification.cmake" "^jw_${id}_")
-jw_registration_require("tests/TestVerification.cmake" "${id}")
+# Strip comments first so a commented-out discovery guard no longer satisfies
+# the check: its literal text would otherwise survive a raw scan while the
+# guard no longer runs.
+jw_registration_file("tests/TestVerification.cmake" verification_text)
+jw_registration_uncommented("${verification_text}" verification_text)
+foreach(token "^jw_${id}_" "${id}")
+  string(FIND "${verification_text}" "${token}" verification_found)
+  if(verification_found EQUAL -1)
+    message(FATAL_ERROR "JW_GUEST_REGISTRATION: tests/TestVerification.cmake lacks ${token}")
+  endif()
+endforeach()
 
 # 4. cmake/BuildDevelopmentGuest.cmake: the id is in the identity allow-list.
+# Strip comments first so a commented-out allow-list line cannot satisfy it.
 jw_registration_file("cmake/BuildDevelopmentGuest.cmake" recipe_text)
+jw_registration_uncommented("${recipe_text}" recipe_text)
 string(FIND "${recipe_text}" "JW_GUEST_ID MATCHES" allow_start)
 if(allow_start EQUAL -1)
   message(FATAL_ERROR "JW_GUEST_REGISTRATION: cmake/BuildDevelopmentGuest.cmake lacks JW_GUEST_ID MATCHES")
