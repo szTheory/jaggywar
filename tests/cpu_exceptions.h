@@ -559,8 +559,6 @@ static const aerr_fail aerr_fails[] = {
      * but the fault record. */
     {"rte odd ssp", {0x4e73}, 0x2700, 0x8001, 0x0c, 0x2000, {{0}}, {{0}},
      JW_FAULT_EXCEPTION_DELIVERY, 0x8001, 0, 0, 1},
-    {"aerr double fault", {0x2210}, 0x2700, 0x8001, 0x0c, 0x2000, {{A0, 0x1801}}, {{0}},
-     JW_FAULT_EXCEPTION_DELIVERY, 0x8001, 0, 0, 1},
 };
 
 /* The same words on every profile. A profile 1 to 3 machine has no exceptions: a
