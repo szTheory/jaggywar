@@ -38,8 +38,12 @@ Every claim in this contract carries one of four labels:
   report.
 - **Conventional** — widely reported with no primary source.
 
-Documented, Policy, Third-party and Conventional stay distinct. A third-party
-handover value is never relabelled Documented or primary.
+Documented, Policy, Third-party and Conventional stay distinct. Documented is
+used for the reset mechanics and the manual's section citations; Policy for the
+entry values this model chooses; Third-party for the boot-ROM handover values
+reported by other emulators; Conventional for any widely-reported value with no
+primary source. A third-party handover value is never relabelled Documented or
+primary.
 
 ## The policy entry state
 
@@ -73,8 +77,24 @@ add-alongside of the existing direct-load kinds.
 
 ## Known divergences from a real handover
 
-Every knowing difference from a real handover is named here; a fault attributable
-to one of these rows is `boot_state_divergence`, not a decode or mapping bug.
+Every knowing difference from a real handover is named here, each with the state
+a real handover installs and the state the policy boot installs instead.
+
+| Difference | A real handover | The policy boot |
+|---|---|---|
+| Stack pointer | `$4000` (third-party retail report) | `$1FFFFC` (policy) |
+| Status register | `$2000` with IPL 0 (third-party handover) | `$2700` with IPL 7 (policy) |
+| A0 | the start address (`A0 = start`, third-party) | zero |
+| Boot ROM | executed from its reset vectors | not executed |
+| Normal-path device state | video, vector `$100`, OLP, GPU and DSP residency, I2S installed by the boot ROM | reset defaults |
+| Memory map | reset-time ROM0 overlay | fixed post-MEMCON1 map |
+| Vector table | installed by the boot ROM | zeroed |
+| Timer | the real TOM timer | the synthetic PIT |
+
+A fault attributable to any row above is `boot_state_divergence`, not a decode or
+mapping bug: the guest is reading or writing state the real handover installs and
+the policy boot omits. A row is recorded and handed off, not closed by modelling
+the boot ROM in this milestone.
 
 ## Bounded run: budget and stopping rules
 
