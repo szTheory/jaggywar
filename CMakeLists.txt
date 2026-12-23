@@ -30,7 +30,7 @@ else()
   set(JW_UNAVAILABLE_FILE_ROUTE_TESTS)
   list(APPEND JW_REQUIRED_TESTS ${JW_FILE_ROUTE_TESTS})
 endif()
-list(APPEND JW_REQUIRED_TESTS jw_timed_guest_rebuild jw_timed_guest jw_catch_guest_rebuild jw_catch_game jw_catch_limits jw_menu_input_guest_rebuild jw_menu_input_guest jw_menu_input_limits jw_dsp_lifecycle_guest_rebuild jw_dsp_lifecycle_guest jw_dsp_lifecycle_neutral jw_colorcard_guest_rebuild jw_colorcard_guest jw_game_replay jw_bitmap320_guest_rebuild jw_bitmap320_guest jw_exceptions_guest_rebuild jw_exceptions_guest jw_arith_ea_guest_rebuild jw_arith_ea_guest jw_aerr_recovery_guest_rebuild jw_aerr_recovery_guest jw_aerr_recovery_neutral jw_aerr_recovery_controls jw_wrap_guest_controls jw_cpu_corpus jw_cpu_corpus_controls jw_cpu_pairs jw_cpu_breadth jw_cpu_breadth_audit jw_opcode_classes jw_opcode_classes_controls jw_compiled_devices jw_compiled_devices_controls jw_compiled_guest jw_compiled_guest_controls jw_compiled_image jw_gitattributes jw_support_docs jw_cpu_support_set jw_exceptions jw_exceptions_controls jw_exceptions_identity jw_exceptions_identity_control jw_evidence_gate jw_evidence_gate_controls jw_run_field_unit)
+list(APPEND JW_REQUIRED_TESTS jw_timed_guest_rebuild jw_timed_guest jw_catch_guest_rebuild jw_catch_game jw_catch_limits jw_menu_input_guest_rebuild jw_menu_input_guest jw_menu_input_limits jw_dsp_lifecycle_guest_rebuild jw_dsp_lifecycle_guest jw_dsp_lifecycle_neutral jw_colorcard_guest_rebuild jw_colorcard_guest jw_game_replay jw_bitmap320_guest_rebuild jw_bitmap320_guest jw_exceptions_guest_rebuild jw_exceptions_guest jw_arith_ea_guest_rebuild jw_arith_ea_guest jw_aerr_recovery_guest_rebuild jw_aerr_recovery_guest jw_aerr_recovery_neutral jw_aerr_recovery_controls jw_aerr_recovery_registration jw_aerr_recovery_registration_control jw_wrap_guest_controls jw_cpu_corpus jw_cpu_corpus_controls jw_cpu_pairs jw_cpu_breadth jw_cpu_breadth_audit jw_opcode_classes jw_opcode_classes_controls jw_compiled_devices jw_compiled_devices_controls jw_compiled_guest jw_compiled_guest_controls jw_compiled_image jw_gitattributes jw_support_docs jw_cpu_support_set jw_exceptions jw_exceptions_controls jw_exceptions_identity jw_exceptions_identity_control jw_evidence_gate jw_evidence_gate_controls jw_run_field_unit)
 
 function(jw_c_target target)
   set_target_properties(${target} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
@@ -360,7 +360,7 @@ endif()
     "-DJW_GUEST_SPEC=${CMAKE_SOURCE_DIR}/fixtures/development/aerr_recovery.cmake"
     "-DJW_GUEST_CHECKER=$<TARGET_FILE:jw-test-aerr-recovery>" "-DJW_WRAP_GUEST=$<TARGET_FILE:jaggywar-wrap-guest>"
     -P "${CMAKE_SOURCE_DIR}/cmake/BuildDevelopmentGuest.cmake")
-  set_tests_properties(jw_aerr_recovery_guest_rebuild PROPERTIES TIMEOUT 60 FIXTURES_SETUP jw_aerr_recovery_image)
+  set_tests_properties(jw_aerr_recovery_guest_rebuild PROPERTIES TIMEOUT 60 FIXTURES_SETUP jw_aerr_recovery_image FIXTURES_REQUIRED jw_aerr_recovery_registration)
   add_test(NAME jw_aerr_recovery_guest COMMAND jw-test-aerr-recovery "${CMAKE_BINARY_DIR}/aerr_recovery.jgd" --check)
   set_tests_properties(jw_aerr_recovery_guest PROPERTIES TIMEOUT 60 FIXTURES_REQUIRED jw_aerr_recovery_image)
   add_test(NAME jw_aerr_recovery_neutral COMMAND jw-test-aerr-recovery "${CMAKE_BINARY_DIR}/aerr_recovery.jgd" --neutral)
@@ -381,6 +381,19 @@ endif()
   file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/AerrRecoveryControls.cmake" CONTENT "${JW_AERR_RECOVERY_CONTROL_SCRIPT}")
   add_test(NAME jw_aerr_recovery_controls COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_BINARY_DIR}/AerrRecoveryControls.cmake")
   set_tests_properties(jw_aerr_recovery_controls PROPERTIES TIMEOUT 60 FIXTURES_REQUIRED jw_aerr_recovery_image)
+  # The registration preflight runs as its own fixture setup before the rebuild,
+  # so a missing build, gate or verification list fails early instead of the
+  # guest silently never running. Its control mutates copies of the wiring files
+  # and requires each deletion to be rejected.
+  add_test(NAME jw_aerr_recovery_registration COMMAND "${CMAKE_COMMAND}"
+    "-DJW_ROOT=${CMAKE_SOURCE_DIR}" "-DJW_GUEST_ID=aerr_recovery"
+    -P "${CMAKE_SOURCE_DIR}/cmake/CheckGuestRegistration.cmake")
+  set_tests_properties(jw_aerr_recovery_registration PROPERTIES TIMEOUT 15 FIXTURES_SETUP jw_aerr_recovery_registration)
+  add_test(NAME jw_aerr_recovery_registration_control COMMAND "${CMAKE_COMMAND}"
+    "-DJW_ROOT=${CMAKE_SOURCE_DIR}"
+    "-DJW_TEST_DIR=${CMAKE_BINARY_DIR}/aerr-registration-control/${JW_VERIFICATION_RUN_ID}"
+    -P "${CMAKE_SOURCE_DIR}/tests/TestAerrRecoveryRegistration.cmake")
+  set_tests_properties(jw_aerr_recovery_registration_control PROPERTIES TIMEOUT 30)
   if(JW_HOST_FILE_ROUTE_AVAILABLE)
     add_test(NAME jw_exceptions_guest_headless COMMAND "${CMAKE_COMMAND}"
       "-DJW_CLI=$<TARGET_FILE:jaggywar-headless>" "-DJW_IMAGE=${CMAKE_BINARY_DIR}/exceptions.jgd"
