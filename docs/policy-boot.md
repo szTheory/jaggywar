@@ -160,7 +160,7 @@ through silently:
 | `JW_STOP_GUEST_FAULT` + `JW_FAULT_UNSUPPORTED_OPCODE` | 2 Missing instruction only if the word is legal or privileged and outside the accepted set; otherwise 4 Mapping error or 10 Insufficient evidence |
 | `JW_STOP_GUEST_FAULT` + `JW_FAULT_ADDRESS` | 3 Device access refused for TOM or JERRY; 4 Mapping error for RAM or cartridge expected-valid or past-image; 5 or 6 for a vector or handler fetch |
 | `JW_STOP_GUEST_FAULT` + `JW_FAULT_DEVICE` | 3 Device access refused or 8 Policy-configuration gap |
-| `JW_STOP_GUEST_FAULT` + `JW_FAULT_STATUS` | 8 Policy-configuration gap (profile 6 has no DSP) or 10 Insufficient evidence |
+| `JW_STOP_GUEST_FAULT` + `JW_FAULT_STATUS` | 8 Policy-configuration gap only if an exceptions-enabled profile mishandles a status-register write; otherwise 10 Insufficient evidence. On the 68000 this is a guest fault for illegal SR bits (SR write, RTE, per-step check), not a DSP-only code. |
 | `JW_STOP_GUEST_FAULT` + `JW_FAULT_DIVIDE_BY_ZERO` | with `exceptions=1` this should deliver vector 5; if it faults, 7 or 8 |
 | `JW_STOP_GUEST_FAULT` + `JW_FAULT_EXCEPTION_DELIVERY` | 5 or 6 (invalid SSP or handler) or 8 Policy-configuration gap |
 | `JW_STOP_GUEST_FAULT` with no fault recorded | 10 Insufficient evidence |
