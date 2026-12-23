@@ -1346,7 +1346,7 @@ endif()
   set_tests_properties(jw_exceptions_identity_control PROPERTIES TIMEOUT 120 FIXTURES_REQUIRED "jw_catch_image;jw_colorcard_image")
   # Each control runs a deliberately wrong expectation of the exception rows and
   # must exit 1 with its marker.
-  set(JW_EXCEPTION_CONTROLS "--expect-wrong|wrong_expectation" "--wrong-vector|wrong_expectation" "--wrong-chk-flags|wrong_expectation" "--wrong-refusal|wrong_expectation" "--partial-commit|not_atomic" "--wrong-stack|wrong_expectation" "--wrong-privilege|wrong_expectation" "--wrong-pc|wrong_expectation" "--wrong-interrupt-stack|wrong_expectation" "--misclassify-privileged|privilege_mismatch")
+  set(JW_EXCEPTION_CONTROLS "--expect-wrong|wrong_expectation" "--wrong-vector|wrong_expectation" "--wrong-chk-flags|wrong_expectation" "--wrong-refusal|wrong_expectation" "--partial-commit|not_atomic" "--wrong-stack|wrong_expectation" "--wrong-privilege|wrong_expectation" "--wrong-pc|wrong_expectation" "--wrong-interrupt-stack|wrong_expectation" "--misclassify-privileged|privilege_mismatch" "--wrong-aerr-pc|wrong_expectation" "--wrong-aerr-vector|wrong_expectation" "--wrong-aerr-status|wrong_expectation" "--wrong-aerr-offset4|wrong_expectation" "--wrong-aerr-offset8|wrong_expectation" "--wrong-aerr-digest|wrong_expectation")
   set(JW_EXCEPTION_CONTROL_SCRIPT "cmake_minimum_required(VERSION 3.20)\n")
   foreach(control IN LISTS JW_EXCEPTION_CONTROLS)
     string(REPLACE "|" ";" control_parts "${control}")

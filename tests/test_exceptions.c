@@ -818,6 +818,14 @@ static int vector_flags(void)
 
 /* Negative controls. Each runs a deliberately wrong expectation through the same
  * runner and must see it rejected; the process then exits 1 with the marker. */
+static const aerr_row *find_aerr_row(const char *name)
+{
+    size_t i;
+    for (i = 0; i < sizeof(aerr_rows)/sizeof(aerr_rows[0]); ++i)
+        if (!strcmp(aerr_rows[i].name, name)) return &aerr_rows[i];
+    return NULL;
+}
+
 static int control(const char *mode, jw_machine *m, jw_machine *other)
 {
     xrow wrong = xrows[0];
@@ -879,6 +887,40 @@ static int control(const char *mode, jw_machine *m, jw_machine *other)
         if (same_machine(m, other)) return 0;
         fprintf(stderr, "not_atomic\n");
         return 1;
+    } else if (!strcmp(mode, "--wrong-aerr-digest")) {
+        /* The digest comparison itself must be able to fail: the profile-4 case
+         * with one serialized byte flipped cannot equal the pinned record. */
+        uint64_t digest = 0;
+        if (digest_case(m, 4, &digest)) return 0;
+        if (digest != 0x8bbf00e78a82231eull) return 0;
+        if (fault_record_digest(&m->state, 1) != 0x8bbf00e78a82231eull) {
+            fprintf(stderr, "wrong_expectation\n");
+            return 1;
+        }
+        return 0;
+    } else if (!strncmp(mode, "--wrong-aerr-", 13)) {
+        /* A deliberately wrong profile-5 row built from the measured odd long
+         * MOVEM read must be rejected by the same runner the real row uses. */
+        const aerr_row *measured = find_aerr_row("odd long movem read");
+        aerr_row bad;
+        CHECK(measured);
+        bad = *measured;
+        if (!strcmp(mode, "--wrong-aerr-pc")) {
+            bad.bytes[13] = 0x02;             /* the next instruction, not first word + 6 */
+        } else if (!strcmp(mode, "--wrong-aerr-vector")) {
+            bad.slot = 0x08; bad.handler = 0x3000; bad.pc_after = 0x3000;   /* vector 2 */
+        } else if (!strcmp(mode, "--wrong-aerr-status")) {
+            bad.bytes[1] = 0x11;              /* R/W=0 and FC=1, a write claimed as a read */
+        } else if (!strcmp(mode, "--wrong-aerr-offset4")) {
+            bad.bytes[13] = 0x04;             /* first word + 4 */
+        } else if (!strcmp(mode, "--wrong-aerr-offset8")) {
+            bad.bytes[13] = 0x08;             /* first word + 8 */
+        } else return 2;
+        if (run_aerr_row(m, other, &bad)) {
+            fprintf(stderr, "wrong_expectation\n");
+            return 1;
+        }
+        return 0;
     } else return 2;
     if (run_xrow(m, other, &wrong, 4)) {
         fprintf(stderr, "wrong_expectation\n");
@@ -905,7 +947,7 @@ int main(int argc, char **argv)
     else if (argc == 2 && (status = control(argv[1], m, other)) != 2) {
         /* a control: 1 when the wrong expectation was rejected */
     } else {
-        fprintf(stderr, "usage: jw-test-exceptions [--expect-wrong | --wrong-vector | --partial-commit | --wrong-chk-flags | --wrong-refusal | --wrong-stack | --wrong-privilege | --wrong-pc | --wrong-interrupt-stack | --misclassify-privileged | --identity CATCH COLORCARD | --expect-wrong-identity CATCH COLORCARD]\n");
+        fprintf(stderr, "usage: jw-test-exceptions [--expect-wrong | --wrong-vector | --partial-commit | --wrong-chk-flags | --wrong-refusal | --wrong-stack | --wrong-privilege | --wrong-pc | --wrong-interrupt-stack | --wrong-aerr-pc | --wrong-aerr-vector | --wrong-aerr-status | --wrong-aerr-offset4 | --wrong-aerr-offset8 | --wrong-aerr-digest | --misclassify-privileged | --identity CATCH COLORCARD | --expect-wrong-identity CATCH COLORCARD]\n");
         status = 2;
     }
     jw_machine_destroy(m);
