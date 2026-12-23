@@ -452,6 +452,20 @@ static const aerr_row aerr_rows[] = {
     {"odd long write, predecrement", {0x2100}, 0x2700, 0x8000, 0x0c, 0x2000, {{A0, 0x1805}}, {{0}},
      0x7ff2, {0x00, 0x05, 0x00, 0x00, 0x18, 0x01, 0x21, 0x00, 0x27, 0x00, 0x00, 0x00, 0x10, 0x02},
      0x2700, 0x2000, 0x7ff2, {{0}}, 0, 0, 0},
+    /* Odd long read-modify-write ADD.L D0,(A0) ($D190): the destination read
+     * goes through jw_op_read, so this row fails if that helper stops recording
+     * the refused access kind. R/W=1 and FC=5 make the status word $0015. */
+    {"odd long add read-modify-write", {0xd190}, 0x2700, 0x8000, 0x0c, 0x2000, {{A0, 0x1801}}, {{0}},
+     0x7ff2, {0x00, 0x15, 0x00, 0x00, 0x18, 0x01, 0xd1, 0x90, 0x27, 0x00, 0x00, 0x00, 0x10, 0x02},
+     0x2700, 0x2000, 0x7ff2, {{0}}, 0, 0, 0},
+    /* Odd long write CLR.L (A0)+ ($4298): the staged write goes through
+     * jw_op_write, so this row fails if that helper stops recording the kind.
+     * The postincrement also stages A0 as $1805 in the candidate; the frame is
+     * built from the pre-instruction state, so A0 keeps $1801. R/W=0 and FC=5
+     * make the status word $0005. */
+    {"odd long clear postincrement", {0x4298}, 0x2700, 0x8000, 0x0c, 0x2000, {{A0, 0x1801}}, {{0}},
+     0x7ff2, {0x00, 0x05, 0x00, 0x00, 0x18, 0x01, 0x42, 0x98, 0x27, 0x00, 0x00, 0x00, 0x10, 0x02},
+     0x2700, 0x2000, 0x7ff2, {{0}}, 0, 0, 0},
     /* User-mode odd read MOVE.L (A0),D0 ($2010): SR $0004 has S clear, so FC=1
      * and R/W=1 give the status word $0011. The frame goes on the supervisor
      * stack $9000-14 = $8FF2; the user pointer $7000 is banked and the entry SR
