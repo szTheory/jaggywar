@@ -129,17 +129,71 @@ static int verify(jw_machine *m,int wrong)
     return 0;
 }
 
+/* Every public field of two states, and the RAM windows the guest touches. */
+static int same_state(jw_machine *a,jw_machine *b)
+{
+    jw_state x,y;unsigned i,w;
+    static const uint32_t windows[]={0,0x1000,0x1800,0x3000,0x1fff00};
+    CHECK(jw_machine_inspect(a,&x)==JW_OK && jw_machine_inspect(b,&y)==JW_OK);
+    CHECK(x.pc==y.pc && x.sp==y.sp && x.inactive_sp==y.inactive_sp && x.sr==y.sr && x.stopped==y.stopped);
+    CHECK(x.total_steps==y.total_steps && x.retired_instructions==y.retired_instructions);
+    CHECK(x.interrupt_entries==y.interrupt_entries && x.fault==y.fault && x.fault_pc==y.fault_pc);
+    CHECK(x.fault_address==y.fault_address && x.fault_opcode==y.fault_opcode && x.fault_opcode_valid==y.fault_opcode_valid);
+    CHECK(!memcmp(x.d,y.d,sizeof(x.d)) && !memcmp(x.a,y.a,sizeof(x.a)) && !memcmp(x.pads,y.pads,sizeof(x.pads)));
+    CHECK(x.video_fields==y.video_fields && x.audio_pairs==y.audio_pairs && x.tom.pit0==y.tom.pit0);
+    for(w=0;w<sizeof(windows)/sizeof(windows[0]);++w){
+        uint8_t p[256],q[256];size_t n=0,k=0;
+        CHECK(jw_machine_read_ram(a,windows[w],p,sizeof(p),&n)==JW_OK && jw_machine_read_ram(b,windows[w],q,sizeof(q),&k)==JW_OK);
+        CHECK(n==sizeof(p) && k==sizeof(q));
+        for(i=0;i<sizeof(p);++i)if(p[i]!=q[i])MISMATCH("ram window %x differs at %u",(unsigned)windows[w],i);
+    }
+    return 0;
+}
+
+/* The exact delivered frame and the twelve handler-log words must match
+ * between two runs. */
+static int same_result(jw_machine *a,jw_machine *b)
+{
+    uint8_t fa[14],fb[14],la[4*LOG_WORDS],lb[4*LOG_WORDS];
+    size_t na=0,nb=0;jw_state x,y;
+    CHECK(jw_machine_inspect(a,&x)==JW_OK && jw_machine_inspect(b,&y)==JW_OK);
+    CHECK(x.initial_stack==y.initial_stack);
+    CHECK(jw_machine_read_ram(a,x.initial_stack-14u,fa,sizeof(fa),&na)==JW_OK && na==sizeof(fa));
+    CHECK(jw_machine_read_ram(b,y.initial_stack-14u,fb,sizeof(fb),&nb)==JW_OK && nb==sizeof(fb));
+    if(memcmp(fa,fb,sizeof(fa)))MISMATCH("delivered frame differs between runs");
+    CHECK(jw_machine_read_ram(a,LOG_ADDRESS,la,sizeof(la),&na)==JW_OK && na==sizeof(la));
+    CHECK(jw_machine_read_ram(b,LOG_ADDRESS,lb,sizeof(lb),&nb)==JW_OK && nb==sizeof(lb));
+    if(memcmp(la,lb,sizeof(la)))MISMATCH("handler log differs between runs");
+    return 0;
+}
+
 static int check(const char *path,int wrong)
 {
+    static const uint32_t chunks[]={1,17,257,1000000};
     static uint8_t image[JW_MAX_CONTENT_BYTES+1];
-    FILE *f=fopen(path,"rb");size_t size;
+    FILE *f=fopen(path,"rb");size_t size;unsigned i;
     jw_config config={JW_API_VERSION,JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM};
-    jw_machine *m=NULL;uint64_t steps;
+    jw_machine *m=NULL,*whole=NULL;uint64_t steps;
     CHECK(f);size=fread(image,1,sizeof(image),f);CHECK(!ferror(f) && !fclose(f) && size==ENVELOPE_BYTES);
-    CHECK(jw_machine_create(&config,&m)==JW_OK && jw_machine_load(m,image,size)==JW_OK);
-    CHECK(!run(m,1000000,&steps));
-    if(verify(m,wrong)){jw_machine_destroy(m);return 1;}
-    jw_machine_destroy(m);
+    CHECK(jw_machine_create(&config,&whole)==JW_OK && jw_machine_load(whole,image,size)==JW_OK);
+    CHECK(!run(whole,1000000,&steps));
+    if(verify(whole,wrong)){jw_machine_destroy(whole);return 1;}
+    /* The same envelope run in four chunk sizes, and a reset replay after the
+     * seventeen-step chunk, must reach the same final state, frame and log as
+     * the whole run. */
+    for(i=0;i<sizeof(chunks)/sizeof(chunks[0]);++i){
+        m=NULL;
+        CHECK(jw_machine_create(&config,&m)==JW_OK && jw_machine_load(m,image,size)==JW_OK);
+        CHECK(!run(m,chunks[i],&steps));
+        if(verify(m,0) || same_state(m,whole) || same_result(m,whole)){jw_machine_destroy(m);jw_machine_destroy(whole);return 1;}
+        if(chunks[i]==17){
+            /* A reset replays the same run and ends in the same state. */
+            CHECK(jw_machine_reset(m)==JW_OK && !run(m,257,&steps));
+            if(verify(m,0) || same_state(m,whole) || same_result(m,whole)){jw_machine_destroy(m);jw_machine_destroy(whole);return 1;}
+        }
+        jw_machine_destroy(m);
+    }
+    jw_machine_destroy(whole);
     return 0;
 }
 
