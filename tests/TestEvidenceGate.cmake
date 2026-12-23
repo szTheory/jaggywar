@@ -117,5 +117,26 @@ control(progress-language docs/supported.md
   "131,072-tick work budget, not a guest field"
   "131,072-tick work budget, not a field"
   "progress_language")
+# A stale replay-budget figure in the marked block no longer equals the
+# projection's continuation budget.
+control(continuation-budget docs/reproducible-evidence.md
+  "2-replay / 2-stop budget is unspent" "3-replay / 2-stop budget is unspent"
+  "continuation_budget")
+# A nonzero spent count cannot pass as an unspent budget.
+control(continuation-spent docs/progress-projection.json
+  "\"replays_spent\": 0" "\"replays_spent\": 1"
+  "continuation_spent")
+# The block's verdict no longer matches the projection's continuation verdict.
+control(continuation-verdict docs/reproducible-evidence.md
+  "capability-only" "authorized"
+  "continuation_verdict")
+# An empty milestone label fails the projection identity check.
+control(projection-milestone docs/progress-projection.json
+  "\"milestone\": \"v0.20\"" "\"milestone\": \"\""
+  "progress_projection milestone")
+# A malformed prior-projection digest fails the projection identity check.
+control(projection-prior-digest docs/progress-projection.json
+  "beb54358d22ba85193ee9d2ccb18a95e6afaa720f96b5494db7e40ff8e017cdd" "x"
+  "progress_projection prior_projection_digest")
 
 message(STATUS "JW_EVIDENCE_GATE: ${control_count} controls ran")
