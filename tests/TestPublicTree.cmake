@@ -59,6 +59,55 @@ git("${repo}" add planted/m68000-movem.bin)
 check("${repo}" 1 "unlisted binary file")
 git("${repo}" rm -q -f -- planted/m68000-movem.bin)
 
+# The same binary at its allowlisted path passes, proving the list is read.
+file(MAKE_DIRECTORY "${repo}/tests/data")
+file(COPY "${JW_SOURCE_DIR}/tests/data/m68000-movem.bin" DESTINATION "${repo}/tests/data")
+git("${repo}" add tests/data/m68000-movem.bin)
+check("${repo}" 0 "^$")
+
+# An oversized text file fails the size limit.
+string(REPEAT "x" 1048577 padding)
+file(WRITE "${repo}/planted/oversize.txt" "${padding}")
+git("${repo}" add planted/oversize.txt)
+check("${repo}" 1 "oversized tracked file")
+git("${repo}" rm -q -f -- planted/oversize.txt)
+
+# A tracked symlink is refused as a non-regular path.
+file(MAKE_DIRECTORY "${repo}/planted")
+file(CREATE_LINK "missing-target" "${repo}/planted/link" SYMBOLIC)
+git("${repo}" add planted/link)
+check("${repo}" 1 "non-regular tracked path")
+git("${repo}" rm -q -f -- planted/link)
+
+# A tracked file deleted from the worktree but not staged is reported as absent.
+file(MAKE_DIRECTORY "${repo}/planted")
+file(WRITE "${repo}/planted/gone.txt" "gone\n")
+git("${repo}" add planted/gone.txt)
+file(REMOVE "${repo}/planted/gone.txt")
+check("${repo}" 1 "absent from the worktree")
+git("${repo}" rm -q --cached -- planted/gone.txt)
+
+# An empty index fails closed instead of passing vacuously.
+file(MAKE_DIRECTORY "${JW_TEST_DIR}/empty")
+git("${JW_TEST_DIR}/empty" init -q)
+check("${JW_TEST_DIR}/empty" 1 "cannot be vacuous")
+
+# Every allowlist entry must be tracked in the source tree, or it is a dead permit.
+file(READ "${JW_SOURCE_DIR}/tools/public-tree-allowlist.txt" allowlist_text)
+string(REPLACE "\n" ";" allowlist_entries "${allowlist_text}")
+list(REMOVE_ITEM allowlist_entries "")
+list(LENGTH allowlist_entries allowlist_count)
+if(NOT allowlist_count EQUAL 9)
+  message(FATAL_ERROR "public tree: allowlist has ${allowlist_count} entries, expected 9")
+endif()
+foreach(entry IN LISTS allowlist_entries)
+  execute_process(COMMAND "${JW_GIT}" -C "${JW_SOURCE_DIR}" ls-files --error-unmatch -- "${entry}"
+    RESULT_VARIABLE result OUTPUT_QUIET ERROR_QUIET TIMEOUT 10)
+  if(NOT result STREQUAL "0")
+    message(FATAL_ERROR "public tree: allowlist entry is not tracked: ${entry}")
+  endif()
+endforeach()
+
 # Home paths are assembled here so this file does not hold one.
 set(root "/")
 set(users "Users")
