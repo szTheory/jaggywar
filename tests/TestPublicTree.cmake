@@ -83,6 +83,24 @@ check("${repo}/sub" 1 "oversized tracked file")
 git("${repo}" rm -q -f -- root-oversize.txt)
 git("${repo}" rm -q -f -- sub/keep.txt)
 
+# The size check reads the staged blob, not the worktree copy: a staged
+# oversized blob is caught even when the worktree copy is truncated to empty.
+file(MAKE_DIRECTORY "${repo}/planted")
+file(WRITE "${repo}/planted/evil.bin" "${padding}")
+git("${repo}" add planted/evil.bin)
+file(WRITE "${repo}/planted/evil.bin" "")
+check("${repo}" 1 "oversized tracked file")
+git("${repo}" rm -q -f -- planted/evil.bin)
+
+# The binary check also reads the staged blob: a staged NUL blob is caught even
+# when the worktree copy is plain text.
+file(MAKE_DIRECTORY "${repo}/planted")
+file(COPY "${JW_SOURCE_DIR}/tests/data/m68000-movem.bin" DESTINATION "${repo}/planted")
+git("${repo}" add planted/m68000-movem.bin)
+file(WRITE "${repo}/planted/m68000-movem.bin" "now text\n")
+check("${repo}" 1 "unlisted binary file")
+git("${repo}" rm -q -f -- planted/m68000-movem.bin)
+
 # A tracked symlink is refused as a non-regular path.
 file(MAKE_DIRECTORY "${repo}/planted")
 file(CREATE_LINK "missing-target" "${repo}/planted/link" SYMBOLIC)
