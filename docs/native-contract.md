@@ -201,8 +201,10 @@ fetch, as the other forms added since profile 2 do.
 
 ### Failed delivery
 
-For a six-byte group-1 or group-2 frame, if the frame cannot be written (the stack pointer is odd, below 6 or the six bytes are not in RAM); for the profile-5 group-0 vector-3 frame the bound is 14 bytes or the handler cannot be fetched (an odd address or one outside
-RAM), the step fails with `JW_FAULT_EXCEPTION_DELIVERY` (value 6). Only the fault
+If the frame cannot be written (the stack pointer is odd; below 6 for a six-byte
+frame or below 14 for the profile-5 group-0 vector-3 frame; or the frame bytes are
+not in RAM) or the handler cannot be fetched (its address is odd or outside RAM),
+the step fails with `JW_FAULT_EXCEPTION_DELIVERY` (value 6). Only the fault
 record changes: the fault program counter is the address of the instruction (for
 the timer interrupt, the program counter at the time), the fault address is the
 offending stack pointer or handler address, and registers, status, both stack
@@ -234,7 +236,7 @@ not manual evidence.
 
 Profile 4 does not deliver address-error or bus-error frames; trace exceptions, interrupt priority changes,
 a privileged RESET, the MC68010 and later frame formats and forms, and cycle or bus
-timing are not implemented. An odd or out-of-RAM operand access keeps the unchanged address fault in profile 4 as in profiles 1 to 3; profile 5 delivers the group-0 vector-3 frame described below, and the trace bit is refused.
+timing are not implemented. An odd word or long operand access, or an access outside RAM, keeps the unchanged address fault in profile 4 as in profiles 1 to 3; profile 5 delivers the group-0 vector-3 frame described below, and the trace bit is refused.
 
 ### Evidence
 

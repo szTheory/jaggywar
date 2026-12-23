@@ -87,7 +87,8 @@ typedef struct jw_profile {
 } jw_profile;
 
 /* JW_FAULT_EXCEPTION_DELIVERY (profiles 4 and 5): the exception or interrupt frame
- * could not be pushed (odd, below 6 or non-RAM stack pointer) or the handler
+ * could not be pushed (odd stack pointer; below 6 for a six-byte frame or below 14
+ * for the profile-5 group-0 frame; or a non-RAM stack pointer) or the handler
  * could not be fetched (odd or non-RAM address). fault_address holds the stack
  * pointer or handler address; nothing but the fault record changes. */
 typedef enum jw_fault {

@@ -43,6 +43,24 @@ if(JW_MODE STREQUAL "check")
   return()
 endif()
 
+# Run the scan with an explicit baseline and require the expected exit code.
+function(run_scan_baseline root baseline_path expected reason)
+  execute_process(COMMAND "${JW_SH}" "${JW_SOURCE_DIR}/tools/check-disclosure"
+      --root "${root}" --baseline "${baseline_path}"
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE errors TIMEOUT 30)
+  if(NOT result STREQUAL "${expected}")
+    message(FATAL_ERROR "disclosure_scan: scan of ${root} exited ${result}, expected ${expected}: ${output}${errors}")
+  endif()
+  if(NOT reason STREQUAL "")
+    string(REGEX REPLACE "[ \n\t]+" " " errors "${errors}")
+    string(FIND "${errors}" "DISCLOSURE:" marker)
+    string(FIND "${errors}" "${reason}" found)
+    if(marker EQUAL -1 OR found EQUAL -1)
+      message(FATAL_ERROR "disclosure_scan: scan of ${root} failed without '${reason}': ${errors}")
+    endif()
+  endif()
+endfunction()
+
 run_scan("${JW_SOURCE_DIR}" 0 "")
 
 # Copy the bounded file sets into a scratch root, preserving relative paths.
@@ -89,6 +107,11 @@ control(opcode .github/workflows/verify.yml
   "name: Required portable core guest and gameplay verification"
   "name: Required portable core guest and gameplay verification 0xDEAD"
   "DISCLOSURE: new opcode")
+# A $ device-address form glued to a preceding hex digit is still caught: the
+# normalizer inserts a space so the downstream non-hex guard sees a boundary.
+control(glued-address docs/supported.md
+  "# What Jaggywar supports" "# What Jaggywar supportsa$00ABCDEF"
+  "DISCLOSURE: new address")
 control(digest include/jaggywar/jaggywar.h
   "#define JW_API_VERSION UINT32_C(3)"
   "#define JW_API_VERSION UINT32_C(3)\n/* 0000000000000000000000000000000000000000000000000000000000000000 */"
@@ -142,6 +165,50 @@ if(after STREQUAL before)
 endif()
 file(WRITE "${root}/docs/supported.md" "${after}")
 run_scan("${root}" 0 "")
+math(EXPR control_count "${control_count} + 1")
+
+# The exemption drops only the key and its value: an address appended to the
+# covered_digest line is still scanned and fails.
+stage_tree(covered-digest-token root)
+file(READ "${root}/docs/supported.md" before)
+string(REPLACE "# What Jaggywar supports"
+  "# What Jaggywar supports\n\ncovered_digest: 0000000000000000000000000000000000000000000000000000000000000000 0x00ABCDEF"
+  after "${before}")
+if(after STREQUAL before)
+  message(FATAL_ERROR "disclosure_scan: covered-digest-token control did not change docs/supported.md")
+endif()
+file(WRITE "${root}/docs/supported.md" "${after}")
+run_scan("${root}" 1 "DISCLOSURE: new address")
+math(EXPR control_count "${control_count} + 1")
+
+# The project's $<hex> assembler form and an uppercase 0X prefix are normalized
+# and detected, so a new device address in either spelling fails.
+control(dollar-address docs/supported.md
+  "# What Jaggywar supports" "# What Jaggywar supports $00ABCDEF"
+  "DISCLOSURE: new address")
+control(uppercase-address docs/supported.md
+  "# What Jaggywar supports" "# What Jaggywar supports 0X00ABCDEF"
+  "DISCLOSURE: new address")
+
+# A root with no scanned file fails closed instead of reporting clean.
+set(empty_root "${JW_TEST_DIR}/disclosure-scan/empty-root")
+file(REMOVE_RECURSE "${empty_root}")
+file(MAKE_DIRECTORY "${empty_root}")
+run_scan("${empty_root}" 2 "no files scanned")
+math(EXPR control_count "${control_count} + 1")
+
+# A missing baseline is an input problem, not a clean scan.
+set(missing_baseline "${JW_TEST_DIR}/disclosure-scan/missing-baseline.txt")
+file(REMOVE "${missing_baseline}")
+run_scan_baseline("${JW_SOURCE_DIR}" "${missing_baseline}" 2
+  "baseline is missing or unreadable")
+math(EXPR control_count "${control_count} + 1")
+
+# An oversized file is refused rather than scanned unbounded.
+stage_tree(oversized root)
+string(REPEAT "x" 1048577 padding)
+file(APPEND "${root}/docs/supported.md" "${padding}")
+run_scan("${root}" 2 "file exceeds")
 math(EXPR control_count "${control_count} + 1")
 
 message(STATUS "disclosure_scan: ${control_count} controls ran")

@@ -697,6 +697,8 @@ function(check_progress_projection root)
   progress_expect_figure("${flat_block}" docs/reproducible-evidence.md
     "title marker near guest field ([0-9]+)" guest_field_estimate.title_marker "${title_marker}")
   progress_expect_figure("${flat_block}" docs/reproducible-evidence.md
+    "title marker is near guest field ([0-9]+)" guest_field_estimate.title_marker "${title_marker}")
+  progress_expect_figure("${flat_block}" docs/reproducible-evidence.md
     "playable marker is at guest field ([0-9]+)" guest_field_estimate.playable_marker "${playable_marker}")
   progress_expect_figure("${flat_block}" docs/reproducible-evidence.md
     "about ([0-9,]+) guest fields beyond the last completed run"
@@ -767,6 +769,8 @@ function(check_progress_projection root)
       "last changed run is ([0-9]+)" native_run.last_changed "${native_changed}")
     progress_expect_figure("${flat_page}" docs/supported.md
       "title marker is near guest field ([0-9]+)" guest_field_estimate.title_marker "${title_marker}")
+    progress_expect_figure("${flat_page}" docs/supported.md
+      "title marker near guest field ([0-9]+)" guest_field_estimate.title_marker "${title_marker}")
     progress_expect_figure("${flat_page}" docs/supported.md
       "playable marker is at guest field ([0-9]+)" guest_field_estimate.playable_marker "${playable_marker}")
     progress_expect_figure("${flat_page}" docs/supported.md
@@ -977,6 +981,10 @@ function(check_continuation_figures root)
     string(FIND "${flat_block}" "${advance} advance, not progress" advance_at)
     if(advance_at EQUAL -1)
       list(APPEND failures "docs/reproducible-evidence.md: continuation_advance")
+    endif()
+    string(FIND "${flat_page}" "${advance} advance, not progress" page_advance_at)
+    if(page_advance_at EQUAL -1)
+      list(APPEND failures "docs/supported.md: continuation_advance")
     endif()
   endif()
 
