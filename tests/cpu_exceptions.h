@@ -444,6 +444,14 @@ static const aerr_row aerr_rows[] = {
     {"odd long write", {0x2080}, 0x2700, 0x8000, 0x0c, 0x2000, {{A0, 0x1801}}, {{0}},
      0x7ff2, {0x00, 0x05, 0x00, 0x00, 0x18, 0x01, 0x20, 0x80, 0x27, 0x00, 0x00, 0x00, 0x10, 0x02},
      0x2700, 0x2000, 0x7ff2, {{0}}, 0, 0, 0},
+    /* Odd long write MOVE.L D0,-(A0) ($2100): the predecrement stages A0 as
+     * $1801 in the candidate before the refused write at $1801. The group-0
+     * frame is built from the pre-instruction state, so A0 keeps $1805; a frame
+     * built from the decode candidate would leave A0 at $1801 and fail here.
+     * R/W=0 and FC=5 make the status word $0005. */
+    {"odd long write, predecrement", {0x2100}, 0x2700, 0x8000, 0x0c, 0x2000, {{A0, 0x1805}}, {{0}},
+     0x7ff2, {0x00, 0x05, 0x00, 0x00, 0x18, 0x01, 0x21, 0x00, 0x27, 0x00, 0x00, 0x00, 0x10, 0x02},
+     0x2700, 0x2000, 0x7ff2, {{0}}, 0, 0, 0},
     /* User-mode odd read MOVE.L (A0),D0 ($2010): SR $0004 has S clear, so FC=1
      * and R/W=1 give the status word $0011. The frame goes on the supervisor
      * stack $9000-14 = $8FF2; the user pointer $7000 is banked and the entry SR
