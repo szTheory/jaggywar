@@ -25,6 +25,7 @@ address	0x9fffff
 address	0xc0de0001
 address	0xe00000
 address	0xe00004
+address	0xf00000
 address	0xf00020
 address	0xf00028
 address	0xf0002a
@@ -52,6 +53,8 @@ address	0xf03000
 address	0xf03fff
 address	0xf0b000
 address	0xf0bfff
+address	0xf0ffff
+address	0xf10000
 address	0xf10020
 address	0xf14000
 address	0xf14002
@@ -74,6 +77,7 @@ address	0xf1a154
 address	0xf1b000
 address	0xf1b010
 address	0xf1cfff
+address	0xf1ffff
 digest	027545b3e1cf289a87b44954d33e243bdf2810eab915e093fdab0e77a16f3f59
 digest	06e4864b78da0e815054cead9326b7ec9914661f240fd39a455f2061ff47c4e8
 digest	095085274a9f3b9c91f19e2e39e3f28c75d064dbf3d64b45fac7db708f600f39

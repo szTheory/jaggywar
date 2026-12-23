@@ -98,26 +98,111 @@ the boot ROM in this milestone.
 
 ## Bounded run: budget and stopping rules
 
-The Phase 69 run is bounded at 4,000,000 work steps across calls, a 30-minute
-wall-clock box, 1 replay and 0 fixes, and total exhaustion is recorded as an
-outcome, never a blocker.
+The Phase 69 run is bounded at 4,000,000 work steps summed across calls, a
+30-minute wall-clock box, 1 replay and 0 fixes. `JW_MAX_WORK_STEPS` is 1,000,000
+per call, and `jw_machine_advance` refuses a larger request with
+`JW_LIMIT_EXCEEDED` (`src/machine.c:529`), so the harness must loop; four times
+the per-call cap is headroom over the single-run admission cap, not a target.
+
+`JW_STOP_OUTPUT` is a yield on a `development` profile (`src/machine.c:580-584`)
+and consumes no blocker slot. A per-call `JW_STOP_BUDGET` means the call reached
+its requested step target and the harness continues; it is not total exhaustion.
+Total exhaustion — the summed `actual_steps` reaching 4,000,000, or the 30-minute
+box expiring — is recorded as an outcome and is never a blocker.
+
+Reproducibility is defined against one replay. A blocker is reproducible when the
+private record is complete enough that an independent replay must yield the same
+class — the entry state, the step count, the class and the distinguishing
+evidence — and the machine is deterministic by construction. A second replay is
+outside the budget, so a run is not executed twice to prove it; an incomplete
+record is `insufficient evidence`, never a guessed class. `JW_STOP_NO_WORK`,
+`JW_STOP_NOT_READY`, `JW_STOP_EXECUTION_UNAVAILABLE` and `JW_STOP_ERROR` are
+non-blockers.
 
 ## Blocker classification (ten outcomes)
 
 A run ends in exactly one of ten outcomes, each with the evidence that
 distinguishes it and the decision it triggers.
 
+| # | Class | Reachable when | Distinguishing evidence | Decision |
+|---|---|---|---|---|
+| 1 | Content-admission refusal | `jw_machine_load` returns non-OK before any machine state changes | the status code, the failed check, the size, format and entry values, and that no machine ran | Stop. Admission is incomplete; correct it before any execution claim; not a guest blocker. |
+| 2 | Missing instruction | `JW_FAULT_UNSUPPORTED_OPCODE` with `fault_opcode_valid=1` and a word that is legal or privileged in the manual-derived table but outside profile 6's accepted set | `fault_pc`, the opcode word, the image offset and the accepted-set comparison | Stop. Record the opcode class; no decode fix in this milestone; hand off to next-milestone scoping. |
+| 3 | Device access refused | `JW_FAULT_ADDRESS` or `JW_FAULT_DEVICE` at a TOM or JERRY register address | the `fault_address` region, the width and alignment decoded from `fault_opcode`, the register-map row and the exact-profile-5 gate | Stop. Record the register family and region; no device model this milestone; hand off. |
+| 4 | Mapping error | a refused access at an address that should be valid (RAM or inside the admitted image), a cartridge-window address past the admitted length, or a vector or mapping inconsistency | the address, width, expected region, an independent read of the image bytes and the image offset | Stop. Treat as an emulator defect; fix the map before any further run; re-run only under a new budget decision. |
+| 5 | Exception taken to an uninitialized vector | an exception is delivered, the vector slot reads 0, and PC becomes 0 | the zero vector slot via `jw_machine_read_ram`, `pc == 0`, the supervisor SR and the step index | Stop. Record as a policy-entry consequence; do not report a guest decode gap; a vector-table policy belongs to a later milestone. |
+| 6 | Entry-state divergence (`boot_state_divergence`) | the guest reads or writes state the real handover installs but the policy boot omits (video, vector `$100`, OLP, GPU or DSP residency, I2S, the MEMCON1 map) | the address or vector, the divergence-table row, the documented normal-path state and the policy table row | Stop. Record the missing handover element; do not model the boot ROM; hand off. |
+| 7 | Exception/user-mode model not enabled | a legal exception-gated opcode (TRAP, CHK, privilege) faults as unsupported while profile 6's exceptions flag is 0, a configuration error | the opcode classification, the profile descriptor flag and the absence of vector delivery | Stop. Correct the profile configuration before any classification; re-run only under a new budget decision. |
+| 8 | Policy-configuration gap | a blocker caused by the profile's own wiring — a device gate exact to profile 5, a disabled decode set or a wrong descriptor field — and not by a missing model | the profile descriptor or gate, the divergence or policy table row and the fault record | Stop. Correct the configuration; do not widen the model. |
+| 9 | Missing-device wait | `JW_STOP_WAITING` with `stopped=1` and no modelled pending source | the STOP instruction, the SR IPL, the enabled and pending TOM, vertical-interrupt or object sources, and no device active | Stop. Record the wait condition and the absent source; do not call it a guest stop; hand off. |
+| 10 | Insufficient evidence (default) | the record cannot distinguish: a host timeout, a crash, a non-reproducible result, missing fields or an inconclusive wait with a modelled source | the absence of the required fields | Stop. Record inconclusive; do not guess a class; do not spend beyond the budget. |
+
+`JW_STOP_WAITING` splits into the missing-device wait (class 9) when no source is
+modelled and the inconclusive default (class 10) when a modelled source is
+pending. The default class is `insufficient evidence` whenever the record cannot
+distinguish.
+
+The enum-to-class completeness map below makes sure no fault or stop value falls
+through silently:
+
+| Observed value | Classification |
+|---|---|
+| load returns non-OK | 1 Content-admission refusal |
+| `JW_STOP_GUEST_FAULT` + `JW_FAULT_UNSUPPORTED_OPCODE` | 2 Missing instruction only if the word is legal or privileged and outside the accepted set; otherwise 4 Mapping error or 10 Insufficient evidence |
+| `JW_STOP_GUEST_FAULT` + `JW_FAULT_ADDRESS` | 3 Device access refused for TOM or JERRY; 4 Mapping error for RAM or cartridge expected-valid or past-image; 5 or 6 for a vector or handler fetch |
+| `JW_STOP_GUEST_FAULT` + `JW_FAULT_DEVICE` | 3 Device access refused or 8 Policy-configuration gap |
+| `JW_STOP_GUEST_FAULT` + `JW_FAULT_STATUS` | 8 Policy-configuration gap (profile 6 has no DSP) or 10 Insufficient evidence |
+| `JW_STOP_GUEST_FAULT` + `JW_FAULT_DIVIDE_BY_ZERO` | with `exceptions=1` this should deliver vector 5; if it faults, 7 or 8 |
+| `JW_STOP_GUEST_FAULT` + `JW_FAULT_EXCEPTION_DELIVERY` | 5 or 6 (invalid SSP or handler) or 8 Policy-configuration gap |
+| `JW_STOP_GUEST_FAULT` with no fault recorded | 10 Insufficient evidence |
+| `JW_STOP_WAITING` | 9 Missing-device wait if no modelled source; 10 Insufficient evidence if a modelled source is pending |
+| `JW_STOP_BUDGET` | continue (per-call) |
+| `JW_STOP_OUTPUT` | yield (continue) |
+| `JW_STOP_NO_WORK`, `JW_STOP_NOT_READY`, `JW_STOP_EXECUTION_UNAVAILABLE`, `JW_STOP_ERROR` | non-blocker disposition |
+| `JW_FAULT_NONE` and `JW_STOP_NONE` | no fault or stop recorded; a completed run, not a blocker |
+
+The address regions used for classification are: RAM `$000000`–`$1FFFFF`;
+cartridge `$800000`–`$9FFFFF`, bounded by the admitted image length; TOM
+`$F00000`–`$F0FFFF`; JERRY `$F10000`–`$F1FFFF`; and outside all of these as a
+guest fault or a mapping error depending on the expected access. A refused 68000
+device access surfaces as `JW_FAULT_ADDRESS`, so classification uses the address
+region and the opcode's legal or privileged status, never the fault code alone.
+
 ## Non-blocker outcomes
 
 Yields, per-call budget stops, total exhaustion and harness errors are recorded
 dispositions, not blockers.
 
+| Outcome | Rule | Disposition |
+|---|---|---|
+| `JW_STOP_OUTPUT` | yield on a `development` profile; the budget spans calls | continue the run; consumes no blocker slot |
+| Per-call `JW_STOP_BUDGET` | the call reached its requested step target | continue; not total exhaustion |
+| Total budget exhausted | summed `actual_steps` reached 4,000,000, or the 30-minute box expired | record a negative or inconclusive result; never a blocker |
+| `JW_STOP_NO_WORK` | the caller asked for zero steps | non-blocker; host misuse |
+| `JW_STOP_NOT_READY` | no content loaded | non-blocker; not reachable after a successful admission |
+| `JW_STOP_EXECUTION_UNAVAILABLE` | profile execution unavailable | non-blocker; not reachable on profile 6 |
+| `JW_STOP_ERROR` | harness or internal error | non-blocker; failed process evidence |
+
 ## Predicted first blocker
 
-The pre-registered prediction is a device-register or exception surface, with
-`boot_state_divergence` as the runner-up.
+**Primary:** device-register or exception surface. The TOM and JERRY gates are
+exact to profile 5, so a cartridge that touches a TOM or JERRY register, or that
+takes an exception, is the most likely first stop.
+
+**Runner-up:** `boot_state_divergence`. The next most likely stop is a guest that
+reads or writes state the real handover installs and the policy boot omits.
+
+Phase 69 reports a confirmation or a discovery against this prediction. Being
+wrong is a reportable discovery, not a shrug.
 
 ## Rights position and enforcement
 
-No boot ROM, firmware or BIOS image is bundled or needed, and
-`tools/check-public-tree` enforces the position.
+No boot ROM, no firmware and no BIOS image is bundled or needed, and no signature
+or checksum verification is performed or required. The position is enforced by
+`tools/check-public-tree`, which applies a 1 MiB size limit, NUL-byte binary
+detection and the exact-path allowlist `tools/public-tree-allowlist.txt`, with
+planted controls in `tests/TestPublicTree.cmake`.
+
+The residual limitation is recorded: the size and binary block scans the index in
+both modes, historical blobs are not scanned, and a NUL-free binary under 1 MiB
+evades both checks.
