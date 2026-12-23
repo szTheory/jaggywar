@@ -19,7 +19,7 @@ set(JW_GAMEPLAY_INSTALLED_AVAILABLE OFF)
 set(JW_GAMEPLAY_ARTIFACT_AVAILABLE OFF)
 set(JW_FILE_ROUTE_TESTS jw_cli_admit jw_cli_probe jw_headless_progress jw_headless_failures jw_progress_evidence_controls jw_av_capture jw_av_evidence_controls jw_installed_consumer jw_installed_package_controls jw_installed_evidence_controls jw_installed_baseline jw_local_artifact jw_installed_development_guest jw_development_guest_controls jw_compiled_guest_headless)
 set(JW_REQUIRED_TESTS jw_profile_lifecycle jw_cli_profile jw_loader jw_fixture jw_api_failures jw_cli_matrix jw_verification_controls jw_cpu_progress jw_cpu_vectors jw_fixture_rebuild jw_tom_progress jw_tom_boundaries jw_loaded_replay jw_input_matrix jw_video_fields jw_video_boundaries jw_video_expectation_controls jw_audio_transport jw_av_fixture_rebuild jw_cli_unavailable_host jw_prepared_ci jw_development_guest_rebuild jw_development_guest jw_development_guest_boundaries)
-list(APPEND JW_FILE_ROUTE_TESTS jw_gameplay_controls jw_gameplay_paths jw_diagnostic_binding jw_bitmap320_capture jw_tom_capture jw_audio_file jw_exceptions_guest_headless jw_aerr_recovery_headless jw_public_tree)
+list(APPEND JW_FILE_ROUTE_TESTS jw_gameplay_controls jw_gameplay_paths jw_diagnostic_binding jw_bitmap320_capture jw_tom_capture jw_audio_file jw_exceptions_guest_headless jw_aerr_recovery_headless jw_public_tree jw_disclosure_scan jw_disclosure_scan_controls)
 if(WIN32)
   set(JW_HOST_FILE_ROUTE_AVAILABLE OFF)
   set(JW_VERIFICATION_SCOPE native-with-host-admission-unavailable)
@@ -468,6 +468,19 @@ endif()
       "-DJW_TEST_DIR=${CMAKE_BINARY_DIR}/public-tree/${JW_VERIFICATION_RUN_ID}"
       -P "${CMAKE_SOURCE_DIR}/tests/TestPublicTree.cmake")
     set_tests_properties(jw_public_tree PROPERTIES TIMEOUT 60)
+    # The disclosure scan is a sibling of the public-tree path check: it reads
+    # the bounded prose, CI and header sets and fails on a new address, opcode or
+    # digest shape. The controls run the same scan over copied, mutated trees.
+    add_test(NAME jw_disclosure_scan COMMAND "${CMAKE_COMMAND}"
+      "-DJW_SOURCE_DIR=${CMAKE_SOURCE_DIR}"
+      "-DJW_MODE=check"
+      -P "${CMAKE_SOURCE_DIR}/tests/TestDisclosureScan.cmake")
+    set_tests_properties(jw_disclosure_scan PROPERTIES TIMEOUT 60)
+    add_test(NAME jw_disclosure_scan_controls COMMAND "${CMAKE_COMMAND}"
+      "-DJW_SOURCE_DIR=${CMAKE_SOURCE_DIR}"
+      "-DJW_TEST_DIR=${CMAKE_BINARY_DIR}/disclosure-scan/${JW_VERIFICATION_RUN_ID}"
+      -P "${CMAKE_SOURCE_DIR}/tests/TestDisclosureScan.cmake")
+    set_tests_properties(jw_disclosure_scan_controls PROPERTIES TIMEOUT 60)
   endif()
   add_test(NAME jw_support_docs COMMAND "${CMAKE_COMMAND}"
     "-DJW_SOURCE_DIR=${CMAKE_SOURCE_DIR}"
