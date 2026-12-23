@@ -110,12 +110,32 @@ file(COPY "${JW_SOURCE_DIR}/tests/data/m68000-movem.bin" DESTINATION "${repo}/te
 git("${repo}" add tests/data/m68000-movem.bin)
 check("${repo}" 0 "^$")
 
-# A tracked symlink is refused as a non-regular path.
+# A path staged as a symlink is refused from the index mode even when the
+# worktree copy is a regular file, so the worktree check alone cannot mask it.
 file(MAKE_DIRECTORY "${repo}/planted")
 file(CREATE_LINK "missing-target" "${repo}/planted/link" SYMBOLIC)
 git("${repo}" add planted/link)
+file(REMOVE "${repo}/planted/link")
+file(WRITE "${repo}/planted/link" "regular\n")
 check("${repo}" 1 "non-regular tracked path")
 git("${repo}" rm -q -f -- planted/link)
+
+# A blob the tool cannot read must fail closed, not pass silently: stage a file,
+# delete its loose object, and require the named refusal.
+file(MAKE_DIRECTORY "${repo}/planted")
+file(WRITE "${repo}/planted/unreadable.txt" "unreadable\n")
+git("${repo}" add planted/unreadable.txt)
+execute_process(COMMAND "${JW_GIT}" -C "${repo}" ls-files -s -- planted/unreadable.txt
+  OUTPUT_VARIABLE entry OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE result TIMEOUT 10)
+if(NOT result STREQUAL "0")
+  message(FATAL_ERROR "public tree: cannot resolve planted blob entry")
+endif()
+string(REGEX REPLACE "^[^ ]+ ([0-9a-f]+) .*$" "\\1" blob "${entry}")
+string(SUBSTRING "${blob}" 0 2 blob_dir)
+string(SUBSTRING "${blob}" 2 -1 blob_rest)
+file(REMOVE "${repo}/.git/objects/${blob_dir}/${blob_rest}")
+check("${repo}" 1 "cannot read the index blob")
+git("${repo}" rm -q -f -- planted/unreadable.txt)
 
 # A tracked file deleted from the worktree but not staged is reported as absent.
 file(MAKE_DIRECTORY "${repo}/planted")
