@@ -26,13 +26,23 @@
   },
   "prior_projection_digest": "beb54358d22ba85193ee9d2ccb18a95e6afaa720f96b5494db7e40ff8e017cdd",
   "prior_projection_source": "docs/reproducible-evidence.md#measured-replay-progress as of v0.17",
-  "prior_public_section_digest": "9a26fadda2794113f78d70b6e8abce898377ba1baef722c79bd4ed8061fc0de1",
-  "prior_public_section_source": "docs/reproducible-evidence.md#measured-replay-progress as of v0.19",
+  "prior_public_section_digest": "c5e5953929f695924ea22d7b19a9756b7f7ce615774a71ed486edc78f13b1874",
+  "prior_public_section_source": "docs/reproducible-evidence.md#measured-replay-progress as of v0.20",
   "next_access": {
     "class": "new_subsystem",
     "prose_phrase": "68000 address-error frame delivery",
-    "recorded_for": "next milestone",
+    "recorded_for": "delivered in profile 5",
     "publishes_address": false
+  },
+  "continuation": {
+    "verdict": "capability-only",
+    "replays_budget": 2,
+    "stops_budget": 2,
+    "replays_spent": 0,
+    "stops_spent": 0,
+    "fixes_spent": 0,
+    "decode_fixes_spent": 0,
+    "advance": "zero-field"
   },
   "claims": {
     "title": false,
