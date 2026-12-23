@@ -910,7 +910,7 @@ static int control(const char *mode, jw_machine *m, jw_machine *other)
         } else if (!strcmp(mode, "--wrong-aerr-vector")) {
             bad.slot = 0x08; bad.handler = 0x3000; bad.pc_after = 0x3000;   /* vector 2 */
         } else if (!strcmp(mode, "--wrong-aerr-status")) {
-            bad.bytes[1] = 0x11;              /* R/W=0 and FC=1, a write claimed as a read */
+            bad.bytes[1] = 0x11;              /* R/W=1 and FC=1: a supervisor read claimed as a user read */
         } else if (!strcmp(mode, "--wrong-aerr-offset4")) {
             bad.bytes[13] = 0x04;             /* first word + 4 */
         } else if (!strcmp(mode, "--wrong-aerr-offset8")) {
