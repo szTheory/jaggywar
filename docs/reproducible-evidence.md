@@ -495,13 +495,16 @@ it is a software result, not confirmed on hardware, and it does not establish
 cycle accuracy.
 
 The replay's last completed run is 222 and its last changed run is 231. The
-v0.17 continuation ended at a non-family 68000 instruction form. The v0.18
-continuation accepted that form and the measured follow-on form, and stopped at
-a DSP execution/halt-state access. The v0.19 continuation accepts that access
-and one further measured 68000 decode form, and now stops at a new-subsystem
-access: 68000 address-error frame delivery that the emulator does not model,
-within its fixed 16-replay / 8-stop budget; that access class is recorded for
-the next milestone and no address or opcode is published. The same image's
+v0.17 continuation ended at a non-family 68000 instruction form; the v0.18
+continuation accepted that form and the measured follow-on form and stopped at a
+DSP execution/halt-state access; the v0.19 continuation accepted that access and
+one further measured 68000 decode form and stopped at 68000 address-error frame delivery
+that the emulator then did not model. Phase 62 now models that access on
+profile 5 as the manual's group-0 vector-3 frame, and Phase 63 ships the public
+recovery guest; the new public capability is that frame plus the guest, not a
+continuation replay, and no address or opcode is published. The Phase 61 probe
+returned capability-only: rows 6 and 7
+veto and row 10 withholds, so the continuation did not run. The 2-replay / 2-stop budget is unspent: 0 of 2 replays, 0 of 2 stops, 0 fixes and 0 decode fixes. The advance is a zero-field advance, not progress. The same image's
 title marker is near guest field 1838 and its playable marker is at guest field
 3060; both are beyond the estimated guest field 591 for the last completed run,
 so no title-screen or playable claim is made.
@@ -520,6 +523,10 @@ progress record, and the last changed run names where the stop occurred.
 
 - "Last completed run" is the highest run index the replay finished.
 - "Last changed run" is the run whose state changed before the stop, entered but not completed.
+
+The private raw-replay token `last_changed_run` is the frame-changing run,
+recorded in the ledger as `last_completed_run`; the public
+`native_run.last_changed` is the fault run. The collision is in the token, not the value.
 
 The reference observations, from one reference emulator and not independent
 validation: A and B advance both probed screens; C advances screen 2; Option and

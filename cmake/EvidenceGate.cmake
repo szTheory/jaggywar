@@ -566,12 +566,43 @@ function(progress_expect_phrase flat document phrase)
   endif()
 endfunction()
 
+# Compare every integer capture of a continuation phrase in a flattened document
+# to the projection's budget values. Every occurrence is checked, so a second
+# stale phrase cannot pass on the strength of the first one. A missing phrase and
+# a wrong capture both fail with the same named continuation_<label> reason.
+function(continuation_expect_captures flat document pattern reason)
+  set(expected ${ARGN})
+  string(REGEX MATCHALL "${pattern}" wholes "${flat}")
+  if("${wholes}" STREQUAL "")
+    list(APPEND failures "${document}: ${reason} (missing)")
+    set(failures "${failures}" PARENT_SCOPE)
+    return()
+  endif()
+  foreach(whole IN LISTS wholes)
+    string(REGEX MATCH "${pattern}" _ "${whole}")
+    set(index 1)
+    foreach(want IN LISTS expected)
+      set(match_name "CMAKE_MATCH_${index}")
+      if(NOT "${${match_name}}" STREQUAL "${want}")
+        list(APPEND failures "${document}: ${reason}")
+        set(failures "${failures}" PARENT_SCOPE)
+        return()
+      endif()
+      math(EXPR index "${index} + 1")
+    endforeach()
+  endforeach()
+endfunction()
+
 # The public measured-progress prose is checked against the tracked projection,
 # never the private end record. The marked jw:measured-progress block is the
 # canonical record: its normalized SHA-256 is compared to the frozen
-# prior_public_section_digest, and every figure and language phrase in the block
-# and in docs/supported.md's ## Measured progress section is compared to a
-# projection field. Expected values come from the projection, never a literal.
+# prior_public_section_digest, and the accepted-word figures, the measured-progress
+# figures and the continuation budget/decode figures are compared to projection
+# fields in the block and in docs/supported.md's ## Measured progress section.
+# The projection identity fields are checked by check_projection_identity and the
+# continuation figures by check_continuation_figures; the built jw_cpu_support_set
+# test remains the authority for the accepted set. Expected values come from the
+# projection, never a literal.
 function(check_progress_projection root)
   set(failures "")
   read_file("${root}" docs/progress-projection.json json)
@@ -819,6 +850,142 @@ function(check_progress_projection root)
   endif()
 endfunction()
 
+# The projection's own identity cannot silently rot: the milestone label must be
+# a vX.Y string, the prior-digest chain must be a 64-character lowercase hex
+# value and the prior source must name the measured-progress section. A missing,
+# empty or malformed field fails with a named progress_projection <field> reason.
+function(check_projection_identity root)
+  set(failures "")
+  read_file("${root}" docs/progress-projection.json json)
+
+  progress_projection_get(milestone "${json}" milestone milestone)
+  if(NOT "${milestone}" MATCHES "^v[0-9]+[.][0-9]+$")
+    list(APPEND failures "docs/progress-projection.json: progress_projection milestone")
+  endif()
+
+  progress_projection_get(prior_digest "${json}" prior_projection_digest
+    prior_projection_digest)
+  string(LENGTH "${prior_digest}" prior_length)
+  string(REGEX MATCH "^[0-9a-f]+$" prior_hex "${prior_digest}")
+  if(NOT prior_length EQUAL 64 OR NOT "${prior_hex}" STREQUAL "${prior_digest}")
+    list(APPEND failures "docs/progress-projection.json: progress_projection prior_projection_digest")
+  endif()
+
+  progress_projection_get(prior_source "${json}" prior_projection_source
+    prior_projection_source)
+  string(FIND "${prior_source}" "reproducible-evidence.md" source_at)
+  if("${prior_source}" STREQUAL "" OR source_at EQUAL -1)
+    list(APPEND failures "docs/progress-projection.json: progress_projection prior_projection_source")
+  endif()
+
+  if(NOT "${failures}" STREQUAL "")
+    string(REPLACE ";" ", " joined "${failures}")
+    message(FATAL_ERROR "JW_EVIDENCE_GATE: projection identity disagrees: ${joined}")
+  endif()
+endfunction()
+
+# The public replay-budget, spent-count, verdict and advance phrases are bound to
+# the projection's continuation object, so a future editor cannot change the
+# prose, re-freeze the digest and keep the gate green while stating a false
+# budget. Every expected value is read from the projection; a claimed spend is
+# rejected outright. This check runs before check_progress_projection so a
+# phrase mutated inside the marked block reports its named reason rather than the
+# digest mismatch that block mutation would otherwise produce.
+function(check_continuation_figures root)
+  set(failures "")
+  read_file("${root}" docs/progress-projection.json json)
+
+  progress_projection_type(continuation_type "${json}" continuation continuation)
+  if(NOT "${continuation_type}" STREQUAL "OBJECT")
+    list(APPEND failures "docs/progress-projection.json: progress_projection continuation")
+    string(REPLACE ";" ", " joined "${failures}")
+    message(FATAL_ERROR "JW_EVIDENCE_GATE: continuation figures disagree: ${joined}")
+  endif()
+
+  progress_projection_get(verdict "${json}" "continuation.verdict" continuation verdict)
+  progress_projection_get(replays_budget "${json}" "continuation.replays_budget"
+    continuation replays_budget)
+  progress_projection_get(stops_budget "${json}" "continuation.stops_budget"
+    continuation stops_budget)
+  progress_projection_get(replays_spent "${json}" "continuation.replays_spent"
+    continuation replays_spent)
+  progress_projection_get(stops_spent "${json}" "continuation.stops_spent"
+    continuation stops_spent)
+  progress_projection_get(fixes_spent "${json}" "continuation.fixes_spent"
+    continuation fixes_spent)
+  progress_projection_get(decode_fixes_spent "${json}" "continuation.decode_fixes_spent"
+    continuation decode_fixes_spent)
+  progress_projection_get(advance "${json}" "continuation.advance" continuation advance)
+
+  # A claimed spend cannot pass as an unspent budget.
+  foreach(field replays_spent stops_spent fixes_spent decode_fixes_spent)
+    set(field_name "${field}")
+    if(NOT "${${field_name}}" STREQUAL "0")
+      list(APPEND failures "docs/progress-projection.json: continuation_spent")
+    endif()
+  endforeach()
+
+  read_file("${root}" docs/reproducible-evidence.md evidence)
+  block_of("${evidence}" measured-progress docs/reproducible-evidence.md block)
+  string(REGEX REPLACE "[ \t\r\n]+" " " flat_block "${block}")
+
+  read_file("${root}" docs/supported.md page)
+  string(FIND "${page}" "## Measured progress" section_begin)
+  if(section_begin EQUAL -1)
+    list(APPEND failures "docs/supported.md: continuation_verdict (missing section)")
+    set(flat_page "")
+  else()
+    string(SUBSTRING "${page}" ${section_begin} -1 section_rest)
+    string(FIND "${section_rest}" "\n## " section_end)
+    if(section_end EQUAL -1)
+      set(section "${section_rest}")
+    else()
+      string(SUBSTRING "${section_rest}" 0 ${section_end} section)
+    endif()
+    string(REGEX REPLACE "[ \t\r\n]+" " " flat_page "${section}")
+  endif()
+
+  if(NOT "${verdict}" STREQUAL "")
+    string(FIND "${flat_block}" "${verdict}" block_verdict_at)
+    if(block_verdict_at EQUAL -1)
+      list(APPEND failures "docs/reproducible-evidence.md: continuation_verdict")
+    endif()
+    string(FIND "${flat_page}" "${verdict}" page_verdict_at)
+    if(page_verdict_at EQUAL -1)
+      list(APPEND failures "docs/supported.md: continuation_verdict")
+    endif()
+  else()
+    list(APPEND failures "docs/progress-projection.json: continuation_verdict")
+  endif()
+
+  continuation_expect_captures("${flat_block}" docs/reproducible-evidence.md
+    "([0-9]+)-replay / ([0-9]+)-stop budget is unspent" continuation_budget
+    "${replays_budget}" "${stops_budget}")
+  continuation_expect_captures("${flat_page}" docs/supported.md
+    "([0-9]+)-replay / ([0-9]+)-stop budget is unspent" continuation_budget
+    "${replays_budget}" "${stops_budget}")
+  continuation_expect_captures("${flat_block}" docs/reproducible-evidence.md
+    "0 of ([0-9]+) replays, 0 of ([0-9]+) stops, ([0-9]+) fixes and ([0-9]+) decode fixes" continuation_spent
+    "${replays_budget}" "${stops_budget}" "${fixes_spent}" "${decode_fixes_spent}")
+  continuation_expect_captures("${flat_page}" docs/supported.md
+    "0 of ([0-9]+) replays, 0 of ([0-9]+) stops, ([0-9]+) fixes and ([0-9]+) decode fixes" continuation_spent
+    "${replays_budget}" "${stops_budget}" "${fixes_spent}" "${decode_fixes_spent}")
+
+  if("${advance}" STREQUAL "")
+    list(APPEND failures "docs/progress-projection.json: continuation_advance")
+  else()
+    string(FIND "${flat_block}" "${advance} advance, not progress" advance_at)
+    if(advance_at EQUAL -1)
+      list(APPEND failures "docs/reproducible-evidence.md: continuation_advance")
+    endif()
+  endif()
+
+  if(NOT "${failures}" STREQUAL "")
+    string(REPLACE ";" ", " joined "${failures}")
+    message(FATAL_ERROR "JW_EVIDENCE_GATE: continuation figures disagree: ${joined}")
+  endif()
+endfunction()
+
 function(run_checks root)
   read_file("${root}" docs/supported.md page)
   block_of("${page}" cpu-summary docs/supported.md block)
@@ -827,6 +994,8 @@ function(run_checks root)
   check_corpus_digests("${root}")
   check_row_parity("${root}")
   check_metric_terms("${root}")
+  check_projection_identity("${root}")
+  check_continuation_figures("${root}")
   check_progress_projection("${root}")
 endfunction()
 

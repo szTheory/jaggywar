@@ -284,6 +284,8 @@ static int cpu_step(jw_machine *machine, const jw_input *input, int *timer_resta
     const jw_profile_desc *profile = jw_profile_lookup(machine->profile_id);
     writes.count = 0;
     writes.eeprom_used = 0;
+    writes.access = JW_ACCESS_NONE;
+    writes.access_width = 0;
     next.pads[0] = input->pads[0]; next.pads[1] = input->pads[1];
     /* A profile with exceptions has a user mode: S may be clear. */
     if ((!profile->exceptions && (next.sr & 0x2000) == 0) || (next.sr & ~UINT32_C(0x271f))) { fault = JW_FAULT_STATUS; goto fail; }
@@ -319,7 +321,7 @@ static int cpu_step(jw_machine *machine, const jw_input *input, int *timer_resta
             pending = 1; development = 1;
         }
     }
-    if (pending && !jw_exception_enter(machine, &next, &writes, &raised, &address)) {
+    if (pending && !jw_exception_enter(machine, &next, &writes, &raised, NULL, &address)) {
         fault = JW_FAULT_EXCEPTION_DELIVERY;
         goto fail;
     }
@@ -366,8 +368,12 @@ static int cpu_step(jw_machine *machine, const jw_input *input, int *timer_resta
     } else if ((op & 0xfff8) == 0x0c40 || (op & 0xfff8) == 0x0c80) {
         uint32_t size = (op & 0x80) ? 4u : 2u;
         uint32_t mask = size == 2 ? UINT32_C(0xffff) : UINT32_MAX;
+        /* The immediate is part of the instruction stream, not a data operand:
+         * fetch it like every other immediate so a refused read sets no
+         * data-access kind and cannot be converted to an address error. */
         address = pc+2;
-        if (!jw_bus_read(machine, &next, &writes, address, size, &value)) goto fail;
+        if (!mem_read_extent(machine, address, size)) goto fail;
+        value = mem_read(machine, address, size);
         jw_arithmetic_flags(&next, next.d[op & 7], value, next.d[op & 7]-value, mask, 1);
         next.pc = pc+2+size;
     } else if ((op & 0xff00) == 0x6000 || (op & 0xff00) == 0x6600) {
@@ -405,6 +411,7 @@ static int cpu_step(jw_machine *machine, const jw_input *input, int *timer_resta
         next.sr = value; next.pc = pc+4; next.stopped = 1;
     } else if (op != 0x4e71) { fault = JW_FAULT_UNSUPPORTED_OPCODE; goto fail; }
     if (width) jw_writes_add(&writes, address, width, value);
+commit:
     for (i = 0; i < writes.count; ++i) {
         const jw_write *w = &writes.entry[i];
 #ifdef JW_TEST_FLAT_BUS
@@ -430,6 +437,33 @@ static int cpu_step(jw_machine *machine, const jw_input *input, int *timer_resta
     machine->state = next;
     return 1;
 fail:
+    /* Profile 5 converts a refused odd width>1 RAM data access into a vector-3
+     * address error. Delivery is selected by profile id, never by the
+     * exceptions flag: profile 4 carries the flag and must stay byte-identical.
+     * An odd instruction fetch, an out-of-RAM even access and an odd device or
+     * ROM access set no kind or fail the RAM bound, so they keep the fault. */
+    if (fault == JW_FAULT_ADDRESS && machine->profile_id == JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM &&
+        writes.access != JW_ACCESS_NONE && writes.access_width > 1u && (address & 1u) &&
+        address < JW_ARENA_BYTES) {
+        const jw_access kind = writes.access;
+        jw_state frame_state = machine->state;   /* pre-instruction: no address-register side effect */
+        jw_group0 group0;
+        jw_exception aerr;
+        uint32_t stacked = next.pc;
+        if (stacked < pc + 2u) stacked = pc + 2u;
+        if (stacked > pc + 10u) stacked = pc + 10u;
+        aerr.vector = 3u; aerr.pc = stacked;
+        group0.status_word = (kind == JW_ACCESS_READ ? UINT32_C(0x10) : 0u) |
+                             ((frame_state.sr & UINT32_C(0x2000)) ? 5u : 1u);
+        group0.access_address = address;
+        group0.instruction = op;
+        group0.stacked_pc = stacked;
+        if (jw_exception_enter(machine, &frame_state, &writes, &aerr, &group0, &address)) {
+            next = frame_state;
+            goto commit;
+        }
+        fault = JW_FAULT_EXCEPTION_DELIVERY;
+    }
     machine->state.fault = fault;
     machine->state.fault_processor = JW_PROCESSOR_68000;
     machine->state.fault_pc = pc;
@@ -451,7 +485,9 @@ static int interrupt_enter(jw_machine *machine)
     raised.vector = 64; raised.pc = next.pc;
     writes.count = 0;
     writes.eeprom_used = 0;
-    if (!jw_exception_enter(machine, &next, &writes, &raised, &address)) {
+    writes.access = JW_ACCESS_NONE;
+    writes.access_width = 0;
+    if (!jw_exception_enter(machine, &next, &writes, &raised, NULL, &address)) {
         machine->state.fault = JW_FAULT_EXCEPTION_DELIVERY;
         machine->state.fault_processor = JW_PROCESSOR_68000;
         machine->state.fault_pc = machine->state.pc;

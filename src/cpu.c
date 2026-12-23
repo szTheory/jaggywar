@@ -46,7 +46,8 @@ int jw_bus_read(const jw_machine *machine, const jw_state *candidate, jw_writes 
         return 1;
     }
 #ifdef JW_TEST_FLAT_BUS
-    (void)candidate; (void)writes; (void)value;
+    (void)candidate; (void)value;
+    writes->access = JW_ACCESS_READ; writes->access_width = width;
     return 0;
 #else
     if (width == 2 && address == 0xf000e0) {
@@ -57,9 +58,16 @@ int jw_bus_read(const jw_machine *machine, const jw_state *candidate, jw_writes 
     }
     if (eeprom_address(machine, address)) {
         *value = 0;
-        return eeprom_strobe(machine, writes, address, width, NULL);
+        if (!eeprom_strobe(machine, writes, address, width, NULL)) {
+            writes->access = JW_ACCESS_READ; writes->access_width = width;
+            return 0;
+        }
+        return 1;
     }
-    if (!jw_devices_read(machine, candidate, address, width, value)) return 0;
+    if (!jw_devices_read(machine, candidate, address, width, value)) {
+        writes->access = JW_ACCESS_READ; writes->access_width = width;
+        return 0;
+    }
     /* A cartridge's EEPROM drives bit 0 of the JOYSTICK word. A width-2 read
      * returns that word alone; a width-4 read returns (JOYSTICK << 16) | JOYBUTS,
      * so the bit is at 16 there and bit 0 would be JOYBUTS bit 0 (Pause). */
@@ -75,18 +83,32 @@ int jw_bus_writable(const jw_machine *machine, jw_writes *writes, uint32_t addre
                     uint32_t value)
 {
 #ifdef JW_TEST_FLAT_BUS
-    (void)machine; (void)writes; (void)value;
-    return mem_extent(address, width);
+    (void)machine; (void)value;
+    if (mem_extent(address, width)) return 1;
+    writes->access = JW_ACCESS_WRITE; writes->access_width = width;
+    return 0;
 #else
     if (mem_extent(address, width)) return 1;
-    if (eeprom_address(machine, address)) return eeprom_strobe(machine, writes, address, width, &value);
-    if (width != 2) return jw_devices_writable(machine,address,width,value);
+    if (eeprom_address(machine, address)) {
+        if (eeprom_strobe(machine, writes, address, width, &value)) return 1;
+        writes->access = JW_ACCESS_WRITE; writes->access_width = width;
+        return 0;
+    }
+    if (width != 2) {
+        if (jw_devices_writable(machine,address,width,value)) return 1;
+        writes->access = JW_ACCESS_WRITE; writes->access_width = width;
+        return 0;
+    }
     if (address == 0xf00050 || address == 0xf00052 || address == 0xf000e2) return 1;
     if (address == 0xf000e0) {
         uint32_t mask = machine->profile_id == JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM ? UINT32_C(0x0d0d) : UINT32_C(0x0c0c);
-        return !(value & ~mask);
+        if (!(value & ~mask)) return 1;
+        writes->access = JW_ACCESS_WRITE; writes->access_width = width;
+        return 0;
     }
-    return jw_devices_writable(machine, address, width, value);
+    if (jw_devices_writable(machine, address, width, value)) return 1;
+    writes->access = JW_ACCESS_WRITE; writes->access_width = width;
+    return 0;
 #endif
 }
 void jw_move_flags(jw_state *s, uint32_t value, uint32_t sign)
@@ -257,7 +279,10 @@ static int movem_push(jw_state *s, uint32_t mask, uint32_t base, uint32_t size,
     for (i=0;i<16;++i) {
         if (!(mask&(1u<<i))) continue;
         cursor-=size;*address=cursor;
-        if (!mem_extent(cursor,size)) return -1;
+        if (!mem_extent(cursor,size)) {
+            writes->access=JW_ACCESS_WRITE;writes->access_width=size;
+            return -1;
+        }
         jw_writes_add(writes,cursor,size,i<8 ? *address_register(s,7-i) : s->d[15-i]);
     }
     *a=cursor;
@@ -267,14 +292,18 @@ static int movem_push(jw_state *s, uint32_t mask, uint32_t base, uint32_t size,
  * (bit 15). A word transfer is sign-extended into the full register. The base
  * register ends at the final address only for the postincrement form. */
 static int movem_pop(const jw_machine *m, jw_state *s, uint32_t mask, uint32_t base,
-                     uint32_t size, int postincrement, uint32_t start, uint32_t *address)
+                     uint32_t size, int postincrement, uint32_t start, uint32_t *address,
+                     jw_writes *writes)
 {
     uint32_t cursor=start,i;
     for (i=0;i<16;++i) {
         uint32_t v;
         if (!(mask&(1u<<i))) continue;
         *address=cursor;
-        if (!mem_extent(cursor,size)) return -1;
+        if (!mem_extent(cursor,size)) {
+            writes->access=JW_ACCESS_READ;writes->access_width=size;
+            return -1;
+        }
         v=mem_read(m,cursor,size);
         if (size==2) v=sign_extend_word(v);
         cursor+=size;
@@ -297,7 +326,10 @@ static int movem_store(jw_state *s, uint32_t mask, uint32_t start, uint32_t size
         uint32_t v;
         if (!(mask&(1u<<i))) continue;
         *address=cursor;
-        if (!mem_extent(cursor,size)) return -1;
+        if (!mem_extent(cursor,size)) {
+            writes->access=JW_ACCESS_WRITE;writes->access_width=size;
+            return -1;
+        }
         v=i<8 ? s->d[i] : *address_register(s,i-8);
         if (size==2) v&=0xffffu;
         jw_writes_add(writes,cursor,size,v);
@@ -401,7 +433,7 @@ static int register_step(const jw_machine *m, jw_state *s, uint32_t op,
         resolved=jw_op_resolve(m,s,mode,r,size,JW_EA_MEMORY_ALTERABLE,&dest,address);
         if (resolved<=0) return resolved<0 ? -1 : 0;
         *address=dest.address;
-        if (!jw_op_read(m,dest.address,size,&old,address)) return -1;
+        if (!jw_op_read(m,writes,dest.address,size,&old,address)) return -1;
         result=memory_forms[i].subtract ? subtract_extend(s,old,s->d[n],mask)
                                         : add_extend(s,old,s->d[n],mask);
         if (!jw_op_write(writes,dest.address,size,result,address)) return -1;
@@ -475,7 +507,7 @@ static int shift_step(const jw_machine *m, jw_state *s, uint32_t op, uint32_t *a
         resolved=jw_op_resolve(m,s,(op>>3)&7,op&7,2,JW_EA_MEMORY_ALTERABLE,&o,address);
         if (resolved<=0) return resolved<0 ? -1 : 0;
         *address=o.address;
-        if (!jw_op_read(m,o.address,2,&old,address)) return -1;
+        if (!jw_op_read(m,writes,o.address,2,&old,address)) return -1;
         result=jw_op_shift(s,old,1,(op>>9)&3,left,2);
         return jw_op_write(writes,o.address,2,result,address) ? 1 : -1;
     } else {
@@ -515,10 +547,10 @@ static int extended_step(const jw_machine *m, jw_state *s, uint32_t op,
     uint32_t source,destination,result,target=0;
     if (memory) {
         *address=jw_op_predecrement(s,r,size);
-        if (!jw_op_read(m,*address,size,&source,address)) return -1;
+        if (!jw_op_read(m,writes,*address,size,&source,address)) return -1;
         target=jw_op_predecrement(s,n,size);
         *address=target;
-        if (!jw_op_read(m,target,size,&destination,address)) return -1;
+        if (!jw_op_read(m,writes,target,size,&destination,address)) return -1;
     } else {
         source=s->d[r];destination=s->d[n];
     }
@@ -548,7 +580,7 @@ static int movep_step(const jw_machine *m, jw_state *s, uint32_t op, uint32_t *a
     } else {
         for (i=0;i<count;++i) {
             uint32_t byte;
-            if (!jw_op_read(m,base+2*i,1,&byte,address)) return -1;
+            if (!jw_op_read(m,writes,base+2*i,1,&byte,address)) return -1;
             value=(value<<8)|byte;
         }
         s->d[n]=count==4 ? value : (s->d[n]&UINT32_C(0xffff0000))|value;
@@ -573,7 +605,7 @@ static int stack_step(const jw_machine *m, jw_state *s, uint32_t op, uint32_t *a
         s->sp+=other;
     } else if ((op&0xfff8)==0x4e58) {
         const uint32_t base=*jw_op_an(s,r);
-        if (!jw_op_read(m,base,4,&value,address)) return -1;
+        if (!jw_op_read(m,writes,base,4,&value,address)) return -1;
         if (r==7) s->sp=value;
         else {s->sp=base+4;s->a[r]=value;}
     } else if ((op&0xff00)==0x6100) {
@@ -589,8 +621,8 @@ static int stack_step(const jw_machine *m, jw_state *s, uint32_t op, uint32_t *a
         s->pc=pc+2+displacement;
     } else if (op==0x4e77) {
         uint32_t word;
-        if (!jw_op_read(m,s->sp,2,&word,address)) return -1;
-        if (!jw_op_read(m,s->sp+2,4,&value,address)) return -1;
+        if (!jw_op_read(m,writes,s->sp,2,&word,address)) return -1;
+        if (!jw_op_read(m,writes,s->sp+2,4,&value,address)) return -1;
         s->sr=(s->sr&~UINT32_C(31))|(word&31);
         s->sp+=6;
         s->pc=value;
@@ -724,7 +756,7 @@ static int logic_step(const jw_machine *m, jw_state *s, uint32_t op, uint32_t pc
     else {
         /* Read-modify-write destinations are RAM only. */
         *address=second.address;
-        if (!jw_op_read(m,second.address,size,&b,address)) return -1;
+        if (!jw_op_read(m,writes,second.address,size,&b,address)) return -1;
     }
     if (unary) result=~b&mask;
     else if (operation==0 || operation==8) result=(a|b)&mask;
@@ -789,7 +821,7 @@ static int rmw_unary_step(const jw_machine *m, jw_state *s, uint32_t op, uint32_
     if (o.kind==JW_OPERAND_DN) old=s->d[o.reg]&mask;
     else {
         *address=o.address;
-        if (!jw_op_read(m,o.address,size,&old,address)) return -1;
+        if (!jw_op_read(m,writes,o.address,size,&old,address)) return -1;
     }
     if (negx) result=jw_op_extended(s,0,old,size,1);
     else if ((op&0xffc0)==0x4800) result=jw_op_decimal(s,0,old,1);
@@ -830,7 +862,7 @@ static int bit_step(const jw_machine *m, jw_state *s, uint32_t op, uint32_t *add
     else if (o.kind==JW_OPERAND_IMMEDIATE) {bit&=7;old=o.value;}
     else {
         bit&=7;*address=o.address;
-        if (kind ? !jw_op_read(m,o.address,1,&old,address) : !jw_bus_read(m,s,writes,o.address,1,&old)) return -1;
+        if (kind ? !jw_op_read(m,writes,o.address,1,&old,address) : !jw_bus_read(m,s,writes,o.address,1,&old)) return -1;
     }
     s->sr=(s->sr&~UINT32_C(4))|((old>>bit)&1 ? 0u : 4u);
     if (!kind) return 1;
@@ -970,7 +1002,7 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
         int resolved=jw_op_resolve(m,s,mode,r,size,JW_EA_MEMORY_ALTERABLE,&o,address);
         if (resolved<=0) return resolved<0 ? -1 : 0;
         *address=o.address;
-        if (!jw_op_read(m,o.address,size,&v,address)) return -1;
+        if (!jw_op_read(m,writes,o.address,size,&v,address)) return -1;
         v=(op&0x100) ? subtract_extend(s,v,q,jw_op_mask(size)) : add_extend(s,v,q,jw_op_mask(size));
         if (!jw_op_write(writes,o.address,size,v,address)) return -1;
     } else if ((op&0xfff8)==0x0640 || (op&0xfff8)==0x0680) {
@@ -1048,7 +1080,11 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
             s->pc+=size;
         }
         s->sp-=4;
-        *address=s->sp;if (!mem_extent(*address,4)) return -1;
+        *address=s->sp;
+        if (!mem_extent(*address,4)) {
+            writes->access=JW_ACCESS_WRITE;writes->access_width=4;
+            return -1;
+        }
         jw_writes_add(writes,*address,4,v);
     } else if ((op&0xfff8)==0x48a0 || (op&0xfff8)==0x48e0 || (op&0xfff8)==0x4cd8 ||
                (op&0xfff8)==0x4ca8 || (op&0xfff8)==0x4ce8) {
@@ -1063,11 +1099,11 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
             start=*address_register(s,r)+sign_extend_word(mem_read(m,*address,2));
             *address=pc+4;if (!mem_read_extent(m,*address,2)) return -1;
             mask=mem_read(m,*address,2);s->pc+=4;
-            moved=movem_pop(m,s,mask,r,size,0,start,address);
+            moved=movem_pop(m,s,mask,r,size,0,start,address,writes);
         } else {
             *address=pc+2;if (!mem_read_extent(m,*address,2)) return -1;
             mask=mem_read(m,*address,2);s->pc+=2;
-            moved=op&0x0400 ? movem_pop(m,s,mask,r,4,1,*address_register(s,r),address) :
+            moved=op&0x0400 ? movem_pop(m,s,mask,r,4,1,*address_register(s,r),address,writes) :
                 movem_push(s,mask,r,(op&0x0040) ? 4u : 2u,address,writes);
         }
         if (moved<0) return -1;
@@ -1093,11 +1129,18 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
             target=pc+2+sign_extend_word(mem_read(m,*address,2));s->pc+=2;
         } else target=*address_register(s,r);
         s->sp-=4;*address=s->sp;
-        if (!mem_extent(*address,4)) return -1;
+        if (!mem_extent(*address,4)) {
+            writes->access=JW_ACCESS_WRITE;writes->access_width=4;
+            return -1;
+        }
         jw_writes_add(writes,*address,4,s->pc);
         s->pc=target;
     } else if (op==0x4e75) {
-        *address=s->sp;if (!mem_extent(*address,4)) return -1;
+        *address=s->sp;
+        if (!mem_extent(*address,4)) {
+            writes->access=JW_ACCESS_READ;writes->access_width=4;
+            return -1;
+        }
         s->pc=mem_read(m,*address,4);s->sp+=4;
     } else if (op==0x46fc) {
         /* MOVE #imm,SR: unimplemented bits read as zero; trace and user mode
@@ -1144,34 +1187,61 @@ int jw_development_step(const jw_machine *m, jw_state *s, uint32_t op,
 
 /* One byte of the frame the entry is about to write, or of memory where the
  * frame does not reach: the manual pushes the frame before it reads the
- * vector, so a frame that overlaps the vector slot is what the read sees. */
-static uint32_t frame_byte(const jw_machine *m, uint32_t address, uint32_t frame,
-                           uint32_t stacked_sr, uint32_t stacked_pc)
+ * vector, so a frame that overlaps the vector slot is what the read sees. The
+ * six-byte frame holds the status register at its lower address and then the
+ * program counter; the group-0 frame holds seven words in Fig. 6-7 order. */
+static uint32_t frame_byte(const jw_machine *m, uint32_t address, uint32_t frame, jw_frame_kind kind,
+                           const jw_group0 *group0, uint32_t stacked_sr, uint32_t stacked_pc)
 {
-    if (address>=frame && address<frame+2u) return (stacked_sr>>(8u*(1u-(address-frame))))&255u;
-    if (address>=frame+2u && address<frame+6u) return (stacked_pc>>(8u*(3u-(address-frame-2u))))&255u;
+    if (kind==JW_FRAME_GROUP0) {
+        if (address>=frame && address<frame+2u) return (group0->status_word>>(8u*(1u-(address-frame))))&255u;
+        if (address>=frame+2u && address<frame+6u) return (group0->access_address>>(8u*(5u-(address-frame))))&255u;
+        if (address>=frame+6u && address<frame+8u) return (group0->instruction>>(8u*(7u-(address-frame))))&255u;
+        if (address>=frame+8u && address<frame+10u) return (stacked_sr>>(8u*(9u-(address-frame))))&255u;
+        if (address>=frame+10u && address<frame+14u) return (stacked_pc>>(8u*(13u-(address-frame))))&255u;
+    } else {
+        if (address>=frame && address<frame+2u) return (stacked_sr>>(8u*(1u-(address-frame))))&255u;
+        if (address>=frame+2u && address<frame+6u) return (stacked_pc>>(8u*(3u-(address-frame-2u))))&255u;
+    }
     return mem_read(m,address,1);
 }
 /* Exception entry (profiles with the exceptions flag). The processor enters
  * supervisor mode first (S set, T cleared, the stack pointers swapped when it
- * came from user mode), then the status register as it stood, then the program
- * counter, form a six-byte frame below the supervisor stack pointer; the handler
- * comes from vector*4 after the frame is pushed. A frame that cannot be written
- * to RAM or a handler that cannot be fetched refuses the whole entry. */
+ * came from user mode), then stages the frame below the supervisor stack
+ * pointer; the handler comes from vector*4 after the frame is pushed. A NULL
+ * group-0 payload stages the six-byte status register and program counter of
+ * every vector but 3; a payload stages the 14-byte group-0 frame of a vector-3
+ * address error. A frame that cannot be written to RAM or a handler that cannot
+ * be fetched refuses the whole entry. */
 int jw_exception_enter(const jw_machine *m, jw_state *s, jw_writes *writes,
-                       const jw_exception *raised, uint32_t *fault_address)
+                       const jw_exception *raised, const jw_group0 *group0,
+                       uint32_t *fault_address)
 {
     const uint32_t slot=raised->vector*4u,stacked=s->sr;
+    const jw_frame_kind kind=group0 ? JW_FRAME_GROUP0 : JW_FRAME_SIX;
+    const uint32_t frame_size=kind==JW_FRAME_GROUP0 ? 14u : 6u;
+    const uint32_t stacked_pc=kind==JW_FRAME_GROUP0 ? group0->stacked_pc : raised->pc;
     uint32_t sp,frame,handler=0,i;
     jw_set_sr(s,(stacked|UINT32_C(0x2000))&~UINT32_C(0x8000));
     sp=s->sp;
-    if ((sp&1u) || sp<6u || !mem_extent(sp-6u,6u)) {*fault_address=sp;return 0;}
-    frame=sp-6u;
-    for (i=0;i<4u;++i) handler=(handler<<8)|frame_byte(m,slot+i,frame,stacked,raised->pc);
+    if ((sp&1u) || sp<frame_size || !mem_extent(sp-frame_size,frame_size)) {*fault_address=sp;return 0;}
+    frame=sp-frame_size;
+    for (i=0;i<4u;++i) handler=(handler<<8)|frame_byte(m,slot+i,frame,kind,group0,stacked,stacked_pc);
     if ((handler&1u) || !mem_read_extent(m,handler,2u)) {*fault_address=handler;return 0;}
     writes->count=0;
-    jw_writes_add(writes,frame,2,stacked);
-    jw_writes_add(writes,frame+2u,4,raised->pc);
+    writes->access=JW_ACCESS_NONE;writes->access_width=0;
+    if (kind==JW_FRAME_GROUP0) {
+        /* The aborted instruction's staged chip state does not commit either. */
+        writes->eeprom_used=0;
+        jw_writes_add(writes,frame+10u,4,stacked_pc);
+        jw_writes_add(writes,frame+8u,2,stacked);
+        jw_writes_add(writes,frame+6u,2,group0->instruction);
+        jw_writes_add(writes,frame+2u,4,group0->access_address);
+        jw_writes_add(writes,frame,2,group0->status_word);
+    } else {
+        jw_writes_add(writes,frame,2,stacked);
+        jw_writes_add(writes,frame+2u,4,raised->pc);
+    }
     s->sp=frame;s->pc=handler;
     return 1;
 }
@@ -1270,7 +1340,14 @@ int jw_exception_step(const jw_machine *m, jw_state *s, uint32_t op,
     if (op==0x4e73) {
         uint32_t restored_sr,restored_pc;
         *address=s->sp;
-        if (!mem_extent(*address,6)) return -1;
+        if (!mem_extent(*address,6)) {
+            /* The six-byte frame read is a data access: record its kind and
+             * extent so a profile-5 RTE at an odd SSP converts to vector 3 and
+             * then refuses the delivery, exactly as RTS and the other stack
+             * forms do. */
+            writes->access=JW_ACCESS_READ;writes->access_width=6u;
+            return -1;
+        }
         restored_sr=mem_read(m,*address,2);restored_pc=mem_read(m,*address+2u,4);
         if (restored_sr&~UINT32_C(0x271f)) {*fault_kind=JW_FAULT_STATUS;return -1;}
         *address=restored_pc;

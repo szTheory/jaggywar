@@ -8,6 +8,10 @@
 /* The status-register bits of a 68000: T, S, interrupt mask and CCR. */
 #define JW_SR_IMPLEMENTED UINT32_C(0xa71f)
 typedef struct jw_write { uint32_t address, width, value; } jw_write;
+/* The kind of the last data access a helper refused, so the machine step can
+ * tell a refused data access from a refused instruction fetch. A successful
+ * access never sets it. */
+typedef enum { JW_ACCESS_NONE, JW_ACCESS_READ, JW_ACCESS_WRITE } jw_access;
 /* A strobe access changes the staged copy of the EEPROM serial state, so a
  * refused instruction changes no chip state. The copy is valid when used. */
 typedef struct jw_writes {
@@ -15,6 +19,8 @@ typedef struct jw_writes {
     unsigned count;
     jw_eeprom eeprom;
     int eeprom_used;
+    jw_access access;
+    uint32_t access_width;
 } jw_writes;
 
 /* Callers stage no more than JW_MAX_WRITES entries per instruction. */
@@ -116,6 +122,16 @@ int jw_development_step(const jw_machine *machine, jw_state *candidate, uint32_t
 /* A guest-visible exception waiting to be delivered: its vector number and the
  * program counter to stack. */
 typedef struct jw_exception { uint32_t vector, pc; } jw_exception;
+/* The two frame shapes the entry builds: the six-byte SR + PC frame of every
+ * vector but 3, and the 14-byte group-0 frame of an address error. */
+typedef enum { JW_FRAME_SIX, JW_FRAME_GROUP0 } jw_frame_kind;
+/* The fields of the group-0 frame that do not come from the raised exception. */
+typedef struct jw_group0 {
+    uint32_t status_word;      /* R/W bit 4, I/N bit 3, FC bits 2-0 */
+    uint32_t access_address;   /* recomputed effective address */
+    uint32_t instruction;      /* the faulting instruction's first word */
+    uint32_t stacked_pc;       /* clamped candidate next program counter */
+} jw_group0;
 /* The forms a profile with the exceptions flag adds: TRAP, TRAPV, CHK and the
  * supervisor instructions (SR immediates, MOVE to and from SR, MOVE USP, STOP,
  * RTE). Returns 0 for a word that is not one (or does not raise now), 1 for a
@@ -126,10 +142,13 @@ typedef struct jw_exception { uint32_t vector, pc; } jw_exception;
  * violation for a privileged word in user mode. */
 int jw_exception_step(const jw_machine *machine, jw_state *candidate, uint32_t opcode,
                       uint32_t *fault_address, jw_writes *writes, jw_fault *fault_kind, jw_exception *raised);
-/* Stage the six-byte frame and take the handler from the vector slot. The entry
- * runs in supervisor mode on the supervisor stack, as the candidate's status
+/* Stage the frame and take the handler from the vector slot. A NULL group0
+ * payload stages the six-byte SR + PC frame of every vector but 3; a payload
+ * stages the 14-byte group-0 frame of a vector-3 address error. The entry runs
+ * in supervisor mode on the supervisor stack, as the candidate's status
  * register is stacked before it. Returns 1 with the candidate redirected, or 0
  * with *fault_address set; never mutates the machine. */
 int jw_exception_enter(const jw_machine *machine, jw_state *candidate, jw_writes *writes,
-                       const jw_exception *raised, uint32_t *fault_address);
+                       const jw_exception *raised, const jw_group0 *group0,
+                       uint32_t *fault_address);
 #endif

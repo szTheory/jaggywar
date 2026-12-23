@@ -168,9 +168,10 @@ the manual is silent.
 `JW_FAULT_UNSUPPORTED_OPCODE`, changes nothing but the fault record, and is not
 taken as a 68000 exception; user mode, trace, TRAP and the other exception vectors
 are not supported there. On profile 4 the legal or privileged words it does not
-accept (RESET among them) fault the same way. Address-error and bus-error frames,
-trace, interrupt priority changes, the full instruction set and cycle or bus
-timing are not supported on any profile. A public
+accept (RESET among them) fault the same way. On profiles 1 to 4, address-error frames are not delivered
+and an odd or out-of-RAM operand access keeps `JW_FAULT_ADDRESS`; profile 5 delivers the manual's group-0 vector-3 frame for an odd width>1 RAM data access.
+Bus-error frames, trace, interrupt priority changes, the full instruction set and
+cycle or bus timing are not supported on any profile. A public
 test, `tests/test_compiled_image.c`, decodes the recorded compiled C image and
 requires each of its instructions to match a listed instruction and
 addressing-mode pair.
@@ -202,14 +203,19 @@ hardware — the emulated machine's last completed run is 222 and its
 last changed run is 231. The v0.17 continuation ended at a non-family 68000
 instruction form; the v0.18 continuation accepted that form and the measured
 follow-on form, and stopped at a DSP execution/halt-state access; the v0.19
-continuation accepts that access and one further measured 68000 decode form,
-and now stops at a new-subsystem access: 68000 address-error frame delivery
-that the emulator does not model. That access class is recorded for the next
-milestone; no address or opcode is published. The same
+continuation accepted that access and one further measured 68000 decode form,
+and stopped at 68000 address-error frame delivery that the emulator then did
+not model. Phase 62 now models that access on profile 5 as the manual's
+group-0 vector-3 frame, and Phase 63 ships the public recovery guest; the new
+public capability is that frame plus the guest, not a continuation replay, and
+no address or opcode is published. The Phase 61 probe returned capability-only:
+rows 6 and 7 veto and row 10 withholds, so the continuation did not run. The 2-replay / 2-stop budget is unspent: 0 of 2 replays, 0 of 2 stops, 0 fixes and 0 decode fixes. The advance is a zero-field advance, not progress. The same
 image's title marker is near guest field 1838 and its playable marker is at
 guest field 3060; both are beyond the estimated guest field 591 for the last
 completed run. Neither marker is reached, and this page makes no title-screen
-or playable claim.
+or playable claim. The private raw-replay token `last_changed_run` is the
+frame-changing run, recorded in the ledger as `last_completed_run`; the public
+`native_run.last_changed` is the fault run. The collision is in the token, not the value.
 
 One run is a 131,072-tick work budget, not a guest field. At the measured 2.66
 guest fields per run (266 fields over 100 runs on the deterministic NTSC handoff

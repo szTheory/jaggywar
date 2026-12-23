@@ -1,0 +1,128 @@
+#!/bin/sh
+# Usage: check-disclosure [--root DIR] [--baseline FILE] [--write-baseline]
+# A bounded change detector over public prose, CI and the public header. It
+# extracts address, opcode and digest shapes and fails on any token that is not
+# in the committed baseline. It reads only README.md, docs/*.md,
+# .github/workflows/*.yml and include/jaggywar/*.h under the root.
+#
+# Exit codes: 0 clean, 1 a new token, 2 a usage or input problem.
+set -eu
+
+tab=$(printf '\t')
+# The leading and trailing guards keep an address from also matching as an
+# opcode: the trailing guard cannot be a hex digit, so a 6-8 digit address does
+# not let its first four digits match the 4-digit opcode shape.
+address_re='(^|[^0-9a-fA-F])0x[0-9a-fA-F]{6,8}([^0-9a-fA-F]|$)'
+opcode_re='(^|[^0-9a-fA-F])0x[0-9a-fA-F]{4}([^0-9a-fA-F]|$)'
+digest_re='(^|[^0-9a-fA-F])[0-9a-fA-F]{32,}([^0-9a-fA-F]|$)'
+# A verification report's covered_digest line is exempt; the key, not the value,
+# is what the scan skips.
+covered_re="covered_digest[[:space:]]*[\"']?[[:space:]]*[:=]"
+limit=1048576
+
+usage() {
+    echo 'Usage: check-disclosure [--root DIR] [--baseline FILE] [--write-baseline]' >&2
+}
+
+root=.
+baseline=
+write=no
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --root)
+            [ "$#" -ge 2 ] || { usage; exit 2; }
+            root=$2
+            shift 2
+            ;;
+        --baseline)
+            [ "$#" -ge 2 ] || { usage; exit 2; }
+            baseline=$2
+            shift 2
+            ;;
+        --write-baseline)
+            write=yes
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            usage
+            exit 2
+            ;;
+    esac
+done
+if [ ! -d "$root" ]; then
+    echo "DISCLOSURE: root is not a directory: $root" >&2
+    exit 2
+fi
+if [ -z "$baseline" ]; then
+    baseline=$root/tools/disclosure-baseline.txt
+fi
+
+# Print "shape<TAB>token" for one bounded file, sorted and unique. The file is
+# read once into a scratch copy; each shape is then extracted from that copy.
+scan_file() {
+    file=$1
+    size=$(wc -c < "$file" | tr -d ' ')
+    if [ "$size" -gt "$limit" ]; then
+        echo "DISCLOSURE: file exceeds the ${limit}-byte bound: $file" >&2
+        exit 2
+    fi
+    filtered=$(mktemp "${TMPDIR:-/tmp}/check-disclosure.XXXXXX") || {
+        echo 'DISCLOSURE: cannot create a temporary file' >&2
+        exit 2
+    }
+    grep -vE "$covered_re" "$file" > "$filtered" || true
+    {
+        grep -oE "$address_re" "$filtered" | grep -oE '0x[0-9a-fA-F]{6,8}' | tr 'A-F' 'a-f' | sed "s/^/address$tab/"
+        grep -oE "$opcode_re" "$filtered" | grep -oE '0x[0-9a-fA-F]{4}' | tr 'A-F' 'a-f' | sed "s/^/opcode$tab/"
+        grep -oE "$digest_re" "$filtered" | grep -oE '[0-9a-fA-F]{32,}' | tr 'A-F' 'a-f' | sed "s/^/digest$tab/"
+    } | sort -u
+    rm -f "$filtered"
+}
+
+scan_root() {
+    for file in "$root/README.md" "$root"/docs/*.md "$root"/.github/workflows/*.yml "$root"/include/jaggywar/*.h; do
+        [ -f "$file" ] || continue
+        scan_file "$file"
+    done
+}
+
+if [ "$write" = yes ]; then
+    dir=$(dirname "$baseline")
+    [ -d "$dir" ] || mkdir -p "$dir"
+    tokens=$(mktemp "${TMPDIR:-/tmp}/check-disclosure.XXXXXX") || {
+        echo 'DISCLOSURE: cannot create a temporary file' >&2
+        exit 2
+    }
+    scan_root > "$tokens"
+    sort -u "$tokens" > "$baseline"
+    rm -f "$tokens"
+    exit 0
+fi
+
+if [ ! -f "$baseline" ] || [ ! -r "$baseline" ]; then
+    echo "DISCLOSURE: baseline is missing or unreadable: $baseline" >&2
+    exit 2
+fi
+
+tokens=$(mktemp "${TMPDIR:-/tmp}/check-disclosure.XXXXXX") || {
+    echo 'DISCLOSURE: cannot create a temporary file' >&2
+    exit 2
+}
+status=0
+for file in "$root/README.md" "$root"/docs/*.md "$root"/.github/workflows/*.yml "$root"/include/jaggywar/*.h; do
+    [ -f "$file" ] || continue
+    scan_file "$file" > "$tokens"
+    while IFS="$tab" read -r shape token; do
+        [ -n "$shape" ] || continue
+        if ! grep -qxF "$shape$tab$token" "$baseline"; then
+            printf 'DISCLOSURE: new %s %s in %s\n' "$shape" "$token" "$file" >&2
+            status=1
+        fi
+    done < "$tokens"
+done
+rm -f "$tokens"
+exit "$status"

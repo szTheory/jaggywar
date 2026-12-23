@@ -33,20 +33,27 @@ static inline uint32_t jw_op_predecrement(jw_state *s, uint32_t reg, uint32_t si
     *a -= jw_op_step(size, reg);
     return *a;
 }
-/* Read 1, 2 or 4 bytes of mapped memory. */
-static inline int jw_op_read(const jw_machine *m, uint32_t address, uint32_t size,
+/* Read 1, 2 or 4 bytes of mapped memory. A refusal records the access kind and
+ * width so the machine step can tell it from a refused instruction fetch. */
+static inline int jw_op_read(const jw_machine *m, jw_writes *writes, uint32_t address, uint32_t size,
                              uint32_t *value, uint32_t *fault)
 {
-    if (!mem_read_extent(m, address, size)) { *fault = address; return 0; }
+    if (!mem_read_extent(m, address, size)) {
+        writes->access = JW_ACCESS_READ; writes->access_width = size;
+        *fault = address; return 0;
+    }
     *value = mem_read(m, address, size);
     return 1;
 }
 /* Stage one write after validating its target; a full staging list is refused
- * rather than overrun. */
+ * rather than overrun. A refusal records the access kind and width. */
 static inline int jw_op_write(jw_writes *writes, uint32_t address, uint32_t size,
                               uint32_t value, uint32_t *fault)
 {
-    if (!mem_extent(address, size) || writes->count >= JW_MAX_WRITES) { *fault = address; return 0; }
+    if (!mem_extent(address, size) || writes->count >= JW_MAX_WRITES) {
+        writes->access = JW_ACCESS_WRITE; writes->access_width = size;
+        *fault = address; return 0;
+    }
     jw_writes_add(writes, address, size, value);
     return 1;
 }

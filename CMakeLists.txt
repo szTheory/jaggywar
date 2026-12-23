@@ -19,7 +19,7 @@ set(JW_GAMEPLAY_INSTALLED_AVAILABLE OFF)
 set(JW_GAMEPLAY_ARTIFACT_AVAILABLE OFF)
 set(JW_FILE_ROUTE_TESTS jw_cli_admit jw_cli_probe jw_headless_progress jw_headless_failures jw_progress_evidence_controls jw_av_capture jw_av_evidence_controls jw_installed_consumer jw_installed_package_controls jw_installed_evidence_controls jw_installed_baseline jw_local_artifact jw_installed_development_guest jw_development_guest_controls jw_compiled_guest_headless)
 set(JW_REQUIRED_TESTS jw_profile_lifecycle jw_cli_profile jw_loader jw_fixture jw_api_failures jw_cli_matrix jw_verification_controls jw_cpu_progress jw_cpu_vectors jw_fixture_rebuild jw_tom_progress jw_tom_boundaries jw_loaded_replay jw_input_matrix jw_video_fields jw_video_boundaries jw_video_expectation_controls jw_audio_transport jw_av_fixture_rebuild jw_cli_unavailable_host jw_prepared_ci jw_development_guest_rebuild jw_development_guest jw_development_guest_boundaries)
-list(APPEND JW_FILE_ROUTE_TESTS jw_gameplay_controls jw_gameplay_paths jw_diagnostic_binding jw_bitmap320_capture jw_tom_capture jw_audio_file jw_exceptions_guest_headless jw_public_tree)
+list(APPEND JW_FILE_ROUTE_TESTS jw_gameplay_controls jw_gameplay_paths jw_diagnostic_binding jw_bitmap320_capture jw_tom_capture jw_audio_file jw_exceptions_guest_headless jw_aerr_recovery_headless jw_public_tree jw_disclosure_scan jw_disclosure_scan_controls)
 if(WIN32)
   set(JW_HOST_FILE_ROUTE_AVAILABLE OFF)
   set(JW_VERIFICATION_SCOPE native-with-host-admission-unavailable)
@@ -30,7 +30,7 @@ else()
   set(JW_UNAVAILABLE_FILE_ROUTE_TESTS)
   list(APPEND JW_REQUIRED_TESTS ${JW_FILE_ROUTE_TESTS})
 endif()
-list(APPEND JW_REQUIRED_TESTS jw_timed_guest_rebuild jw_timed_guest jw_catch_guest_rebuild jw_catch_game jw_catch_limits jw_menu_input_guest_rebuild jw_menu_input_guest jw_menu_input_limits jw_dsp_lifecycle_guest_rebuild jw_dsp_lifecycle_guest jw_dsp_lifecycle_neutral jw_colorcard_guest_rebuild jw_colorcard_guest jw_game_replay jw_bitmap320_guest_rebuild jw_bitmap320_guest jw_exceptions_guest_rebuild jw_exceptions_guest jw_arith_ea_guest_rebuild jw_arith_ea_guest jw_wrap_guest_controls jw_cpu_corpus jw_cpu_corpus_controls jw_cpu_pairs jw_cpu_breadth jw_cpu_breadth_audit jw_opcode_classes jw_opcode_classes_controls jw_compiled_devices jw_compiled_devices_controls jw_compiled_guest jw_compiled_guest_controls jw_compiled_image jw_gitattributes jw_support_docs jw_cpu_support_set jw_exceptions jw_exceptions_controls jw_exceptions_identity jw_exceptions_identity_control jw_evidence_gate jw_evidence_gate_controls jw_run_field_unit)
+list(APPEND JW_REQUIRED_TESTS jw_timed_guest_rebuild jw_timed_guest jw_catch_guest_rebuild jw_catch_game jw_catch_limits jw_menu_input_guest_rebuild jw_menu_input_guest jw_menu_input_limits jw_dsp_lifecycle_guest_rebuild jw_dsp_lifecycle_guest jw_dsp_lifecycle_neutral jw_colorcard_guest_rebuild jw_colorcard_guest jw_game_replay jw_bitmap320_guest_rebuild jw_bitmap320_guest jw_exceptions_guest_rebuild jw_exceptions_guest jw_arith_ea_guest_rebuild jw_arith_ea_guest jw_aerr_recovery_guest_rebuild jw_aerr_recovery_guest jw_aerr_recovery_neutral jw_aerr_recovery_controls jw_aerr_recovery_registration jw_aerr_recovery_registration_control jw_wrap_guest_controls jw_cpu_corpus jw_cpu_corpus_controls jw_cpu_pairs jw_cpu_breadth jw_cpu_breadth_audit jw_opcode_classes jw_opcode_classes_controls jw_compiled_devices jw_compiled_devices_controls jw_compiled_guest jw_compiled_guest_controls jw_compiled_image jw_gitattributes jw_support_docs jw_cpu_support_set jw_exceptions jw_exceptions_controls jw_exceptions_identity jw_exceptions_identity_control jw_evidence_gate jw_evidence_gate_controls jw_run_field_unit)
 
 function(jw_c_target target)
   set_target_properties(${target} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
@@ -350,6 +350,58 @@ endif()
   set_tests_properties(jw_arith_ea_guest_rebuild PROPERTIES TIMEOUT 60 FIXTURES_SETUP jw_arith_ea_image)
   add_test(NAME jw_arith_ea_guest COMMAND jw-test-arith-ea-guest "${CMAKE_BINARY_DIR}/arith_ea.jgd" --check)
   set_tests_properties(jw_arith_ea_guest PROPERTIES TIMEOUT 60 FIXTURES_REQUIRED jw_arith_ea_image)
+  add_executable(jw-test-aerr-recovery tests/test_aerr_recovery.c)
+  target_link_libraries(jw-test-aerr-recovery PRIVATE jaggywar)
+  jw_c_target(jw-test-aerr-recovery)
+  add_test(NAME jw_aerr_recovery_guest_rebuild COMMAND "${CMAKE_COMMAND}"
+    "-DJW_SOURCE_DIR=${CMAKE_SOURCE_DIR}" "-DJW_BINARY_DIR=${CMAKE_BINARY_DIR}"
+    "-DJW_DEVELOPMENT_REBUILD=${JW_REBUILD_DEVELOPMENT_GUEST}" "-DJW_GUEST_TOOLS_DIR=${JW_GUEST_TOOLS_DIR}"
+    "-DJW_CANONICAL_RUN_ID=${JW_VERIFICATION_RUN_ID}"
+    "-DJW_GUEST_SPEC=${CMAKE_SOURCE_DIR}/fixtures/development/aerr_recovery.cmake"
+    "-DJW_GUEST_CHECKER=$<TARGET_FILE:jw-test-aerr-recovery>" "-DJW_WRAP_GUEST=$<TARGET_FILE:jaggywar-wrap-guest>"
+    -P "${CMAKE_SOURCE_DIR}/cmake/BuildDevelopmentGuest.cmake")
+  set_tests_properties(jw_aerr_recovery_guest_rebuild PROPERTIES TIMEOUT 60 FIXTURES_SETUP jw_aerr_recovery_image FIXTURES_REQUIRED jw_aerr_recovery_registration)
+  add_test(NAME jw_aerr_recovery_guest COMMAND jw-test-aerr-recovery "${CMAKE_BINARY_DIR}/aerr_recovery.jgd" --check)
+  set_tests_properties(jw_aerr_recovery_guest PROPERTIES TIMEOUT 60 FIXTURES_REQUIRED jw_aerr_recovery_image)
+  add_test(NAME jw_aerr_recovery_neutral COMMAND jw-test-aerr-recovery "${CMAKE_BINARY_DIR}/aerr_recovery.jgd" --neutral)
+  set_tests_properties(jw_aerr_recovery_neutral PROPERTIES TIMEOUT 60 FIXTURES_REQUIRED jw_aerr_recovery_image)
+  # The planted-wrong log word and the +4/+8 stacked-PC modes must each exit 1
+  # with the semantic marker, so the oracle cannot be satisfied by copying the
+  # emulator's output. The recipe's own --expect-wrong control stays independent.
+  set(JW_AERR_RECOVERY_CONTROLS "--expect-wrong" "--expect-offset4" "--expect-offset8")
+  set(JW_AERR_RECOVERY_CONTROL_SCRIPT "cmake_minimum_required(VERSION 3.20)\n")
+  foreach(control IN LISTS JW_AERR_RECOVERY_CONTROLS)
+    string(APPEND JW_AERR_RECOVERY_CONTROL_SCRIPT "execute_process(COMMAND \"$<TARGET_FILE:jw-test-aerr-recovery>\" \"${CMAKE_BINARY_DIR}/aerr_recovery.jgd\" ${control}
+  RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 30)
+if(NOT result STREQUAL \"1\" OR NOT error MATCHES \"JW_GUEST_SEMANTIC_MISMATCH:\")
+  message(FATAL_ERROR \"Control ${control} was not rejected: \${result}: \${output}\${error}\")
+endif()
+")
+  endforeach()
+  file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/AerrRecoveryControls.cmake" CONTENT "${JW_AERR_RECOVERY_CONTROL_SCRIPT}")
+  add_test(NAME jw_aerr_recovery_controls COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_BINARY_DIR}/AerrRecoveryControls.cmake")
+  set_tests_properties(jw_aerr_recovery_controls PROPERTIES TIMEOUT 60 FIXTURES_REQUIRED jw_aerr_recovery_image)
+  # The registration preflight runs as its own fixture setup before the rebuild,
+  # so a missing build, gate or verification list fails early instead of the
+  # guest silently never running. Its control mutates copies of the wiring files
+  # and requires each deletion to be rejected.
+  add_test(NAME jw_aerr_recovery_registration COMMAND "${CMAKE_COMMAND}"
+    "-DJW_ROOT=${CMAKE_SOURCE_DIR}" "-DJW_GUEST_ID=aerr_recovery"
+    -P "${CMAKE_SOURCE_DIR}/cmake/CheckGuestRegistration.cmake")
+  set_tests_properties(jw_aerr_recovery_registration PROPERTIES TIMEOUT 15 FIXTURES_SETUP jw_aerr_recovery_registration)
+  add_test(NAME jw_aerr_recovery_registration_control COMMAND "${CMAKE_COMMAND}"
+    "-DJW_ROOT=${CMAKE_SOURCE_DIR}"
+    "-DJW_TEST_DIR=${CMAKE_BINARY_DIR}/aerr-registration-control/${JW_VERIFICATION_RUN_ID}"
+    -P "${CMAKE_SOURCE_DIR}/tests/TestAerrRecoveryRegistration.cmake")
+  set_tests_properties(jw_aerr_recovery_registration_control PROPERTIES TIMEOUT 30)
+  if(JW_HOST_FILE_ROUTE_AVAILABLE)
+    add_test(NAME jw_aerr_recovery_headless COMMAND "${CMAKE_COMMAND}"
+      "-DJW_CLI=$<TARGET_FILE:jaggywar-headless>" "-DJW_IMAGE=${CMAKE_BINARY_DIR}/aerr_recovery.jgd"
+      "-DJW_CHECKER=$<TARGET_FILE:jw-test-aerr-recovery>"
+      "-DJW_TEST_DIR=${CMAKE_BINARY_DIR}/aerr-recovery-headless/${JW_VERIFICATION_RUN_ID}"
+      -P "${CMAKE_SOURCE_DIR}/tests/TestAerrRecoveryHeadless.cmake")
+    set_tests_properties(jw_aerr_recovery_headless PROPERTIES TIMEOUT 30 FIXTURES_REQUIRED jw_aerr_recovery_image)
+  endif()
   if(JW_HOST_FILE_ROUTE_AVAILABLE)
     add_test(NAME jw_exceptions_guest_headless COMMAND "${CMAKE_COMMAND}"
       "-DJW_CLI=$<TARGET_FILE:jaggywar-headless>" "-DJW_IMAGE=${CMAKE_BINARY_DIR}/exceptions.jgd"
@@ -416,6 +468,19 @@ endif()
       "-DJW_TEST_DIR=${CMAKE_BINARY_DIR}/public-tree/${JW_VERIFICATION_RUN_ID}"
       -P "${CMAKE_SOURCE_DIR}/tests/TestPublicTree.cmake")
     set_tests_properties(jw_public_tree PROPERTIES TIMEOUT 60)
+    # The disclosure scan is a sibling of the public-tree path check: it reads
+    # the bounded prose, CI and header sets and fails on a new address, opcode or
+    # digest shape. The controls run the same scan over copied, mutated trees.
+    add_test(NAME jw_disclosure_scan COMMAND "${CMAKE_COMMAND}"
+      "-DJW_SOURCE_DIR=${CMAKE_SOURCE_DIR}"
+      "-DJW_MODE=check"
+      -P "${CMAKE_SOURCE_DIR}/tests/TestDisclosureScan.cmake")
+    set_tests_properties(jw_disclosure_scan PROPERTIES TIMEOUT 60)
+    add_test(NAME jw_disclosure_scan_controls COMMAND "${CMAKE_COMMAND}"
+      "-DJW_SOURCE_DIR=${CMAKE_SOURCE_DIR}"
+      "-DJW_TEST_DIR=${CMAKE_BINARY_DIR}/disclosure-scan/${JW_VERIFICATION_RUN_ID}"
+      -P "${CMAKE_SOURCE_DIR}/tests/TestDisclosureScan.cmake")
+    set_tests_properties(jw_disclosure_scan_controls PROPERTIES TIMEOUT 60)
   endif()
   add_test(NAME jw_support_docs COMMAND "${CMAKE_COMMAND}"
     "-DJW_SOURCE_DIR=${CMAKE_SOURCE_DIR}"
@@ -1346,7 +1411,7 @@ endif()
   set_tests_properties(jw_exceptions_identity_control PROPERTIES TIMEOUT 120 FIXTURES_REQUIRED "jw_catch_image;jw_colorcard_image")
   # Each control runs a deliberately wrong expectation of the exception rows and
   # must exit 1 with its marker.
-  set(JW_EXCEPTION_CONTROLS "--expect-wrong|wrong_expectation" "--wrong-vector|wrong_expectation" "--wrong-chk-flags|wrong_expectation" "--wrong-refusal|wrong_expectation" "--partial-commit|not_atomic" "--wrong-stack|wrong_expectation" "--wrong-privilege|wrong_expectation" "--wrong-pc|wrong_expectation" "--wrong-interrupt-stack|wrong_expectation" "--misclassify-privileged|privilege_mismatch")
+  set(JW_EXCEPTION_CONTROLS "--expect-wrong|wrong_expectation" "--wrong-vector|wrong_expectation" "--wrong-chk-flags|wrong_expectation" "--wrong-refusal|wrong_expectation" "--partial-commit|not_atomic" "--wrong-stack|wrong_expectation" "--wrong-privilege|wrong_expectation" "--wrong-pc|wrong_expectation" "--wrong-interrupt-stack|wrong_expectation" "--misclassify-privileged|privilege_mismatch" "--wrong-aerr-pc|wrong_expectation" "--wrong-aerr-vector|wrong_expectation" "--wrong-aerr-status|wrong_expectation" "--wrong-aerr-offset4|wrong_expectation" "--wrong-aerr-offset8|wrong_expectation" "--wrong-aerr-digest|wrong_expectation")
   set(JW_EXCEPTION_CONTROL_SCRIPT "cmake_minimum_required(VERSION 3.20)\n")
   foreach(control IN LISTS JW_EXCEPTION_CONTROLS)
     string(REPLACE "|" ";" control_parts "${control}")
@@ -1574,9 +1639,9 @@ file(WRITE "${dir}/diagnostic-manifest.txt" "encoder_source_sha256=${source}\nim
     "-DJW_GUARD=${CMAKE_SOURCE_DIR}/cmake/TestInventory.cmake" "-DJW_TEST_DIR=${CMAKE_BINARY_DIR}/verification-controls" "-DJW_BINARY=${CMAKE_BINARY_DIR}"
     "-DJW_CANONICAL_RUN_ID=${JW_VERIFICATION_RUN_ID}" "-DJW_DEVELOPMENT_REBUILD=${JW_REBUILD_DEVELOPMENT_GUEST}"
     -P "${CMAKE_SOURCE_DIR}/tests/TestVerification.cmake")
-  set_tests_properties(jw_verification_controls PROPERTIES TIMEOUT 60 FIXTURES_REQUIRED "jw_timed_image;jw_catch_image;jw_menu_input_image;jw_dsp_lifecycle_image;jw_colorcard_image;jw_bitmap320_image;jw_exceptions_image;jw_arith_ea_image")
+  set_tests_properties(jw_verification_controls PROPERTIES TIMEOUT 60 FIXTURES_REQUIRED "jw_timed_image;jw_catch_image;jw_menu_input_image;jw_dsp_lifecycle_image;jw_colorcard_image;jw_bitmap320_image;jw_exceptions_image;jw_arith_ea_image;jw_aerr_recovery_image")
   file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/GuestCheckers.cmake" CONTENT
-    "set(JW_GUEST_CHECKER_timed [==[$<TARGET_FILE:jw-test-timed>]==])\nset(JW_GUEST_CHECKER_catch [==[$<TARGET_FILE:jw-test-game>]==])\nset(JW_GUEST_CHECKER_menu_input [==[$<TARGET_FILE:jw-test-menu-input>]==])\nset(JW_GUEST_CHECKER_dsp_lifecycle [==[$<TARGET_FILE:jw-test-dsp-lifecycle>]==])\nset(JW_GUEST_CHECKER_colorcard [==[$<TARGET_FILE:jw-test-colorcard>]==])\nset(JW_GUEST_CHECKER_bitmap320 [==[$<TARGET_FILE:jw-test-bitmap320>]==])\nset(JW_GUEST_CHECKER_exceptions [==[$<TARGET_FILE:jw-test-exceptions-guest>]==])\nset(JW_GUEST_CHECKER_arith_ea [==[$<TARGET_FILE:jw-test-arith-ea-guest>]==])\n")
+    "set(JW_GUEST_CHECKER_timed [==[$<TARGET_FILE:jw-test-timed>]==])\nset(JW_GUEST_CHECKER_catch [==[$<TARGET_FILE:jw-test-game>]==])\nset(JW_GUEST_CHECKER_menu_input [==[$<TARGET_FILE:jw-test-menu-input>]==])\nset(JW_GUEST_CHECKER_dsp_lifecycle [==[$<TARGET_FILE:jw-test-dsp-lifecycle>]==])\nset(JW_GUEST_CHECKER_colorcard [==[$<TARGET_FILE:jw-test-colorcard>]==])\nset(JW_GUEST_CHECKER_bitmap320 [==[$<TARGET_FILE:jw-test-bitmap320>]==])\nset(JW_GUEST_CHECKER_exceptions [==[$<TARGET_FILE:jw-test-exceptions-guest>]==])\nset(JW_GUEST_CHECKER_arith_ea [==[$<TARGET_FILE:jw-test-arith-ea-guest>]==])\nset(JW_GUEST_CHECKER_aerr_recovery [==[$<TARGET_FILE:jw-test-aerr-recovery>]==])\n")
 endif()
 
 file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/RequiredTests.cmake" CONTENT "set(JW_REQUIRED_TESTS ${JW_REQUIRED_TESTS})\n")

@@ -58,6 +58,9 @@ experimental `.jwh` handoff alongside it. This mode starts profile 5 from a
 bounded CPU and RAM snapshot with a read-only cartridge map. Reset restores
 the same handoff with fresh device state and any supplied TOM timing seed.
 The bounded CRY path presents a 352×240 field using fixed indexed objects.
+A profile-5 handoff machine delivers the group-0 vector-3 address-error frame
+for an odd width>1 RAM data access; see the
+[profile 5 contract](native-contract.md#profile-5-tom-time-base).
 Raw cartridge boot and firmware remain outside this route.
 
 With a handoff loaded, a work step lasts 9/26,590,906 s. The system clock value
