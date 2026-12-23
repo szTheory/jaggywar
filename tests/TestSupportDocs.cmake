@@ -396,6 +396,14 @@ function(check_policy_boot root)
   # the count rather than a row-shape failure.
   string(REGEX MATCHALL "Stop[.]" decisions "${classes}")
   list(LENGTH decisions decision_count)
+  # The table is closed at ten data rows. Counting the decision word alone would
+  # let an eleventh row through whenever it words its decision differently, so the
+  # row count is checked too: every class row begins "| <number> |".
+  string(REGEX MATCHALL "\n[|] [0-9]+ [|]" class_rows "${classes}")
+  list(LENGTH class_rows class_row_count)
+  if(NOT class_row_count EQUAL 10)
+    message(FATAL_ERROR "JW_DOCS: docs/policy-boot.md classification has ${class_row_count} rows, expected 10")
+  endif()
   # Exactly ten: a closure claim fails by addition as well as by omission, so an
   # eleventh class row must be refused rather than accepted as "at least ten".
   if(NOT decision_count EQUAL 10)
@@ -539,6 +547,9 @@ control(policy-divergence-row docs/policy-boot.md "| Boot ROM | executed from it
 " "" "has no row")
 # Closure fails by addition too: an eleventh class row is refused.
 control(policy-class-eleven docs/policy-boot.md "| 10 | Insufficient evidence (default)" "| 11 | Extra class | reachable when a row is added | an extra row | Stop. Record it. |
+| 10 | Insufficient evidence (default)" "expected 10")
+# A row that words its decision differently is still a row: the row count refuses it.
+control(policy-class-row docs/policy-boot.md "| 10 | Insufficient evidence (default)" "| 11 | Extra class | reachable when a row is added | an extra row | Record it. |
 | 10 | Insufficient evidence (default)" "expected 10")
 
 message(STATUS "JW_DOCS: ${control_count} controls ran")
