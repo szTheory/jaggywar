@@ -437,10 +437,10 @@ vector 3 only, at `0x0C`, sets `A3 = 0x1800`, and performs a three-word
 `MOVEM.L 1(A3),D2-D3`, an odd long read at `0x1801`. The emulated machine
 delivers the manual's group-0 vector-3 frame: 7 words / 14 bytes at
 `initial_stack - 14`. The handler logs the seven frame words plus a validation
-word and a resume marker, discards the extra 8 bytes with `ADDQ.L #8,SP`, and
-returns with RTE. The guest's `after_access` listing address is the stacked PC,
-so the frame pins the first word + 6 stacked-PC offset. It draws no asset and
-produces no video or audio.
+word, discards the extra 8 bytes with `ADDQ.L #8,SP`, and returns with RTE; the
+resume path then logs a resume marker. The guest's `after_access` listing
+address is the stacked PC, so the frame pins the first word + 6 stacked-PC
+offset. It draws no asset and produces no video or audio.
 
 | Input or output | Identity |
 |---|---|

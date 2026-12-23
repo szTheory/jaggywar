@@ -169,7 +169,7 @@ the manual is silent.
 taken as a 68000 exception; user mode, trace, TRAP and the other exception vectors
 are not supported there. On profile 4 the legal or privileged words it does not
 accept (RESET among them) fault the same way. On profiles 1 to 4, address-error frames are not delivered
-and an odd or out-of-RAM operand access keeps `JW_FAULT_ADDRESS`; profile 5 delivers the manual's group-0 vector-3 frame for an odd width>1 RAM data access.
+and an odd word or long operand access, or an access outside RAM, keeps `JW_FAULT_ADDRESS`; profile 5 delivers the manual's group-0 vector-3 frame for an odd width>1 RAM data access.
 Bus-error frames, trace, interrupt priority changes, the full instruction set and
 cycle or bus timing are not supported on any profile. A public
 test, `tests/test_compiled_image.c`, decodes the recorded compiled C image and
