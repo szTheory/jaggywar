@@ -35,7 +35,13 @@ digest_re='(^|[^0-9a-fA-F])[0-9a-fA-F]{32,}([^0-9a-fA-F]|$)'
 covered_strip="s/\"?covered_digest\"?[[:space:]]*[:=][[:space:]]*\"?[0-9a-fA-F]+\"?//g"
 # Normalize the $<hex> assembler form and an uppercase 0X prefix to 0x so every
 # shape is matched once, in one spelling.
-normalize='s/\$([0-9A-Fa-f]{4,16})/0x\1/g; s/0X/0x/g'
+# The $ form accepts any 4-16 digit hex run, so every authored device address is caught.
+# The cost is a false positive on a prose dollar amount that happens to look like hex
+# ("$250000"); that is deliberate and visible — a maintainer baselines it explicitly —
+# whereas narrowing the shape to dodge it would silently stop catching real addresses
+# such as $12345678 or $1018. The replacement always inserts a space so a $ glued to a
+# preceding hex digit (a$ABCDEF) is still caught by the downstream non-hex guard.
+normalize='s/\$([0-9A-Fa-f]{4,16})/ 0x\1/g; s/0X/0x/g'
 limit=1048576
 
 usage() {

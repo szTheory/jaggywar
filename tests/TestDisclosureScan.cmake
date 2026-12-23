@@ -107,6 +107,11 @@ control(opcode .github/workflows/verify.yml
   "name: Required portable core guest and gameplay verification"
   "name: Required portable core guest and gameplay verification 0xDEAD"
   "DISCLOSURE: new opcode")
+# A $ device-address form glued to a preceding hex digit is still caught: the
+# normalizer inserts a space so the downstream non-hex guard sees a boundary.
+control(glued-address docs/supported.md
+  "# What Jaggywar supports" "# What Jaggywar supportsa$00ABCDEF"
+  "DISCLOSURE: new address")
 control(digest include/jaggywar/jaggywar.h
   "#define JW_API_VERSION UINT32_C(3)"
   "#define JW_API_VERSION UINT32_C(3)\n/* 0000000000000000000000000000000000000000000000000000000000000000 */"
