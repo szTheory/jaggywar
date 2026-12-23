@@ -58,6 +58,20 @@ foreach(row
     message(FATAL_ERROR "JW_GUEST_REGISTRATION: CMakeLists.txt lacks ${row}")
   endif()
 endforeach()
+# The headless row is registered in the file-route list, which only joins the
+# required set on hosts with a file route. Require it inside that statement so a
+# list-only deletion is visible even while its add_test line remains.
+function(jw_registration_file_route_list path out)
+  jw_registration_file("${path}" text)
+  string(REGEX MATCHALL "list\\(APPEND JW_FILE_ROUTE_TESTS[^)]*\\)" statements "${text}")
+  string(JOIN "\n" region ${statements})
+  set(${out} "${region}" PARENT_SCOPE)
+endfunction()
+jw_registration_file_route_list("CMakeLists.txt" file_route_list)
+string(FIND "${file_route_list}" "jw_${id}_headless" found)
+if(found EQUAL -1)
+  message(FATAL_ERROR "JW_GUEST_REGISTRATION: CMakeLists.txt lacks jw_${id}_headless")
+endif()
 # The image fixture and the checker path have no list-line form, so they are
 # required in the file itself.
 jw_registration_file("CMakeLists.txt" cmake_text)

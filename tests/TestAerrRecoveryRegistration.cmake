@@ -148,4 +148,16 @@ set(path "${root}/cmake/BuildDevelopmentGuest.cmake")
 file(APPEND "${path}" "\n# registration-control mutation\n")
 require_failure("${root}" "fixtures/development/provenance.cmake lacks")
 
+# 6. Remove the headless file-route token from the copied CMakeLists.txt, so the
+# headless row is no longer registered on hosts with a file route.
+stage_tree(headless-deletion root)
+set(path "${root}/CMakeLists.txt")
+file(READ "${path}" before)
+string(REPLACE "jw_${id}_headless" "" after "${before}")
+if(after STREQUAL before)
+  message(FATAL_ERROR "JW_GUEST_REGISTRATION: control did not change CMakeLists.txt")
+endif()
+file(WRITE "${path}" "${after}")
+require_failure("${root}" "CMakeLists.txt lacks jw_${id}_headless")
+
 message(STATUS "JW_GUEST_REGISTRATION: ${id} mutation controls ran")

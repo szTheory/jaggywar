@@ -33,7 +33,8 @@
 #define MISMATCH(...) do {fputs("JW_GUEST_SEMANTIC_MISMATCH: ",stderr);fprintf(stderr,__VA_ARGS__);fputc('\n',stderr);return 1;}while(0)
 
 enum {LOG_ADDRESS=0x3000,LOG_WORDS=12,ENVELOPE_BYTES=300,STEPS=73,
-      IR_ADDRESS=0x1030,AFTER_ACCESS=0x1036,HANDLER_ADDRESS=0x1076,FINAL_PC=0x1076};
+      IR_ADDRESS=0x1030,AFTER_ACCESS=0x1036,HANDLER_ADDRESS=0x1076,FINAL_PC=0x1076,
+      INITIAL_STACK=0x200000};
 
 /* The check modes. CORRECT is the full oracle; WRONG_FLIP is the planted-wrong
  * log word; OFFSET4 and OFFSET8 pin the stacked PC to the IR address plus four
@@ -265,8 +266,53 @@ static int neutral(const char *path)
     return 0;
 }
 
+/* Compares a jaggywar-headless run report with the same authored literals the
+ * library row holds. The report is a fixed JSON object on disk, so this is a
+ * bounded field scan, not a JSON parser. The library row reads the raw 14-byte
+ * frame at initial_stack - 14; this mode observes the twelve log words the
+ * handler writes at 0x3000 and compares them with expected_log. */
+static const char *field(const char *text,const char *key)
+{
+    char pattern[64];const char *at;
+    snprintf(pattern,sizeof(pattern),"\"%s\":",key);
+    at=strstr(text,pattern);
+    return at ? at+strlen(pattern) : NULL;
+}
+static int headless(const char *path)
+{
+    static char text[16384];
+    FILE *f=fopen(path,"rb");size_t size;const char *at,*closing;unsigned i;int read_failed;
+    static const struct {const char *key;unsigned long value;} numbers[]={
+        {"total_steps",STEPS},{"retired_instructions",STEPS},{"pc",FINAL_PC},{"sp",INITIAL_STACK},{"sr",0x2700u},
+        {"fault",0},{"interrupt_entries",0}};
+    CHECK(f);
+    size=fread(text,1,sizeof(text),f);
+    read_failed=ferror(f);
+    CHECK(fclose(f)==0 && !read_failed && size>0 && size<sizeof(text));
+    text[size]=0;
+    if(!strstr(text,"\"status\":\"ok\"") || !strstr(text,"\"stop_reason\":\"waiting\"") || !strstr(text,"\"completed\":true"))
+        MISMATCH("headless run did not complete at the stop");
+    for(i=0;i<sizeof(numbers)/sizeof(numbers[0]);++i){
+        at=field(text,numbers[i].key);
+        if(!at||strtoul(at,NULL,10)!=numbers[i].value)MISMATCH("headless %s differs",numbers[i].key);
+    }
+    at=field(text,"observed");
+    if(!at||*at!='"')MISMATCH("headless observed bytes missing");
+    ++at;
+    closing=strchr(at,'"');
+    if(!closing||(size_t)(closing-at)!=8*LOG_WORDS)MISMATCH("headless observed length differs");
+    for(i=0;i<LOG_WORDS;++i){
+        char digits[9];char *end;unsigned long value;
+        memcpy(digits,at+8*i,8);digits[8]=0;
+        value=strtoul(digits,&end,16);
+        if(*end||value!=expected_log[i])MISMATCH("headless log word %u is %s",i,digits);
+    }
+    return 0;
+}
+
 int main(int argc,char **argv)
 {
+    if(argc==4 && !strcmp(argv[2],"--headless"))return headless(argv[3]);
     CHECK(argc==3);
     if(!strcmp(argv[2],"--neutral"))return neutral(argv[1]);
     if(!strcmp(argv[2],"--expect-offset4"))return check(argv[1],MODE_OFFSET4);
