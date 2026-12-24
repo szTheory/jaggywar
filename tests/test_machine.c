@@ -851,6 +851,57 @@ static int test_raw_cartridge_boundaries(void)
     return 0;
 }
 
+/* Every query field for profiles 1-5 is pinned here. The committed accepted-set
+ * ratchet is profiles 1-4; profile 5 has no separate ratchet row, so this test
+ * is its query-level evidence. Profile 6 adds only the stated allocation. */
+static int test_profile_query_identity(void)
+{
+    static const struct {
+        uint32_t id;
+        const char *name;
+        uint32_t width, height, media;
+    } rows[] = {
+        {1, "jaggywar-diagnostic-ntsc", 16, 2, 0},
+        {2, "jaggywar-development-direct-load", 160, 120, 0},
+        {3, "jaggywar-development-direct-load-320x240", 320, 240, 0},
+        {4, "jaggywar-development-direct-load-exceptions", 160, 120, 0},
+        {5, "jaggywar-development-direct-load-tom", 160, 120, 1}
+    };
+    jw_profile first = {0}, profile = {0}, raw = {0};
+    size_t i;
+
+    for (i = 0; i < sizeof(rows)/sizeof(rows[0]); ++i) {
+        CHECK(jw_profile_query(rows[i].id, &profile) == JW_OK);
+        CHECK(profile.profile_id == rows[i].id);
+        CHECK(strcmp(profile.name, rows[i].name) == 0);
+        CHECK(profile.arena_bytes == 2097152);
+        CHECK(profile.max_payload_bytes == 65536);
+        CHECK(profile.max_content_bytes == 65568);
+        CHECK(profile.max_work_steps == 1000000);
+        CHECK(profile.admission_available == 1 && profile.execution_available == 1 &&
+              profile.input_available == 1 && profile.video_available == 1 &&
+              profile.audio_available == 1);
+        CHECK(profile.logical_input_ports == 2 && profile.logical_input_mask == JW_PAD_MASK);
+        CHECK(profile.max_video_width == rows[i].width && profile.max_video_height == rows[i].height);
+        CHECK(profile.media_available == rows[i].media);
+        CHECK(profile.snapshots_available == 0);
+        CHECK(profile.allocation_bytes == sizeof(jw_machine));
+        if (i == 0) first = profile;
+        else CHECK(profile.allocation_bytes == first.allocation_bytes);
+    }
+
+    CHECK(jw_profile_query(JW_PROFILE_RAW_CARTRIDGE, &raw) == JW_OK);
+    CHECK(raw.profile_id == JW_PROFILE_RAW_CARTRIDGE);
+    CHECK(strcmp(raw.name, "jaggywar-raw-cartridge-policy-boot") == 0);
+    CHECK(raw.max_content_bytes == 2097152);
+    CHECK(raw.max_payload_bytes == 0);
+    CHECK(raw.max_work_steps == 1000000);
+    CHECK(raw.max_video_width == 160 && raw.max_video_height == 120);
+    CHECK(raw.media_available == 0 && raw.snapshots_available == 0);
+    CHECK(raw.allocation_bytes == first.allocation_bytes + 2097152);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     jw_profile profile;
@@ -1051,6 +1102,7 @@ int main(int argc, char **argv)
     CHECK(test_raw_cartridge_refusal() == 0);
     CHECK(test_raw_cartridge_profile() == 0);
     CHECK(test_raw_cartridge_faults() == 0);
+    CHECK(test_profile_query_identity() == 0);
     CHECK(test_tom_profile_lifecycle() == 0);
     return test_profile_matching();
 }
