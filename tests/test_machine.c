@@ -1037,13 +1037,22 @@ int main(int argc, char **argv)
     }
     if (argc == 2 && strcmp(argv[1], "--expect-wrong-movem") == 0) {
         jw_machine *machine = NULL;
-        const int faulted = movem_cartridge_machine(JW_CARTRIDGE_BASE, &machine) == JW_GUEST_FAULT;
+        const jw_status status = movem_cartridge_machine(JW_CARTRIDGE_BASE, &machine);
         jw_machine_destroy(machine);
         /* Deliberately wrong expectation: before the fix a MOVEM load from the
          * cartridge faulted. With the fix it succeeds, so this control exits 1
          * with the marker; a regression that restores the fault lets the control
-         * pass and TestVerification reports the missing marker as a failure. */
-        if (faulted) return 0;
+         * pass and TestVerification reports the missing marker as a failure.
+         * Require exactly JW_OK for the fix-present branch: any other status
+         * means the control cannot tell the targeted regression from an
+         * unrelated load failure, so it fails loudly with a distinct code
+         * instead of reporting the marker. */
+        if (status == JW_GUEST_FAULT) return 0;
+        if (status != JW_OK) {
+            fprintf(stderr, "%s:%d: movem control could not distinguish: %s\n",
+                    __FILE__, __LINE__, jw_status_string(status));
+            return 2;
+        }
         fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, "movem cartridge read");
         return 1;
     }
