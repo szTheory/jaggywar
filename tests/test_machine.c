@@ -760,6 +760,8 @@ static int test_policy_first_instruction(void)
 {
     jw_machine *machine = NULL;
     jw_config config = {JW_API_VERSION, JW_PROFILE_RAW_CARTRIDGE};
+    jw_input input = {{0, 0}};
+    jw_advance_result result;
     jw_writes writes;
     uint8_t *image;
     size_t size = 0;
@@ -781,6 +783,23 @@ static int test_policy_first_instruction(void)
     CHECK(jw_bus_read(machine, &machine->state, &writes, 0x800000, 2, &header) == 1);
     CHECK(header == 0x4e71);                /* the different authored word at file offset 0 */
     CHECK(first != header);
+
+    /* One step executes MOVE.L #$12345678,D0 from the policy entry. */
+    CHECK(jw_machine_advance(machine, 1, &input, &result) == JW_OK);
+    CHECK(result.actual_steps == 1 && result.retired_instructions == 1);
+    CHECK(machine->state.d[0] == 0x12345678);
+    CHECK(machine->state.pc == 0x802006);
+    CHECK(machine->state.fault == JW_FAULT_NONE);
+    CHECK(machine->state.sr == 0x2700);
+
+    /* The next step executes MOVE.L A7,D0, which reads the policy SSP without
+     * depending on any register the load path might have set by accident. */
+    CHECK(jw_machine_advance(machine, 1, &input, &result) == JW_OK);
+    CHECK(result.actual_steps == 1 && result.retired_instructions == 1);
+    CHECK(machine->state.d[0] == 0x1FFFFC);
+    CHECK(machine->state.pc == 0x802008);
+    CHECK(machine->state.fault == JW_FAULT_NONE);
+    CHECK(machine->state.sr == 0x2700);
 
     jw_machine_destroy(machine);
     return 0;
