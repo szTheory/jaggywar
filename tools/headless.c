@@ -32,12 +32,12 @@ static int parse_u32(const char *text, uint32_t *out)
 
 /* Open nonblocking before checking descriptor type, avoiding a stat/open race
  * that could otherwise turn an untrusted path into a blocking FIFO/device. */
-static int read_content(const char *path, uint8_t *bytes, size_t *size)
+static int read_content(const char *path, uint8_t *bytes, size_t capacity, size_t *size)
 {
 #if defined(_WIN32) || defined(JW_HOST_ADMISSION_UNAVAILABLE)
     /* No bounded Windows descriptor-opening path is qualified yet. Refuse
      * before touching the path, rather than risk opening a blocking pipe. */
-    (void)path; (void)bytes; (void)size;
+    (void)path; (void)bytes; (void)capacity; (void)size;
     return -1;
 #else
     FILE *file;
@@ -48,7 +48,7 @@ static int read_content(const char *path, uint8_t *bytes, size_t *size)
     if (fstat(fd, &info) || !S_ISREG(info.st_mode)) { close(fd); return 0; }
     file = fdopen(fd, "rb");
     if (!file) { close(fd); return 0; }
-    *size = fread(bytes, 1, (size_t)JW_MAX_CONTENT_BYTES + 1, file);
+    *size = fread(bytes, 1, capacity, file);
     if (ferror(file)) { (void)fclose(file); return 0; }
     return fclose(file) == 0;
 #endif
@@ -204,9 +204,13 @@ static int run_guest(int argc,char **argv)
     config.api_version=JW_API_VERSION;config.profile_id=id;
     status=jw_machine_create(&config,&machine);
     if(status!=JW_OK) { printf("{\"status\":\"%s\",\"admitted\":false,\"executed\":false}\n",jw_status_string(status));return status==JW_OUT_OF_MEMORY ? 6 : 4; }
-    bytes=malloc((size_t)JW_MAX_CONTENT_BYTES+1);
+    /* Size the read buffer from the queried per-profile bound so a 2 MiB
+     * profile-6 image is admitted whole instead of truncated at 65,569 bytes. */
+    status=jw_profile_query(id,&profile);
+    if(status!=JW_OK) { jw_machine_destroy(machine);puts("{\"status\":\"internal_error\"}");return 6; }
+    bytes=malloc((size_t)profile.max_content_bytes+1);
     if(!bytes) { jw_machine_destroy(machine);puts("{\"status\":\"out_of_memory\"}");return 6; }
-    read_result=read_content(argv[5],bytes,&size);
+    read_result=read_content(argv[5],bytes,(size_t)profile.max_content_bytes+1,&size);
     if(read_result<=0) {
         free(bytes);jw_machine_destroy(machine);
         printf("{\"status\":\"%s\",\"admitted\":false,\"executed\":false}\n",read_result<0 ? "host_unavailable" : "io_error");return 3;
@@ -371,9 +375,14 @@ int main(int argc, char **argv)
             printf("{\"status\":\"%s\",\"admitted\":false,\"executed\":false}\n", jw_status_string(status));
             return status == JW_OUT_OF_MEMORY ? 6 : 4;
         }
-        bytes = malloc((size_t)JW_MAX_CONTENT_BYTES + 1);
+        /* Create precedes the file open, so an unsupported profile still
+         * returns without touching the path; size the buffer from the queried
+         * per-profile bound so profile 6's 2 MiB image is admitted whole. */
+        status = jw_profile_query(id, &profile);
+        if (status != JW_OK) { jw_machine_destroy(machine); puts("{\"status\":\"internal_error\"}"); return 6; }
+        bytes = malloc((size_t)profile.max_content_bytes + 1);
         if (!bytes) { jw_machine_destroy(machine); puts("{\"status\":\"out_of_memory\"}"); return 6; }
-        read_result = read_content(argv[5], bytes, &size);
+        read_result = read_content(argv[5], bytes, (size_t)profile.max_content_bytes + 1, &size);
         if (read_result <= 0) {
             free(bytes); jw_machine_destroy(machine);
             printf("{\"status\":\"%s\",\"admitted\":false,\"executed\":false}\n", read_result < 0 ? "host_unavailable" : "io_error"); return 3;
