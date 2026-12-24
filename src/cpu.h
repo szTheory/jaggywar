@@ -84,6 +84,25 @@ static inline int mem_read_extent(const jw_machine *machine, uint32_t address, u
     return offset < JW_HANDOFF_ROM_BYTES && width <= JW_HANDOFF_ROM_BYTES - offset;
 #endif
 }
+/* A data-operand read may come from RAM or the admitted cartridge image, but not
+ * from the profile-5 handoff ROM. This is the read extent for MOVEM, which is an
+ * operand read like any other; admitting the handoff ROM here would change
+ * profile-5 results, which stay byte-identical. */
+static inline int mem_cartridge_extent(const jw_machine *machine, uint32_t address, uint32_t width)
+{
+#ifdef JW_TEST_FLAT_BUS
+    (void)machine;
+    return mem_extent(address, width);
+#else
+    if (width == 0) return 0;
+    if (mem_extent(address, width)) return 1;
+    if (machine->cartridge && address >= JW_CARTRIDGE_BASE && (width == 1 || !(address & 1))) {
+        const uint32_t offset = address - JW_CARTRIDGE_BASE;
+        return offset < machine->cartridge_bytes && width <= machine->cartridge_bytes - offset;
+    }
+    return 0;
+#endif
+}
 static inline uint32_t mem_read(const jw_machine *machine, uint32_t address, uint32_t width)
 {
 #ifdef JW_TEST_FLAT_BUS

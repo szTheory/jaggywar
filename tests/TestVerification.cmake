@@ -304,6 +304,16 @@ if(NOT result STREQUAL "1" OR NOT errors MATCHES "same_machine")
   message(FATAL_ERROR "Cartridge mutation was not detected: ${result}\n${output}${errors}")
 endif()
 
+# MOVEM operand evidence: the planted-wrong control expects the pre-fix fault at
+# $800000, so with the fix it exits 1 with the marker. If a regression makes the
+# MOVEM load fault again, the control passes and this block fails.
+execute_process(COMMAND "${JW_TEST_MACHINE}" --expect-wrong-movem RESULT_VARIABLE result
+  OUTPUT_VARIABLE output ERROR_VARIABLE errors TIMEOUT 5)
+file(WRITE "${JW_TEST_DIR}/wrong-movem.log" "${output}${errors}")
+if(NOT result STREQUAL "1" OR NOT errors MATCHES "movem cartridge read")
+  message(FATAL_ERROR "MOVEM cartridge read was not detected: ${result}\n${output}${errors}")
+endif()
+
 # Exercise CTest itself without recursively running the canonical build.
 set(positive "${JW_TEST_DIR}/positive")
 set(negative "${JW_TEST_DIR}/negative")

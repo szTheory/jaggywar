@@ -747,6 +747,61 @@ static int test_raw_cartridge_faults(void)
     return 0;
 }
 
+/* Load a profile-6 image whose entry is MOVEM.L (A0)+,D0-D1 with two longwords
+ * at $800000, set A0, and run the one instruction. The machine is handed back
+ * for inspection; its advance status is returned. */
+static jw_status movem_cartridge_machine(uint32_t a0, jw_machine **out)
+{
+    static const uint16_t movem[] = {0x4cd8, 0x0003, 0x4e71}; /* MOVEM.L (A0)+,D0-D1; NOP */
+    jw_config config = {JW_API_VERSION, JW_PROFILE_RAW_CARTRIDGE};
+    jw_input input = {{0, 0}};
+    jw_advance_result result;
+    jw_machine *machine = NULL;
+    uint8_t *image;
+    jw_status status;
+
+    *out = NULL;
+    if ((status = jw_machine_create(&config, &machine)) != JW_OK) return status;
+    image = raw_image(0x2008, 0x2000, movem, 3);
+    if (!image) { jw_machine_destroy(machine); return JW_OUT_OF_MEMORY; }
+    put32(image + 0x0000, 0x11111111);
+    put32(image + 0x0004, 0x22222222);
+    status = jw_machine_load(machine, image, 0x2008);
+    free(image);
+    if (status != JW_OK) { jw_machine_destroy(machine); return status; }
+    machine->state.a[0] = a0;
+    status = jw_machine_advance(machine, 1, &input, &result);
+    *out = machine;
+    return status;
+}
+
+/* MOVEM is an operand read, so an admitted cartridge byte must be readable
+ * exactly like a plain MOVE. The narrow cartridge extent admits RAM and the
+ * cartridge but not the profile-5 handoff ROM, so profile-5 results stay
+ * byte-identical. The positive case fails without that extent (the load faults
+ * at $800000); the negative case shows the window is not widened past the
+ * admitted length. */
+static int test_raw_cartridge_movem(void)
+{
+    jw_machine *machine = NULL;
+
+    /* MOVEM.L (A0)+,D0-D1 with A0 at $800000 reads the two admitted longwords. */
+    CHECK(movem_cartridge_machine(JW_CARTRIDGE_BASE, &machine) == JW_OK);
+    CHECK(machine->state.fault == JW_FAULT_NONE);
+    CHECK(machine->state.d[0] == 0x11111111 && machine->state.d[1] == 0x22222222);
+    CHECK(machine->state.a[0] == JW_CARTRIDGE_BASE + 8);
+    CHECK(machine->state.pc == 0x802004);
+    jw_machine_destroy(machine);
+
+    /* Negative control: one longword past the admitted image still faults, so the
+     * extent is the admitted length, not the whole cartridge window. */
+    CHECK(movem_cartridge_machine(JW_CARTRIDGE_BASE + 0x2008, &machine) == JW_GUEST_FAULT);
+    CHECK(machine->state.fault == JW_FAULT_ADDRESS);
+    CHECK(machine->state.fault_address == JW_CARTRIDGE_BASE + 0x2008);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
 /* Every refusal leaves the machine byte-identical, including the cartridge
  * area, proven against a deep snapshot. */
 static int test_raw_cartridge_refusal(void)
@@ -953,12 +1008,25 @@ int main(int argc, char **argv)
         return 0;
     }
     if (argc != 1 && !(argc == 2 && (!strcmp(argv[1], "--expect-wrong") ||
-                                     !strcmp(argv[1], "--expect-wrong-cartridge")))) return 2;
+                                     !strcmp(argv[1], "--expect-wrong-cartridge") ||
+                                     !strcmp(argv[1], "--expect-wrong-movem")))) return 2;
     CHECK(jw_profile_query(1, &profile) == JW_OK);
     CHECK(profile.profile_id == 1);
     CHECK(strcmp(profile.name, "jaggywar-diagnostic-ntsc") == 0);
     if (argc == 2 && strcmp(argv[1], "--expect-wrong") == 0) {
         CHECK(profile.profile_id == 2);
+    }
+    if (argc == 2 && strcmp(argv[1], "--expect-wrong-movem") == 0) {
+        jw_machine *machine = NULL;
+        const int faulted = movem_cartridge_machine(JW_CARTRIDGE_BASE, &machine) == JW_GUEST_FAULT;
+        jw_machine_destroy(machine);
+        /* Deliberately wrong expectation: before the fix a MOVEM load from the
+         * cartridge faulted. With the fix it succeeds, so this control exits 1
+         * with the marker; a regression that restores the fault lets the control
+         * pass and TestVerification reports the missing marker as a failure. */
+        if (faulted) return 0;
+        fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, "movem cartridge read");
+        return 1;
     }
     if (argc == 2 && strcmp(argv[1], "--expect-wrong-cartridge") == 0) {
         static const uint16_t nops[] = {0x4e71, 0x4e71};
@@ -1102,6 +1170,7 @@ int main(int argc, char **argv)
     CHECK(test_raw_cartridge_refusal() == 0);
     CHECK(test_raw_cartridge_profile() == 0);
     CHECK(test_raw_cartridge_faults() == 0);
+    CHECK(test_raw_cartridge_movem() == 0);
     CHECK(test_profile_query_identity() == 0);
     CHECK(test_tom_profile_lifecycle() == 0);
     return test_profile_matching();
