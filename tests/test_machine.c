@@ -622,6 +622,97 @@ static int test_raw_cartridge_profile(void)
     return 0;
 }
 
+static int test_raw_cartridge_faults(void)
+{
+    static const uint16_t nops[] = {0x4e71, 0x4e71};
+    static const uint16_t store_cartridge[] = {0x33fc, 0x0000, 0x0080, 0x0000};
+    static const uint16_t store_ram[] = {0x33fc, 0x0000, 0x0000, 0x1000};
+    jw_machine *machine = NULL, *tom = NULL;
+    jw_config config = {JW_API_VERSION, JW_PROFILE_RAW_CARTRIDGE};
+    jw_config c5 = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM};
+    jw_input input = {{0, 0}};
+    jw_advance_result result;
+    jw_writes writes;
+    uint8_t *image;
+    uint32_t value = 0;
+
+    CHECK(jw_machine_create(&config, &machine) == JW_OK && machine != NULL);
+    CHECK(machine->handoff == NULL && machine->cartridge != NULL);
+
+    /* The entry offset copied onto the machine at create can be overridden by a
+     * test and moves the installed entry; reset keeps it. */
+    machine->cartridge_entry_offset = 0x2004;
+    image = raw_image(0x2008, 0x2004, nops, 2);
+    CHECK(image != NULL);
+    CHECK(jw_machine_load(machine, image, 0x2008) == JW_OK);
+    free(image);
+    CHECK(machine->state.entry_address == 0x802004 && machine->state.pc == 0x802004);
+    CHECK(jw_machine_reset(machine) == JW_OK && machine->state.pc == 0x802004);
+    machine->cartridge_entry_offset = 0x2000;
+
+    /* A store to the cartridge faults at the exact address and commits no PC. */
+    image = raw_image(0x2008, 0x2000, store_cartridge, 4);
+    CHECK(image != NULL);
+    CHECK(jw_machine_load(machine, image, 0x2008) == JW_OK);
+    free(image);
+    CHECK(jw_machine_advance(machine, 1, &input, &result) == JW_GUEST_FAULT);
+    CHECK(result.actual_steps == 0 && result.stop_reason == JW_STOP_GUEST_FAULT);
+    CHECK(machine->state.fault == JW_FAULT_ADDRESS);
+    CHECK(machine->state.fault != JW_FAULT_EXCEPTION_DELIVERY);
+    CHECK(machine->state.fault_address == 0x800000 && machine->state.fault_pc == 0x802000);
+    CHECK(machine->state.fault_opcode_valid == 1 && machine->state.fault_opcode == 0x33fc);
+    CHECK(machine->state.pc == 0x802000);
+
+    /* The same instruction with a RAM destination commits, so the test is not
+     * "all writes fault". */
+    image = raw_image(0x2008, 0x2000, store_ram, 4);
+    CHECK(image != NULL);
+    CHECK(jw_machine_load(machine, image, 0x2008) == JW_OK);
+    free(image);
+    CHECK(jw_machine_advance(machine, 1, &input, &result) == JW_OK && result.actual_steps == 1);
+    CHECK(machine->state.pc == 0x802008 && machine->state.fault == JW_FAULT_NONE);
+
+    /* The synthetic PIT is present; the profile-5 VI enable is not. */
+    memset(&writes, 0, sizeof(writes));
+    CHECK(jw_bus_writable(machine, &writes, 0xf00050, 2, 0) == 1);
+    CHECK(jw_bus_writable(machine, &writes, 0xf000e0, 2, 0x0100) == 0);
+    CHECK(jw_machine_create(&c5, &tom) == JW_OK && tom != NULL);
+    memset(&writes, 0, sizeof(writes));
+    CHECK(jw_bus_writable(tom, &writes, 0xf000e0, 2, 0x0100) == 1);
+    jw_machine_destroy(tom);
+
+    /* A read at $800404 is an ordinary cartridge read, never fatal. */
+    image = raw_image(0x2004, 0, nops, 2);
+    CHECK(image != NULL);
+    put16(image + 0x404, 0xbeef);
+    put16(image + 0x2000, 0x4e71);
+    put16(image + 0x2002, 0x4e71);
+    CHECK(jw_machine_load(machine, image, 0x2004) == JW_OK);
+    free(image);
+    CHECK(machine->state.fault == JW_FAULT_NONE);
+    memset(&writes, 0, sizeof(writes));
+    CHECK(jw_bus_read(machine, &machine->state, &writes, 0x800404, 2, &value) == 1 && value == 0xbeef);
+
+    /* A fetch past the admitted length faults at exactly that address even when
+     * a valid NOP sits just past the image. */
+    image = raw_image(0x2004, 0, nops, 2);
+    CHECK(image != NULL);
+    put16(image + 0x2000, 0x4e71);
+    put16(image + 0x2002, 0x4e71);
+    CHECK(jw_machine_load(machine, image, 0x2004) == JW_OK);
+    free(image);
+    put16(machine->cartridge + 0x2004, 0x4e71);
+    put16(machine->cartridge + 0x2006, 0x4e71);
+    CHECK(jw_machine_advance(machine, 3, &input, &result) == JW_GUEST_FAULT);
+    CHECK(result.actual_steps == 2 && result.stop_reason == JW_STOP_GUEST_FAULT);
+    CHECK(machine->state.fault == JW_FAULT_ADDRESS);
+    CHECK(machine->state.fault_address == 0x802004 && machine->state.fault_pc == 0x802004);
+    CHECK(machine->state.fault_opcode_valid == 0 && machine->state.pc == 0x802004);
+
+    jw_machine_destroy(machine);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     jw_profile profile;
@@ -630,7 +721,9 @@ int main(int argc, char **argv)
     if (argc == 2 && strcmp(argv[1], "api") == 0) return test_api_failures();
     if ((argc == 3 || argc == 4) && strcmp(argv[1], "--write-fixture") == 0) {
         uint8_t bytes[64] = {0};
+        uint8_t chunk[4096];
         size_t length = 34, i;
+        int raw_nops = 0;
         FILE *file;
         fixture(bytes);
         if (argc == 4) {
@@ -640,6 +733,8 @@ int main(int argc, char **argv)
             else if (!strcmp(argv[3], "trailing")) length = 35;
             else if (!strcmp(argv[3], "endian")) { bytes[4] = 1; bytes[5] = 0; }
             else if (!strcmp(argv[3], "oversize")) length = (size_t)JW_MAX_CONTENT_BYTES+1;
+            else if (!strcmp(argv[3], "raw")) { length = (size_t)JW_CARTRIDGE_MAX_BYTES; raw_nops = 1; }
+            else if (!strcmp(argv[3], "raw-oversize")) { length = (size_t)JW_CARTRIDGE_MAX_BYTES + 1u; raw_nops = 1; }
             else if (!strcmp(argv[3], "tom")) { tom_fixture(bytes); length = 54; }
             else if (!strcmp(argv[3], "dsp-fault")) { dsp_fault_fixture(bytes); length = 52; }
             else return 2;
@@ -647,7 +742,24 @@ int main(int argc, char **argv)
         file = fopen(argv[2], "wb");
         CHECK(file != NULL);
         if (length <= sizeof(bytes)) CHECK(fwrite(bytes, 1, length, file) == length);
-        else for (i = 0; i < length; ++i) CHECK(fputc(0, file) != EOF);
+        else {
+            /* Large fixtures are generated under the build tree only, never
+             * tracked. The raw modes place two NOPs at the entry offset. */
+            memset(chunk, 0, sizeof(chunk));
+            for (i = 0; i < length; i += sizeof(chunk)) {
+                const size_t n = length - i < sizeof(chunk) ? length - i : sizeof(chunk);
+                const int holds_nops = raw_nops && i <= 0x2000u && 0x2000u + 4u <= i + n;
+                if (holds_nops) {
+                    put16(chunk + (0x2000u - i), 0x4e71);
+                    put16(chunk + (0x2002u - i), 0x4e71);
+                }
+                CHECK(fwrite(chunk, 1, n, file) == n);
+                if (holds_nops) {
+                    put16(chunk + (0x2000u - i), 0);
+                    put16(chunk + (0x2002u - i), 0);
+                }
+            }
+        }
         CHECK(fclose(file) == 0);
         return 0;
     }
@@ -758,6 +870,7 @@ int main(int argc, char **argv)
         CHECK(strcmp(jw_status_string((jw_status)999), "unknown_status") == 0);
     }
     CHECK(test_raw_cartridge_profile() == 0);
+    CHECK(test_raw_cartridge_faults() == 0);
     CHECK(test_tom_profile_lifecycle() == 0);
     return test_profile_matching();
 }
