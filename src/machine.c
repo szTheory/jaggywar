@@ -152,11 +152,11 @@ jw_status jw_machine_load_cartridge_handoff(jw_machine *machine, const uint8_t *
 }
 /* Raw profile-6 admission: size, then magic, then structure, all before the
  * first write. The cartridge is its own storage; nothing here touches payload,
- * load_address or handoff. */
+ * load_address or handoff. The descriptor is resolved by the only caller,
+ * jw_machine_load, which reaches here only for a raw-cartridge profile, so no
+ * lookup is repeated here. */
 static jw_status load_raw_cartridge(jw_machine *machine, const uint8_t *bytes, size_t size)
 {
-    const jw_profile_desc *desc = jw_profile_lookup(machine->profile_id);
-    if (!desc) return JW_UNSUPPORTED_PROFILE;
     if (size > (size_t)JW_CARTRIDGE_MAX_BYTES) return JW_LIMIT_EXCEEDED;
     if ((size >= 4 && (!memcmp(bytes, "JGD1", 4) || !memcmp(bytes, "JWH1", 4) ||
                        !memcmp(bytes, "JWH2", 4) || !memcmp(bytes, "\x7f" "ELF", 4))) ||
