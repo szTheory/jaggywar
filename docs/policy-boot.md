@@ -65,24 +65,25 @@ stays visible rather than deleted.
 | PC | `$802000` | Documented; program start adopted as policy | TechRef V10 p.32; TechOver V10 p.14 | `$800404` header read (third-party; not the entry) |
 | SSP | `$1FFFFC` | Policy; Atari development-system recommendation | TechOver V10 p.14 | `$4000` (third-party retail report) |
 | SR | `$2700` | Policy; 68000 documented reset SR | MC68000UM §5.5 p.5-29 | `$2000` (third-party handover, IPL 0) |
-| D0-D7 | zero | Policy; matches existing reset | `src/machine.c:187-188` | undefined at 68000 reset |
-| A0-A6 | zero | Policy; matches existing reset | `src/machine.c:187-188` | `A0 = start` (third-party) |
+| D0-D7 | zero | Policy; matches existing reset | `src/machine.c:247-248` | undefined at 68000 reset |
+| A0-A6 | zero | Policy; matches existing reset | `src/machine.c:247-248` | `A0 = start` (third-party) |
 | USP | zero | Policy | Deterministic entry; the manual leaves the reset value open | unspecified |
 | vector table | zeroed | Policy | No boot ROM is executed, so no vectors are installed | boot-ROM or DRAM vectors |
-| RAM | cleared | Existing reset behaviour | `src/machine.c:182` | boot-ROM residue |
-| devices | reset defaults | Existing reset behaviour | `src/machine.c:183` | boot-ROM-initialised video, OLP, GPU, DSP and I2S |
+| RAM | cleared | Existing reset behaviour | `src/machine.c:242` | boot-ROM residue |
+| devices | reset defaults | Existing reset behaviour | `src/machine.c:243` | boot-ROM-initialised video, OLP, GPU, DSP and I2S |
 | synthetic PIT | present | Existing behaviour, stated | Existing profile-5 TOM time base | real TOM timer |
 | handoff | absent | Structural | No JWH handoff container is loaded | JWH handoff container |
 
 The ten-class table in this contract assumes profile 6 is created with
 `development=1` and `exceptions=1`. The two descriptor fields are
-`src/machine_internal.h:87` (`development`) and `:90` (`exceptions`). The
-`JW_STOP_OUTPUT` yield is gated on `development` at `src/machine.c:580-584`, and
-the exception, user-mode and interrupt gates are at `src/machine.c:291`, `:295`
-and `:507`. Phase 67 implements the descriptor; registering profile 6 without
+`src/machine_internal.h:91` (`development`) and `:94` (`exceptions`). The
+`JW_STOP_OUTPUT` yield is gated on `development` at `src/machine.c:640-643`, and
+the exception, user-mode and interrupt gates are at `src/machine.c:355`, `:356`
+and `:609-611`. Phase 67 implements the descriptor; registering profile 6 without
 either flag changes the yield rule and the exception/user-mode class. The raw
 cartridge profile kind also arrives in Phase 67 as a separate kind, not an
-add-alongside of the existing direct-load kinds.
+add-alongside of the existing direct-load kinds. The profile-6 descriptor itself
+is at `src/machine.c:31-32`.
 
 ## Known divergences from a real handover
 
@@ -110,10 +111,10 @@ the boot ROM in this milestone.
 The Phase 69 run is bounded at 4,000,000 work steps summed across calls, a
 30-minute wall-clock box, 1 replay and 0 fixes. `JW_MAX_WORK_STEPS` is 1,000,000
 per call, and `jw_machine_advance` refuses a larger request with
-`JW_LIMIT_EXCEEDED` (`src/machine.c:529`), so the harness must loop; four times
+`JW_LIMIT_EXCEEDED` (`src/machine.c:589`), so the harness must loop; four times
 the per-call cap is headroom over the single-run admission cap, not a target.
 
-`JW_STOP_OUTPUT` is a yield on a `development` profile (`src/machine.c:580-584`)
+`JW_STOP_OUTPUT` is a yield on a `development` profile (`src/machine.c:640-643`)
 and consumes no blocker slot. A per-call `JW_STOP_BUDGET` means the call reached
 its requested step target and the harness continues; it is not total exhaustion.
 Total exhaustion — the summed `actual_steps` reaching 4,000,000, or the 30-minute
