@@ -54,6 +54,12 @@
 /* The generated expected set. */
 #include "expected_accepted_sets.h"
 
+/* The committed ratchet has exactly one row per profile 1, 2, 3 and 4. Profile 6
+ * shares profile 4's exceptions-enabled set, so it is asserted against row 3 and
+ * must never add a fifth row. */
+_Static_assert(sizeof jw_expected_accepted / sizeof jw_expected_accepted[0] == 4,
+               "expected accepted set must have exactly four rows: profiles 1, 2, 3 and 4");
+
 /* The declared slice delta: the reviewed words by which the measured set may
  * differ from the committed expected set, one list per profile (profile order 1
  * to 4). It is hand-maintained test data, not generated, so regenerating the
@@ -1064,6 +1070,52 @@ static int p4_accepted_set(jw_machine *m, jw_machine *snapshot, jw_machine *befo
     return 0;
 }
 
+/* The set of words profile 6 accepts, measured by a minimal supervisor-mode sweep.
+ * Profile 6 is exceptions-enabled like profile 4, so this mirrors prepare4 without
+ * the vector handlers: the sweep only classifies acceptance, not frame delivery. */
+static void prepare6(jw_machine *m)
+{
+    static const uint16_t zero[1] = {0};
+    unsigned i;
+    set_up(m, 6, zero, 1, 0x2700);
+    for (i = 0; i < 8; ++i) m->state.d[i] = 2u * (i + 1);
+    for (i = 0; i < 7; ++i) m->state.a[i] = area_base(i);
+    m->state.sp = 0x8000;
+    m->state.pc = 0x1000;
+}
+
+/* One step per word over real RAM, restored from the snapshot each time. A word is
+ * accepted when the class table calls it legal or privileged and it did not fault
+ * as unsupported; illegal, line-A and line-F words raise a vector and retire, so
+ * the class mask is what excludes them, exactly as p4_accepted_set does. */
+static int run_profile6_accept(jw_machine *m, jw_machine *snapshot, uint8_t *accepted)
+{
+    uint32_t word;
+    memset(accepted, 0, 65536u);
+    prepare6(m);
+    memcpy(snapshot, m, sizeof(*snapshot));
+    for (word = 0; word < 65536u; ++word) {
+        jw_advance_result result;
+        const jw_opcode_class c = jw_classify_opcode((uint16_t)word);
+        int unsupported;
+        memcpy(&m->state, &snapshot->state, sizeof(jw_state));
+        store(m, 0x1000, 2, word);
+        jw_machine_advance(m, 1, &pressed, &result);
+        if (result.status == JW_OK) unsupported = 0;
+        else if (result.status == JW_GUEST_FAULT)
+            unsupported = m->state.fault == JW_FAULT_UNSUPPORTED_OPCODE;
+        else {
+            fprintf(stderr, "profile6_step_status: word=%04x status=%d\n",
+                    (unsigned)word, (int)result.status);
+            return 1;
+        }
+        accepted[word] = (uint8_t)((c == JW_CLASS_LEGAL || c == JW_CLASS_PRIVILEGED) && !unsupported);
+        memcpy(&m->state, &snapshot->state, sizeof(jw_state));
+        restore_regions(m, snapshot);
+    }
+    return 0;
+}
+
 /* ---- Agreement -------------------------------------------------------- */
 
 static int run_agreement(int drop_evidence, int misclassify, int grow_profile1, int p4_control,
@@ -1128,9 +1180,26 @@ static int run_agreement(int drop_evidence, int misclassify, int grow_profile1, 
             }
             /* The default path only: a control that skips a profile must never
              * compare a partial or stale bitmap. */
-            if (!drop_evidence && !misclassify && !grow_profile1)
+            if (!drop_evidence && !misclassify && !grow_profile1) {
                 if (ratchet_check(packed[0], jw_expected_accepted[0], jw_expected_digest,
                                   jw_declared_delta_count, jw_declared_delta_words[0])) return 1;
+                /* Profile 6 shares profile 4's exceptions-enabled decode set. Assert
+                 * the measured sweep against profile 4's committed row and digest
+                 * rather than adding a fifth bitmap; the emitter stays four-row. */
+                {
+                    static uint8_t accepted6[65536], packed6[JW_RATCHET_BYTES];
+                    if (run_profile6_accept(m, snapshot, accepted6)) return 1;
+                    pack_bitmap(accepted6, packed6);
+                    if (memcmp(packed6, jw_expected_accepted[3], JW_RATCHET_BYTES) != 0) {
+                        fprintf(stderr, "profile6_ratchet: packed set differs from profile 4\n");
+                        return 1;
+                    }
+                    if (fnv1a64(packed6, JW_RATCHET_BYTES) != jw_expected_digest[3]) {
+                        fprintf(stderr, "profile6_ratchet: digest differs from profile 4\n");
+                        return 1;
+                    }
+                }
+            }
         }
     }
     if (misclassify) {
