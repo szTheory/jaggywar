@@ -613,6 +613,27 @@ static uint8_t *raw_image(size_t size, uint32_t offset, const uint16_t *words, s
     return image;
 }
 
+/* Authored public fixture: a raw image whose first word at file offset $2000 is
+ * distinctive, so a wrong entry or a shifted load cannot hide. File offset 0
+ * holds a different authored word, and the two are compared to literals rather
+ * than to the machine's own buffer. The bytes are built here, never tracked as a
+ * binary file. */
+static uint8_t *policy_entry_image(size_t *size)
+{
+    const size_t n = 0x2100;
+    uint8_t *image = calloc(1, n);
+    if (!image) return NULL;
+    put16(image + 0x0000, 0x4e71);          /* NOP: a different authored word */
+    put16(image + 0x2000, 0x203c);          /* MOVE.L #$12345678,D0 */
+    put32(image + 0x2002, 0x12345678);
+    put16(image + 0x2006, 0x200f);          /* MOVE.L A7,D0: reads the SSP */
+    put16(image + 0x2008, 0x4e72);          /* STOP #$2700 */
+    put16(image + 0x200a, 0x2700);
+    image[n - 1] = 0x5a;                    /* non-zero tail marker */
+    *size = n;
+    return image;
+}
+
 static int test_raw_cartridge_profile(void)
 {
     static const uint16_t nops[] = {0x4e71, 0x4e71};
@@ -727,6 +748,40 @@ static int test_policy_entry_never_loaded(void)
     CHECK(machine->state.pc == 0 && machine->state.sp == 0 && machine->state.sr == 0);
     CHECK(jw_machine_advance(machine, 1, &input, &result) == JW_NOT_READY &&
           result.stop_reason == JW_STOP_NOT_READY);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* The first fetched word comes from the image's file offset $2000 and equals the
+ * authored constant 0x203c, while file offset 0 holds the different authored
+ * word 0x4e71, so a wrong offset cannot hide. Neither bus read is compared to
+ * the machine's own cartridge buffer, which would shift with an offset error. */
+static int test_policy_first_instruction(void)
+{
+    jw_machine *machine = NULL;
+    jw_config config = {JW_API_VERSION, JW_PROFILE_RAW_CARTRIDGE};
+    jw_writes writes;
+    uint8_t *image;
+    size_t size = 0;
+    uint32_t first = 0, header = 0;
+
+    CHECK(jw_machine_create(&config, &machine) == JW_OK && machine != NULL);
+    image = policy_entry_image(&size);
+    CHECK(image != NULL && size == 0x2100);
+    CHECK(jw_machine_load(machine, image, size) == JW_OK);
+    CHECK(machine->cartridge_bytes == (uint32_t)size);
+    /* Compare the admitted bytes while the authored image is still alive. */
+    CHECK(memcmp(machine->cartridge, image, size) == 0);
+    free(image);
+
+    memset(&writes, 0, sizeof(writes));
+    CHECK(jw_bus_read(machine, &machine->state, &writes, 0x802000, 2, &first) == 1);
+    CHECK(first == 0x203c);                 /* the authored first word at file offset $2000 */
+    memset(&writes, 0, sizeof(writes));
+    CHECK(jw_bus_read(machine, &machine->state, &writes, 0x800000, 2, &header) == 1);
+    CHECK(header == 0x4e71);                /* the different authored word at file offset 0 */
+    CHECK(first != header);
+
     jw_machine_destroy(machine);
     return 0;
 }
@@ -1273,6 +1328,7 @@ int main(int argc, char **argv)
     CHECK(test_raw_cartridge_profile() == 0);
     CHECK(test_policy_entry_state() == 0);
     CHECK(test_policy_entry_never_loaded() == 0);
+    CHECK(test_policy_first_instruction() == 0);
     CHECK(test_raw_cartridge_faults() == 0);
     CHECK(test_raw_cartridge_movem() == 0);
     CHECK(test_extent_width_zero() == 0);
