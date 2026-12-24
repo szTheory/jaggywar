@@ -314,6 +314,45 @@ if(NOT result STREQUAL "1" OR NOT errors MATCHES "movem cartridge read")
   message(FATAL_ERROR "MOVEM cartridge read was not detected: ${result}\n${output}${errors}")
 endif()
 
+# Policy-entry control: a descriptor override must move the step-0 PC to
+# $802004. With the entry honoured the control exits 1 with its marker; a
+# regression that hard-codes $802000 exits 0 and this block fails.
+execute_process(COMMAND "${JW_TEST_MACHINE}" --expect-wrong-policy-entry RESULT_VARIABLE result
+  OUTPUT_VARIABLE output ERROR_VARIABLE errors TIMEOUT 5)
+file(WRITE "${JW_TEST_DIR}/wrong-policy-entry.log" "${output}${errors}")
+if(NOT result STREQUAL "1" OR NOT errors MATCHES "policy entry pc")
+  message(FATAL_ERROR "Policy entry override was not detected: ${result}\n${output}${errors}")
+endif()
+
+# Policy-stack control: a descriptor override must move the initial SP to $1000.
+# A regression that hard-codes $1FFFFC exits 0 and this block fails.
+execute_process(COMMAND "${JW_TEST_MACHINE}" --expect-wrong-policy-stack RESULT_VARIABLE result
+  OUTPUT_VARIABLE output ERROR_VARIABLE errors TIMEOUT 5)
+file(WRITE "${JW_TEST_DIR}/wrong-policy-stack.log" "${output}${errors}")
+if(NOT result STREQUAL "1" OR NOT errors MATCHES "policy initial stack")
+  message(FATAL_ERROR "Policy stack override was not detected: ${result}\n${output}${errors}")
+endif()
+
+# Policy-first-word control: the first step must fetch the word at file offset
+# $2000, so D0 is $12345678 and PC $802006. A regression that fetches from file
+# offset 0 runs the NOP there and exits 0, failing this block.
+execute_process(COMMAND "${JW_TEST_MACHINE}" --expect-wrong-policy-first-word RESULT_VARIABLE result
+  OUTPUT_VARIABLE output ERROR_VARIABLE errors TIMEOUT 5)
+file(WRITE "${JW_TEST_DIR}/wrong-policy-first-word.log" "${output}${errors}")
+if(NOT result STREQUAL "1" OR NOT errors MATCHES "policy first word")
+  message(FATAL_ERROR "Policy first word was not detected: ${result}\n${output}${errors}")
+endif()
+
+# Policy-refusal control: an image shorter than the entry offset plus two bytes
+# must be refused as JW_MALFORMED_CONTENT. A regression that clamps instead of
+# refusing accepts it and exits 0, failing this block.
+execute_process(COMMAND "${JW_TEST_MACHINE}" --expect-wrong-policy-refusal RESULT_VARIABLE result
+  OUTPUT_VARIABLE output ERROR_VARIABLE errors TIMEOUT 5)
+file(WRITE "${JW_TEST_DIR}/wrong-policy-refusal.log" "${output}${errors}")
+if(NOT result STREQUAL "1" OR NOT errors MATCHES "policy refusal status")
+  message(FATAL_ERROR "Policy refusal was not detected: ${result}\n${output}${errors}")
+endif()
+
 # Exercise CTest itself without recursively running the canonical build.
 set(positive "${JW_TEST_DIR}/positive")
 set(negative "${JW_TEST_DIR}/negative")

@@ -1176,7 +1176,11 @@ int main(int argc, char **argv)
     }
     if (argc != 1 && !(argc == 2 && (!strcmp(argv[1], "--expect-wrong") ||
                                      !strcmp(argv[1], "--expect-wrong-cartridge") ||
-                                     !strcmp(argv[1], "--expect-wrong-movem")))) return 2;
+                                     !strcmp(argv[1], "--expect-wrong-movem") ||
+                                     !strcmp(argv[1], "--expect-wrong-policy-entry") ||
+                                     !strcmp(argv[1], "--expect-wrong-policy-stack") ||
+                                     !strcmp(argv[1], "--expect-wrong-policy-first-word") ||
+                                     !strcmp(argv[1], "--expect-wrong-policy-refusal")))) return 2;
     CHECK(jw_profile_query(1, &profile) == JW_OK);
     CHECK(profile.profile_id == 1);
     CHECK(strcmp(profile.name, "jaggywar-diagnostic-ntsc") == 0);
@@ -1231,6 +1235,152 @@ int main(int argc, char **argv)
             return 1;
         }
         return 0;
+    }
+    /* Policy-entry control: a descriptor override must move the step-0 PC to
+     * $802004. With the entry honoured this exits 1 with the marker; a regression
+     * that hard-codes $802000 exits 0 and TestVerification reports the missing
+     * marker. Any other load status cannot distinguish its target from an
+     * unrelated failure, so it prints a distinct line and exits 2. The machine is
+     * destroyed before the exit so a leak detector cannot mask the code. */
+    if (argc == 2 && strcmp(argv[1], "--expect-wrong-policy-entry") == 0) {
+        jw_config config = {JW_API_VERSION, JW_PROFILE_RAW_CARTRIDGE};
+        jw_machine *machine = NULL;
+        uint8_t *image;
+        size_t size = 0;
+        jw_status status;
+        uint32_t pc;
+        if (jw_machine_create(&config, &machine) != JW_OK || machine == NULL) {
+            fprintf(stderr, "%s:%d: policy entry control could not create the machine\n", __FILE__, __LINE__);
+            return 2;
+        }
+        machine->cartridge_entry_offset = 0x2004;   /* move the descriptor's value */
+        image = policy_entry_image(&size);
+        if (image == NULL) {
+            fprintf(stderr, "%s:%d: policy entry control could not build the image\n", __FILE__, __LINE__);
+            jw_machine_destroy(machine);
+            return 2;
+        }
+        status = jw_machine_load(machine, image, size);
+        free(image);
+        pc = machine->state.pc;
+        jw_machine_destroy(machine);
+        if (status == JW_OK && pc == 0x802004) {
+            fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, "policy entry pc");
+            return 1;
+        }
+        if (status == JW_OK && pc == 0x802000) return 0;
+        fprintf(stderr, "%s:%d: policy entry control could not distinguish: %s\n",
+                __FILE__, __LINE__, jw_status_string(status));
+        return 2;
+    }
+    /* Policy-stack control: a descriptor override must move the initial SP to
+     * $1000. With the stack honoured this exits 1 with the marker; a regression
+     * that hard-codes $1FFFFC exits 0. */
+    if (argc == 2 && strcmp(argv[1], "--expect-wrong-policy-stack") == 0) {
+        jw_config config = {JW_API_VERSION, JW_PROFILE_RAW_CARTRIDGE};
+        jw_machine *machine = NULL;
+        uint8_t *image;
+        size_t size = 0;
+        jw_status status;
+        uint32_t sp;
+        if (jw_machine_create(&config, &machine) != JW_OK || machine == NULL) {
+            fprintf(stderr, "%s:%d: policy stack control could not create the machine\n", __FILE__, __LINE__);
+            return 2;
+        }
+        machine->cartridge_initial_stack = 0x1000;  /* move the descriptor's value */
+        image = policy_entry_image(&size);
+        if (image == NULL) {
+            fprintf(stderr, "%s:%d: policy stack control could not build the image\n", __FILE__, __LINE__);
+            jw_machine_destroy(machine);
+            return 2;
+        }
+        status = jw_machine_load(machine, image, size);
+        free(image);
+        sp = machine->state.sp;
+        jw_machine_destroy(machine);
+        if (status == JW_OK && sp == 0x1000) {
+            fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, "policy initial stack");
+            return 1;
+        }
+        if (status == JW_OK && sp == 0x1FFFFC) return 0;
+        fprintf(stderr, "%s:%d: policy stack control could not distinguish: %s\n",
+                __FILE__, __LINE__, jw_status_string(status));
+        return 2;
+    }
+    /* Policy-first-word control: the first step must fetch the word at file
+     * offset $2000 (MOVE.L #$12345678,D0), so D0 becomes $12345678 and PC reaches
+     * $802006. A regression that fetches from file offset 0 runs the NOP there,
+     * leaving D0 zero and PC at $802002, and this control exits 0. */
+    if (argc == 2 && strcmp(argv[1], "--expect-wrong-policy-first-word") == 0) {
+        jw_config config = {JW_API_VERSION, JW_PROFILE_RAW_CARTRIDGE};
+        jw_machine *machine = NULL;
+        jw_input input = {{0, 0}};
+        jw_advance_result result;
+        uint8_t *image;
+        size_t size = 0;
+        jw_status status;
+        uint32_t d0, pc;
+        if (jw_machine_create(&config, &machine) != JW_OK || machine == NULL) {
+            fprintf(stderr, "%s:%d: policy first-word control could not create the machine\n", __FILE__, __LINE__);
+            return 2;
+        }
+        image = policy_entry_image(&size);
+        if (image == NULL) {
+            fprintf(stderr, "%s:%d: policy first-word control could not build the image\n", __FILE__, __LINE__);
+            jw_machine_destroy(machine);
+            return 2;
+        }
+        status = jw_machine_load(machine, image, size);
+        free(image);
+        if (status != JW_OK) {
+            fprintf(stderr, "%s:%d: policy first-word control could not load: %s\n",
+                    __FILE__, __LINE__, jw_status_string(status));
+            jw_machine_destroy(machine);
+            return 2;
+        }
+        status = jw_machine_advance(machine, 1, &input, &result);
+        d0 = machine->state.d[0];
+        pc = machine->state.pc;
+        jw_machine_destroy(machine);
+        if (status == JW_OK && d0 == 0x12345678 && pc == 0x802006) {
+            fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, "policy first word");
+            return 1;
+        }
+        if (status == JW_OK && d0 == 0 && pc == 0x802002) return 0;
+        fprintf(stderr, "%s:%d: policy first-word control could not distinguish: %s\n",
+                __FILE__, __LINE__, jw_status_string(status));
+        return 2;
+    }
+    /* Policy-refusal control: an image shorter than the entry offset plus two
+     * bytes must be refused as JW_MALFORMED_CONTENT. A regression that clamps
+     * instead of refusing accepts it and this control exits 0. */
+    if (argc == 2 && strcmp(argv[1], "--expect-wrong-policy-refusal") == 0) {
+        jw_config config = {JW_API_VERSION, JW_PROFILE_RAW_CARTRIDGE};
+        jw_machine *machine = NULL;
+        uint8_t *image;
+        size_t size = 0;
+        jw_status status;
+        if (jw_machine_create(&config, &machine) != JW_OK || machine == NULL) {
+            fprintf(stderr, "%s:%d: policy refusal control could not create the machine\n", __FILE__, __LINE__);
+            return 2;
+        }
+        image = policy_entry_image(&size);
+        if (image == NULL) {
+            fprintf(stderr, "%s:%d: policy refusal control could not build the image\n", __FILE__, __LINE__);
+            jw_machine_destroy(machine);
+            return 2;
+        }
+        status = jw_machine_load(machine, image, 0x2001);
+        free(image);
+        jw_machine_destroy(machine);
+        if (status == JW_MALFORMED_CONTENT) {
+            fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, "policy refusal status");
+            return 1;
+        }
+        if (status == JW_OK) return 0;
+        fprintf(stderr, "%s:%d: policy refusal control could not distinguish: %s\n",
+                __FILE__, __LINE__, jw_status_string(status));
+        return 2;
     }
     CHECK(profile.arena_bytes == 2097152);
     CHECK(profile.max_content_bytes == 65568);
