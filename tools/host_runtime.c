@@ -171,20 +171,23 @@ static bool injected(const jw_host_hooks *hooks,void *data,const char *stage)
     }
     return false;
 }
-static int read_guest(const char *path,uint8_t *bytes,size_t *size)
+/* Read at most capacity bytes; the caller passes profile.max_content_bytes + 1,
+ * so a file may hold at most capacity - 1 content bytes. This route is
+ * hard-coded to profile 2 and is not a profile-6 admission path. */
+static int read_guest(const char *path,uint8_t *bytes,size_t capacity,size_t *size)
 {
     struct stat s;size_t n=0;int fd=open(path,O_RDONLY|O_NONBLOCK);int saved=0;
     if(fd<0)return 0;
-    if(fstat(fd,&s)||!S_ISREG(s.st_mode)||s.st_size<0||s.st_size>JW_MAX_CONTENT_BYTES){(void)close(fd);errno=EINVAL;return 0;}
-    while(n<JW_MAX_CONTENT_BYTES+1){
-        ssize_t got=read(fd,bytes+n,JW_MAX_CONTENT_BYTES+1-n);
+    if(capacity==0||fstat(fd,&s)||!S_ISREG(s.st_mode)||s.st_size<0||(size_t)s.st_size>capacity-1u){(void)close(fd);errno=EINVAL;return 0;}
+    while(n<capacity){
+        ssize_t got=read(fd,bytes+n,capacity-n);
         if(got<0){if(errno==EINTR)continue;saved=errno;break;}
         if(!got)break;
         n+=(size_t)got;
     }
     if(close(fd)&&!saved)saved=errno;
     if(saved){errno=saved;return 0;}
-    *size=n;return n<=JW_MAX_CONTENT_BYTES;
+    *size=n;return n<capacity;
 }
 static uint64_t host_now(const jw_host_hooks *hooks,void *data)
 {return hooks&&hooks->now_ns?hooks->now_ns(data):SDL_GetTicksNS();}
@@ -208,9 +211,13 @@ int jw_host_run(const jw_host_options *o,jw_host_report *r,jw_host_error *e)
 #define API_INJECT(stage) do {if(injected(hooks,probe?probe->data:NULL,stage))FAIL(stage,SDL_GetError(),"check the core and selected guest, then retry");}while(0)
     if(!o||!o->guest_path)FAIL("content","missing guest path","use jaggywar-host <guest.jgd>");
     if(SDL_GetVersion()!=SDL_VERSIONNUM(3,4,10))FAIL("SDL runtime","expected SDL3 3.4.10","select the matching external SDL runtime");
-    if(!read_guest(o->guest_path,bytes,&size))FAIL("content read",strerror(errno),"check the guest path, regular-file type and bounded size");
     API_INJECT("profile query");
     {jw_status s=jw_profile_query(config.profile_id,&profile);if(s!=JW_OK)FAIL("profile query",jw_status_string(s),"use the selected API 3 profile 2 library");
+     /* Query before reading: the fixed stack buffer cannot hold a larger queried
+      * bound, so refuse rather than truncate. This stays a profile-2 route and is
+      * not a profile-6 admission path. */
+     if((size_t)profile.max_content_bytes+1u>sizeof(bytes))FAIL("content read","profile content bound exceeds the host buffer","select a profile 2 library with a bounded content size");
+     if(!read_guest(o->guest_path,bytes,(size_t)profile.max_content_bytes+1u,&size))FAIL("content read",strerror(errno),"check the guest path, regular-file type and bounded size");
      API_INJECT("machine create");
      s=jw_machine_create(&config,&machine);if(s!=JW_OK)FAIL("machine create",jw_status_string(s),"check available memory and the core library");
      API_INJECT("guest admission");

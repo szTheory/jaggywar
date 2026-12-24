@@ -708,7 +708,13 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game)
     jw_config config = { JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD };
     enum retro_pixel_format pixel_format = RETRO_PIXEL_FORMAT_XRGB8888;
     jw_status status;
+    jw_profile profile;
     size_t max_content_bytes = JW_MAX_CONTENT_BYTES;
+    /* Default the content cap to the selected profile's queried bound; the
+     * JWH1/JWH2 override below still wins for handoff images. Raw profile-6
+     * routing is deferred, so only the selected-profile cap changes here. */
+    if (jw_profile_query(config.profile_id, &profile) == JW_OK)
+        max_content_bytes = profile.max_content_bytes;
 #ifdef JW_LIBRETRO_CARTRIDGE_HANDOFF
     bool timed_handoff = game && game->data && game->size >= 4 &&
                          memcmp(game->data, "JWH2", 4) == 0;
