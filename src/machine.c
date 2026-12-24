@@ -157,7 +157,7 @@ jw_status jw_machine_load_cartridge_handoff(jw_machine *machine, const uint8_t *
  * lookup is repeated here. */
 static jw_status load_raw_cartridge(jw_machine *machine, const uint8_t *bytes, size_t size)
 {
-    if (size > (size_t)JW_CARTRIDGE_MAX_BYTES) return JW_LIMIT_EXCEEDED;
+    if (size > (size_t)machine->cartridge_capacity) return JW_LIMIT_EXCEEDED;
     if ((size >= 4 && (!memcmp(bytes, "JGD1", 4) || !memcmp(bytes, "JWH1", 4) ||
                        !memcmp(bytes, "JWH2", 4) || !memcmp(bytes, "\x7f" "ELF", 4))) ||
         (size >= 2 && !memcmp(bytes, "PK", 2)))
