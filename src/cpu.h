@@ -74,6 +74,10 @@ static inline int mem_read_extent(const jw_machine *machine, uint32_t address, u
     return mem_extent(address, width);
 #else
     if (mem_extent(address, width)) return 1;
+    if (machine->cartridge && address >= JW_CARTRIDGE_BASE && (width == 1 || !(address & 1))) {
+        const uint32_t offset = address - JW_CARTRIDGE_BASE;
+        return offset < machine->cartridge_bytes && width <= machine->cartridge_bytes - offset;
+    }
     if (!machine->handoff || address < JW_HANDOFF_ROM_BASE || (width != 1 && (address & 1)))
         return 0;
     const uint32_t offset = address - JW_HANDOFF_ROM_BASE;
@@ -88,9 +92,11 @@ static inline uint32_t mem_read(const jw_machine *machine, uint32_t address, uin
     for (i = 0; i < width; ++i) value = (value << 8) | jw_flat_load((address+i) & UINT32_C(0xffffff));
     return value;
 #else
-    const uint8_t *source = address >= JW_HANDOFF_ROM_BASE
-        ? machine->handoff + machine->handoff_header_bytes + JW_ARENA_BYTES + (address - JW_HANDOFF_ROM_BASE)
-        : machine->ram + address;
+    const uint8_t *source = (machine->cartridge && address >= JW_CARTRIDGE_BASE)
+        ? machine->cartridge + (address - JW_CARTRIDGE_BASE)
+        : (machine->handoff && address >= JW_HANDOFF_ROM_BASE)
+            ? machine->handoff + machine->handoff_header_bytes + JW_ARENA_BYTES + (address - JW_HANDOFF_ROM_BASE)
+            : machine->ram + address;
     return width == 1 ? source[0] : width == 2 ? be16(source) : be32(source);
 #endif
 }

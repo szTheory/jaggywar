@@ -19,6 +19,11 @@ extern "C" {
  * base and the group-0 vector-3 address-error frame for an odd width>1 RAM data
  * access; see the native contract. */
 #define JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM UINT32_C(5)
+/* Profile 6 is the policy boot: a raw big-endian cartridge image mapped
+ * read-only at $800000, with the entry at file offset $2000, SSP $1FFFFC and
+ * SR $2700. It admits no JGD1/JWH1/JWH2/ELF/ZIP envelope, has no handoff, and
+ * carries the synthetic PIT; see the native contract. */
+#define JW_PROFILE_RAW_CARTRIDGE UINT32_C(6)
 #define JW_ARENA_BYTES UINT32_C(2097152)
 #define JW_MAX_PAYLOAD_BYTES UINT32_C(65536)
 #define JW_MAX_CONTENT_BYTES UINT32_C(65568)

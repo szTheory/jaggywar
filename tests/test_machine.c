@@ -1,6 +1,7 @@
 #include "jaggywar/jaggywar.h"
 #include "machine_internal.h"
 #include "machine_compare.h"
+#include "cpu.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -567,6 +568,60 @@ static int test_tom_profile_lifecycle(void)
     free(before); jw_machine_destroy(tom); jw_machine_destroy(exceptions); return 0;
 }
 
+/* A zeroed raw image with the given big-endian words placed at an offset. */
+static uint8_t *raw_image(size_t size, uint32_t offset, const uint16_t *words, size_t count)
+{
+    uint8_t *image = calloc(1, size);
+    size_t i;
+    if (!image) return NULL;
+    if (offset + 2u*count > size) { free(image); return NULL; }
+    for (i = 0; i < count; ++i) put16(image + offset + 2u*i, words[i]);
+    return image;
+}
+
+static int test_raw_cartridge_profile(void)
+{
+    static const uint16_t nops[] = {0x4e71, 0x4e71};
+    jw_machine *machine = NULL;
+    jw_profile profile;
+    jw_config config = {JW_API_VERSION, JW_PROFILE_RAW_CARTRIDGE};
+    jw_input input = {{0, 0}};
+    jw_advance_result result;
+    jw_writes writes;
+    uint8_t *image;
+    uint32_t value = 0;
+
+    CHECK(jw_profile_query(JW_PROFILE_RAW_CARTRIDGE, &profile) == JW_OK);
+    CHECK(profile.profile_id == JW_PROFILE_RAW_CARTRIDGE);
+    CHECK(strcmp(profile.name, "jaggywar-raw-cartridge-policy-boot") == 0);
+    CHECK(profile.max_content_bytes == JW_CARTRIDGE_MAX_BYTES);
+    CHECK(profile.max_payload_bytes == 0);
+    CHECK(profile.allocation_bytes == sizeof(jw_machine) + (size_t)JW_CARTRIDGE_MAX_BYTES);
+    CHECK(profile.media_available == 0 && profile.snapshots_available == 0);
+    CHECK(profile.max_video_width == 160 && profile.max_video_height == 120);
+    CHECK(profile.execution_available == 1 && profile.admission_available == 1);
+
+    CHECK(jw_machine_create(&config, &machine) == JW_OK && machine != NULL);
+    CHECK(machine->handoff == NULL && machine->cartridge != NULL);
+    image = raw_image(0x2004, 0, nops, 2);
+    CHECK(image != NULL);
+    put16(image + 0x2000, 0x4e71);
+    put16(image + 0x2002, 0x4e71);
+    CHECK(jw_machine_load(machine, image, 0x2004) == JW_OK);
+    free(image);
+    CHECK(machine->state.content == JW_LOADED);
+    CHECK(machine->state.load_address == 0 && machine->state.payload_bytes == 0);
+    CHECK(machine->state.entry_address == 0x802000 && machine->state.pc == 0x802000);
+    CHECK(machine->state.initial_stack == 0x1FFFFC && machine->state.sp == 0x1FFFFC);
+    CHECK(machine->state.sr == 0x2700);
+    memset(&writes, 0, sizeof(writes));
+    CHECK(jw_bus_read(machine, &machine->state, &writes, 0x800000, 2, &value) == 1 && value == 0x4e71);
+    CHECK(jw_machine_advance(machine, 2, &input, &result) == JW_OK && result.actual_steps == 2);
+    CHECK(machine->state.pc == 0x802004 && machine->state.fault == JW_FAULT_NONE);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     jw_profile profile;
@@ -622,7 +677,7 @@ int main(int argc, char **argv)
     }
     {
         jw_profile larger, cleared = {0};
-        jw_config config = {JW_API_VERSION, 6};
+        jw_config config = {JW_API_VERSION, 7};
         jw_machine *machine = NULL;
         CHECK(jw_profile_query(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_320X240, &larger) == JW_OK);
         CHECK(larger.profile_id == 3);
@@ -631,7 +686,7 @@ int main(int argc, char **argv)
         CHECK(larger.logical_input_ports == 2 && larger.logical_input_mask == JW_PAD_MASK);
         CHECK(larger.audio_available == 1 && larger.media_available == 0 && larger.snapshots_available == 0);
         memset(&larger, 0xa5, sizeof(larger));
-        CHECK(jw_profile_query(6, &larger) == JW_UNSUPPORTED_PROFILE);
+        CHECK(jw_profile_query(7, &larger) == JW_UNSUPPORTED_PROFILE);
         CHECK(memcmp(&larger, &cleared, sizeof(larger)) == 0);
         CHECK(jw_machine_create(&config, &machine) == JW_UNSUPPORTED_PROFILE && machine == NULL);
     }
@@ -702,6 +757,7 @@ int main(int argc, char **argv)
         CHECK(jw_profile_query(1, NULL) == JW_INVALID_ARGUMENT);
         CHECK(strcmp(jw_status_string((jw_status)999), "unknown_status") == 0);
     }
+    CHECK(test_raw_cartridge_profile() == 0);
     CHECK(test_tom_profile_lifecycle() == 0);
     return test_profile_matching();
 }

@@ -14,15 +14,22 @@ extern void *jw_test_allocate(size_t size);
 #endif
 
 static const jw_profile_desc profiles[] = {
-    {JW_PROFILE_DIAGNOSTIC_NTSC, "jaggywar-diagnostic-ntsc", 16, 2, 0, 0, 0, 0},
+    {JW_PROFILE_DIAGNOSTIC_NTSC, "jaggywar-diagnostic-ntsc", 16, 2, 0, 0, 0, 0,
+     JW_CONTENT_ENVELOPE, 0u, 0u, JW_MAX_CONTENT_BYTES, JW_MAX_PAYLOAD_BYTES},
     {JW_PROFILE_DEVELOPMENT_DIRECT_LOAD, "jaggywar-development-direct-load", 160, 120, 1,
-     UINT64_C(0x0000000280a0c000), UINT64_C(0x000100014050b000), 0},
+     UINT64_C(0x0000000280a0c000), UINT64_C(0x000100014050b000), 0,
+     JW_CONTENT_ENVELOPE, 0u, 0u, JW_MAX_CONTENT_BYTES, JW_MAX_PAYLOAD_BYTES},
     {JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_320X240, "jaggywar-development-direct-load-320x240", 320, 240, 1,
-     UINT64_C(0x000000050140c000), 0, 0},
+     UINT64_C(0x000000050140c000), 0, 0,
+     JW_CONTENT_ENVELOPE, 0u, 0u, JW_MAX_CONTENT_BYTES, JW_MAX_PAYLOAD_BYTES},
     {JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_EXCEPTIONS, "jaggywar-development-direct-load-exceptions", 160, 120, 1,
-     UINT64_C(0x0000000280a0c000), UINT64_C(0x000100014050b000), 1},
+     UINT64_C(0x0000000280a0c000), UINT64_C(0x000100014050b000), 1,
+     JW_CONTENT_ENVELOPE, 0u, 0u, JW_MAX_CONTENT_BYTES, JW_MAX_PAYLOAD_BYTES},
     {JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM, "jaggywar-development-direct-load-tom", 160, 120, 1,
-     UINT64_C(0x0000000280a0c000), 0, 1}
+     UINT64_C(0x0000000280a0c000), 0, 1,
+     JW_CONTENT_ENVELOPE, 0u, 0u, JW_MAX_CONTENT_BYTES, JW_MAX_PAYLOAD_BYTES},
+    {JW_PROFILE_RAW_CARTRIDGE, "jaggywar-raw-cartridge-policy-boot", 160, 120, 1, 0, 0, 1,
+     JW_CONTENT_RAW_CARTRIDGE, 0x2000u, UINT32_C(0x1FFFFC), JW_CARTRIDGE_MAX_BYTES, 0u}
 };
 const jw_profile_desc *jw_profile_lookup(uint32_t id)
 {
@@ -42,10 +49,11 @@ jw_status jw_profile_query(uint32_t id, jw_profile *out)
     out->profile_id = id;
     out->name = desc->name;
     out->arena_bytes = JW_ARENA_BYTES;
-    out->max_payload_bytes = JW_MAX_PAYLOAD_BYTES;
-    out->max_content_bytes = JW_MAX_CONTENT_BYTES;
+    out->max_payload_bytes = desc->max_payload_bytes;
+    out->max_content_bytes = desc->max_content_bytes;
     out->max_work_steps = JW_MAX_WORK_STEPS;
-    out->allocation_bytes = sizeof(jw_machine);
+    out->allocation_bytes = sizeof(jw_machine) +
+        (desc->content_kind == JW_CONTENT_RAW_CARTRIDGE ? (size_t)JW_CARTRIDGE_MAX_BYTES : 0u);
     out->admission_available = 1;
     out->execution_available = 1;
     out->input_available = 1;
@@ -60,11 +68,13 @@ jw_status jw_profile_query(uint32_t id, jw_profile *out)
 }
 jw_status jw_machine_create(const jw_config *config, jw_machine **out)
 {
+    const jw_profile_desc *desc;
     if (!out) return JW_INVALID_ARGUMENT;
     *out = NULL;
     if (!config) return JW_INVALID_ARGUMENT;
     if (config->api_version != JW_API_VERSION) return JW_UNSUPPORTED;
-    if (!jw_profile_lookup(config->profile_id)) return JW_UNSUPPORTED_PROFILE;
+    desc = jw_profile_lookup(config->profile_id);
+    if (!desc) return JW_UNSUPPORTED_PROFILE;
 #ifdef JW_TESTING
     *out = jw_test_allocate(sizeof(jw_machine));
 #else
@@ -73,12 +83,32 @@ jw_status jw_machine_create(const jw_config *config, jw_machine **out)
     if (*out) {
         (*out)->profile_id = config->profile_id;
         jw_eeprom_erase((*out)->eeprom_cells);
+        /* The raw cartridge owns a second buffer; profiles 1 to 5 pay nothing. */
+        if (desc->content_kind == JW_CONTENT_RAW_CARTRIDGE) {
+#ifdef JW_TESTING
+            (*out)->cartridge = jw_test_allocate(JW_CARTRIDGE_MAX_BYTES);
+#else
+            (*out)->cartridge = calloc(1, JW_CARTRIDGE_MAX_BYTES);
+#endif
+            if (!(*out)->cartridge) {
+                free(*out);
+                *out = NULL;
+                return JW_OUT_OF_MEMORY;
+            }
+            (*out)->cartridge_bytes = 0;
+            (*out)->cartridge_capacity = JW_CARTRIDGE_MAX_BYTES;
+            (*out)->cartridge_entry_offset = desc->entry_offset;
+            (*out)->cartridge_initial_stack = desc->initial_stack;
+        }
     }
     return *out ? JW_OK : JW_OUT_OF_MEMORY;
 }
 void jw_machine_destroy(jw_machine *machine)
 {
-    if (machine) free(machine->handoff);
+    if (machine) {
+        free(machine->handoff);
+        free(machine->cartridge);
+    }
     free(machine);
 }
 
@@ -120,10 +150,40 @@ jw_status jw_machine_load_cartridge_handoff(jw_machine *machine, const uint8_t *
     jw_eeprom_erase(machine->eeprom_cells);
     return jw_machine_reset(machine);
 }
+/* Raw profile-6 admission: size, then magic, then structure, all before the
+ * first write. The cartridge is its own storage; nothing here touches payload,
+ * load_address or handoff. */
+static jw_status load_raw_cartridge(jw_machine *machine, const uint8_t *bytes, size_t size)
+{
+    const jw_profile_desc *desc = jw_profile_lookup(machine->profile_id);
+    if (!desc) return JW_UNSUPPORTED_PROFILE;
+    if (size > (size_t)JW_CARTRIDGE_MAX_BYTES) return JW_LIMIT_EXCEEDED;
+    if ((size >= 4 && (!memcmp(bytes, "JGD1", 4) || !memcmp(bytes, "JWH1", 4) ||
+                       !memcmp(bytes, "JWH2", 4) || !memcmp(bytes, "\x7f" "ELF", 4))) ||
+        (size >= 2 && !memcmp(bytes, "PK", 2)))
+        return JW_UNSUPPORTED_FORMAT;
+    if (size < (size_t)machine->cartridge_entry_offset + 2u) return JW_MALFORMED_CONTENT;
+    /* No operation below this point can fail. Input must be disjoint from the
+     * instance allocation, as documented by the public load contract. */
+    memcpy(machine->cartridge, bytes, size);
+    machine->cartridge_bytes = (uint32_t)size;
+    jw_eeprom_erase(machine->eeprom_cells);
+    memset(&machine->state, 0, sizeof(machine->state));
+    machine->state.content = JW_LOADED;
+    machine->state.load_address = 0;
+    machine->state.payload_bytes = 0;
+    machine->state.entry_address = JW_CARTRIDGE_BASE + machine->cartridge_entry_offset;
+    machine->state.initial_stack = machine->cartridge_initial_stack;
+    return jw_machine_reset(machine);
+}
 jw_status jw_machine_load(jw_machine *machine, const uint8_t *bytes, size_t size)
 {
     uint32_t load, entry, stack, count;
+    const jw_profile_desc *desc;
     if (!machine || !bytes) return JW_INVALID_ARGUMENT;
+    desc = jw_profile_lookup(machine->profile_id);
+    if (desc && desc->content_kind == JW_CONTENT_RAW_CARTRIDGE)
+        return load_raw_cartridge(machine, bytes, size);
     if (size > JW_MAX_CONTENT_BYTES) return JW_LIMIT_EXCEEDED;
     if (size < 32) return JW_MALFORMED_CONTENT;
     if (memcmp(bytes, "JGD1", 4) || be16(bytes + 4) != 1) return JW_UNSUPPORTED_FORMAT;
