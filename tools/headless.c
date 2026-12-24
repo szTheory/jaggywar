@@ -90,14 +90,19 @@ static int observation(const char *text,uint32_t *address,uint32_t *count)
 static int raw_shape(const jw_advance_result *result,const jw_profile *profile)
 {
     const jw_video *v=&result->video;const jw_audio *a=&result->audio;
-    size_t pixels;
-    if(!profile->max_video_width || profile->max_video_width>76800 || !profile->max_video_height ||
-       profile->max_video_height>76800/profile->max_video_width)return 0;
-    pixels=(size_t)profile->max_video_width*profile->max_video_height;
-    if(v->valid && (!v->pixels || !v->width || !v->height || v->width>profile->max_video_width || v->height>profile->max_video_height ||
-       v->stride_pixels<v->width || v->stride_pixels>profile->max_video_width ||
-       (v->height-1)>(pixels-v->width)/v->stride_pixels ||
-       v->format!=JW_PIXELS_XRGB8888))return 0;
+    /* A profile that reports no video (profile 6) has zero maximum dimensions.
+     * Bounds are only meaningful when the result carries a valid field; a valid
+     * field on a no-video profile is still refused by the first check. */
+    if(v->valid) {
+        size_t pixels;
+        if(!profile->max_video_width || profile->max_video_width>76800 || !profile->max_video_height ||
+           profile->max_video_height>76800/profile->max_video_width)return 0;
+        pixels=(size_t)profile->max_video_width*profile->max_video_height;
+        if(!v->pixels || !v->width || !v->height || v->width>profile->max_video_width || v->height>profile->max_video_height ||
+           v->stride_pixels<v->width || v->stride_pixels>profile->max_video_width ||
+           (v->height-1)>(pixels-v->width)/v->stride_pixels ||
+           v->format!=JW_PIXELS_XRGB8888)return 0;
+    }
     if(a->valid && (!a->samples || !a->frame_periods || !a->frames || a->frames>JW_MAX_AUDIO_FRAMES ||
        a->channels!=2 || a->format!=JW_AUDIO_S16_INTERLEAVED))return 0;
     return !((!v->valid && (v->pixels || v->width || v->height)) || (!a->valid && (a->frames || a->samples || a->frame_periods)));
@@ -354,7 +359,7 @@ int main(int argc, char **argv)
              "  profile 3: jaggywar-development-direct-load-320x240 (maximum video: 320x240)\n"
              "  profile 4: jaggywar-development-direct-load-exceptions (maximum video: 160x120)\n"
              "  profile 5: jaggywar-development-direct-load-tom (maximum video: 160x120)\n"
-             "  profile 6: jaggywar-raw-cartridge-policy-boot (maximum video: 160x120; admits a raw big-endian cartridge image, no envelope)\n"
+             "  profile 6: jaggywar-raw-cartridge-policy-boot (no object-list video; admits a raw big-endian cartridge image, no envelope)\n"
              "usage: jaggywar-headless profile --profile {1|2|3|4|5|6}\n"
              "       jaggywar-headless admit --profile {1|2|3|4|5|6} --content PATH\n"
              "       jaggywar-headless probe --profile 1 --content PATH --steps N\n"

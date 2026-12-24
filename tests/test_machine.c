@@ -632,7 +632,8 @@ static int test_raw_cartridge_profile(void)
     CHECK(profile.max_payload_bytes == 0);
     CHECK(profile.allocation_bytes == sizeof(jw_machine) + (size_t)JW_CARTRIDGE_MAX_BYTES);
     CHECK(profile.media_available == 0 && profile.snapshots_available == 0);
-    CHECK(profile.max_video_width == 160 && profile.max_video_height == 120);
+    CHECK(profile.video_available == 0);
+    CHECK(profile.max_video_width == 0 && profile.max_video_height == 0);
     CHECK(profile.execution_available == 1 && profile.admission_available == 1);
 
     CHECK(jw_machine_create(&config, &machine) == JW_OK && machine != NULL);
@@ -966,7 +967,10 @@ static int test_profile_query_identity(void)
     CHECK(raw.max_content_bytes == 2097152);
     CHECK(raw.max_payload_bytes == 0);
     CHECK(raw.max_work_steps == 1000000);
-    CHECK(raw.max_video_width == 160 && raw.max_video_height == 120);
+    /* Profile 6 offers no object-list video: the query must not advertise a
+     * capability whose render path always faults. */
+    CHECK(raw.video_available == 0);
+    CHECK(raw.max_video_width == 0 && raw.max_video_height == 0);
     CHECK(raw.media_available == 0 && raw.snapshots_available == 0);
     CHECK(raw.allocation_bytes == first.allocation_bytes + 2097152);
     return 0;

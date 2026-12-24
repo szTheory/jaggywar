@@ -7,7 +7,8 @@ a time-base profile (profile 5) that adds exceptions, fixed synthetic raw video
 and the JERRY DSP, and a raw cartridge policy boot (profile 6) that admits one
 raw big-endian cartridge image. All execute the declared partial 68000, and profile 5 also runs
 the [DSP](#profile-5-dsp) and the [GPU](#profile-5-gpu). None boots firmware. Selected OP video and
-JERRY serial raw audio are available where queried. The diagnostic profile's NTSC-oriented
+JERRY serial raw audio are available where queried, except that profile 6 reports no
+object-list video. The diagnostic profile's NTSC-oriented
 name is a development target, not board, clock, raster or retail compatibility
 evidence. No stable ABI is selected. The project is licensed under Apache-2.0. The [support page](supported.md)
 states what is and is not supported.
@@ -41,7 +42,10 @@ allocate no additional memory. Profile 6, the raw cartridge policy boot, reports
 `allocation_bytes` is the total of two allocations; it reports
 `max_content_bytes` 2 MiB, `max_payload_bytes` 0, and no media or snapshots.
 No content is bundled. Execution is available. Logical pads latch only on committed
-work. Selected OP video and serial audio are available.
+work. Serial audio is available. Profile 6 offers no object-list video:
+`video_available` is 0 and both maximum video dimensions are 0, because its
+descriptor accepts no attribute phrase; a guest that enables VMODE cannot produce
+a field, and the object-list render faults.
 It has no persistent media. Snapshots are unavailable on every profile.
 
 Profile 2 is `jaggywar-development-direct-load`. It uses the same currently

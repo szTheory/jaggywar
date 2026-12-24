@@ -57,12 +57,16 @@ jw_status jw_profile_query(uint32_t id, jw_profile *out)
     out->admission_available = 1;
     out->execution_available = 1;
     out->input_available = 1;
-    out->video_available = 1;
+    /* Profile 6's descriptor accepts no attribute phrase, so every object-list
+     * field its render path could produce faults (src/devices.c render_field).
+     * Report no video rather than advertising a capability the machine cannot
+     * deliver; a VMODE-enabling run must not read as a supported device. */
+    out->video_available = id != JW_PROFILE_RAW_CARTRIDGE;
     out->audio_available = 1;
     out->logical_input_ports = 2;
     out->logical_input_mask = JW_PAD_MASK;
-    out->max_video_width = desc->width;
-    out->max_video_height = desc->height;
+    out->max_video_width = out->video_available ? desc->width : 0u;
+    out->max_video_height = out->video_available ? desc->height : 0u;
     out->media_available = id == JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM;
     return JW_OK;
 }
