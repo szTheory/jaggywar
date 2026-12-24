@@ -657,6 +657,51 @@ static int test_raw_cartridge_profile(void)
     return 0;
 }
 
+/* Profile 6's step-0 state is the policy entry: load installs PC, SP and SR
+ * from the descriptor entry and stack, zeroes the registers, the RAM and the
+ * vector table, and leaves no handoff. A reset reproduces it. */
+static int test_policy_entry_state(void)
+{
+    static const uint16_t nops[] = {0x4e71, 0x4e71};
+    jw_machine *machine = NULL;
+    jw_config config = {JW_API_VERSION, JW_PROFILE_RAW_CARTRIDGE};
+    jw_input input = {{0, 0}};
+    jw_advance_result result;
+    uint8_t *image;
+    size_t i;
+
+    CHECK(jw_machine_create(&config, &machine) == JW_OK && machine != NULL);
+    image = raw_image(0x2004, 0x2000, nops, 2);
+    CHECK(image != NULL);
+    CHECK(jw_machine_load(machine, image, 0x2004) == JW_OK);
+    free(image);
+
+    CHECK(machine->state.content == JW_LOADED);
+    CHECK(machine->state.pc == 0x802000 && machine->state.entry_address == 0x802000);
+    CHECK(machine->state.sp == 0x1FFFFC && machine->state.initial_stack == 0x1FFFFC);
+    CHECK(machine->state.sr == 0x2700);
+    for (i = 0; i < 8; ++i) CHECK(machine->state.d[i] == 0);
+    for (i = 0; i < 7; ++i) CHECK(machine->state.a[i] == 0);
+    CHECK(machine->state.inactive_sp == 0);
+    CHECK(machine->handoff == NULL && machine->handoff_header_bytes == 0);
+    /* jw_machine_read_ram caps a copy at 256 bytes, so read the array directly. */
+    for (i = 0; i < 1024; ++i) CHECK(machine->ram[i] == 0);
+
+    CHECK(jw_machine_advance(machine, 2, &input, &result) == JW_OK && result.actual_steps == 2);
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    CHECK(machine->state.pc == 0x802000 && machine->state.entry_address == 0x802000);
+    CHECK(machine->state.sp == 0x1FFFFC && machine->state.initial_stack == 0x1FFFFC);
+    CHECK(machine->state.sr == 0x2700);
+    for (i = 0; i < 8; ++i) CHECK(machine->state.d[i] == 0);
+    for (i = 0; i < 7; ++i) CHECK(machine->state.a[i] == 0);
+    CHECK(machine->state.inactive_sp == 0);
+    CHECK(machine->handoff == NULL && machine->handoff_header_bytes == 0);
+    for (i = 0; i < 1024; ++i) CHECK(machine->ram[i] == 0);
+
+    jw_machine_destroy(machine);
+    return 0;
+}
+
 static int test_raw_cartridge_faults(void)
 {
     static const uint16_t nops[] = {0x4e71, 0x4e71};
@@ -1197,6 +1242,7 @@ int main(int argc, char **argv)
     CHECK(test_raw_cartridge_boundaries() == 0);
     CHECK(test_raw_cartridge_refusal() == 0);
     CHECK(test_raw_cartridge_profile() == 0);
+    CHECK(test_policy_entry_state() == 0);
     CHECK(test_raw_cartridge_faults() == 0);
     CHECK(test_raw_cartridge_movem() == 0);
     CHECK(test_extent_width_zero() == 0);

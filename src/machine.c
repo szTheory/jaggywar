@@ -219,6 +219,10 @@ jw_status jw_machine_load(jw_machine *machine, const uint8_t *bytes, size_t size
     machine->state.initial_stack = stack;
     return jw_machine_reset(machine);
 }
+/* Policy boot, not a retail reset. For profile 6 the non-handoff branch below
+ * is the policy boot: PC, SP and SR come from the entry and stack values
+ * load_raw_cartridge copied onto the machine, because the 68000's reset vectors
+ * read the boot ROM this model does not execute. See docs/policy-boot.md. */
 jw_status jw_machine_reset(jw_machine *machine)
 {
     if (!machine) return JW_INVALID_ARGUMENT;
