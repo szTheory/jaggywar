@@ -1,10 +1,11 @@
 # Experimental native contract
 
-Jaggywar provides five experimental software profiles through API version 3: a
+Jaggywar provides six experimental software profiles through API version 3: a
 diagnostic fixture, two authored direct-load guest profiles at 160×120 and
 320×240, a development profile at 160×120 that adds guest-visible exceptions,
-and a time-base profile (profile 5) that adds exceptions, fixed synthetic raw video
-and the JERRY DSP. All execute the declared partial 68000, and profile 5 also runs
+a time-base profile (profile 5) that adds exceptions, fixed synthetic raw video
+and the JERRY DSP, and a raw cartridge policy boot (profile 6) that admits one
+raw big-endian cartridge image. All execute the declared partial 68000, and profile 5 also runs
 the [DSP](#profile-5-dsp) and the [GPU](#profile-5-gpu). None boots firmware. Selected OP video and
 JERRY serial raw audio are available where queried. The diagnostic profile's NTSC-oriented
 name is a development target, not board, clock, raster or retail compatibility
@@ -12,7 +13,7 @@ evidence. No stable ABI is selected. The project is licensed under Apache-2.0. T
 states what is and is not supported.
 
 Use the installed `jaggywar/jaggywar.h` with the static `jaggywar` library.
-`jw_config` must specify `JW_API_VERSION` (3) and profile 1, 2, 3, 4 or 5.
+`jw_config` must specify `JW_API_VERSION` (3) and profile 1, 2, 3, 4, 5 or 6.
 API versions 1, 2 and unknown values are refused at create: they return `JW_UNSUPPORTED` and clear the machine
 output to NULL. Config is borrowed for creation and never retained. All objects and byte spans must be live, sized
 and readable/writable as appropriate; output storage must not alias input spans,
@@ -32,9 +33,13 @@ payload limit 65,536 bytes, envelope limit 65,568 bytes and request limit 1,000,
 diagnostic scheduler steps. These software bounds do not establish a physical
 Jaguar memory map or cycle rate. One committed step handles an eligible interrupt,
 one supported instruction, or one stopped idle tick, then advances virtual devices.
-The queried `allocation_bytes` is the exact `sizeof` instance: one zeroed allocation
-containing the fixed arena, retained payload, metadata and fixed controller, palette,
-pixel, sample and frame-period storage. Load will allocate no additional memory.
+The queried `allocation_bytes` is the exact `sizeof` instance for profiles 1 to
+5: one zeroed allocation containing the fixed arena, retained payload, metadata
+and fixed controller, palette, pixel, sample and frame-period storage. Load will
+allocate no additional memory. Profile 6, the raw cartridge policy boot, reports
+`sizeof` plus a second 2 MiB allocation for the admitted cartridge image, so its
+`allocation_bytes` is the total of two allocations; it reports
+`max_content_bytes` 2 MiB, `max_payload_bytes` 0, and no media or snapshots.
 No content is bundled. Execution is available. Logical pads latch only on committed
 work. Selected OP video and serial audio are available.
 It has no persistent media. Snapshots are unavailable on every profile.
