@@ -63,11 +63,16 @@ static int same_machine(const jw_machine *a, const jw_machine *b)
         !memcmp(a->payload, b->payload, sizeof(a->payload)) &&
         /* The cartridge pointer aliases, so the byte-identity evidence depends
          * on a deep snapshot on the other side; a shallow copy would compare
-         * this buffer with itself. */
+         * this buffer with itself. The whole capacity is compared, and the
+         * entry and stack copied from the descriptor, so a refusal that mutated
+         * a byte past the admitted length or an entry field is caught too. */
         a->cartridge_bytes == b->cartridge_bytes &&
+        a->cartridge_capacity == b->cartridge_capacity &&
+        a->cartridge_entry_offset == b->cartridge_entry_offset &&
+        a->cartridge_initial_stack == b->cartridge_initial_stack &&
         ((a->cartridge == NULL) == (b->cartridge == NULL)) &&
         (!a->cartridge || !b->cartridge ||
-         !memcmp(a->cartridge, b->cartridge, a->cartridge_bytes));
+         !memcmp(a->cartridge, b->cartridge, a->cartridge_capacity));
 }
 
 #endif
