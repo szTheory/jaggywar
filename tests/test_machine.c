@@ -713,6 +713,66 @@ static int test_raw_cartridge_faults(void)
     return 0;
 }
 
+/* Exact admission boundaries and the size-then-magic precedence. Small cases
+ * use an exactly sized buffer so a magic check that reads past the supplied
+ * length is an out-of-bounds read under the sanitizer legs. */
+static int test_raw_cartridge_boundaries(void)
+{
+    static const struct row {
+        size_t size;
+        const char *magic;
+        uint32_t profile_claim;
+        jw_status expected;
+    } rows[] = {
+        {0x2000, NULL, 0, JW_MALFORMED_CONTENT},
+        {0x2001, NULL, 0, JW_MALFORMED_CONTENT},
+        {0x2002, NULL, 0, JW_OK},
+        {0x2003, NULL, 0, JW_OK},
+        {(size_t)JW_CARTRIDGE_MAX_BYTES - 1u, NULL, 0, JW_OK},
+        {(size_t)JW_CARTRIDGE_MAX_BYTES, NULL, 0, JW_OK},
+        {(size_t)JW_CARTRIDGE_MAX_BYTES + 1u, NULL, 0, JW_LIMIT_EXCEEDED},
+        {SIZE_MAX, NULL, 0, JW_LIMIT_EXCEEDED},
+        {4, "JGD1", 0, JW_UNSUPPORTED_FORMAT},
+        {4, "JWH1", 0, JW_UNSUPPORTED_FORMAT},
+        {4, "JWH2", 0, JW_UNSUPPORTED_FORMAT},
+        {4, "\x7f" "ELF", 0, JW_UNSUPPORTED_FORMAT},
+        {2, "PK", 0, JW_UNSUPPORTED_FORMAT},
+        {1, NULL, 0, JW_MALFORMED_CONTENT},
+        /* A well-formed JGD1 envelope claiming profile 6 is refused as a format,
+         * not parsed: the magic precedes the profile field. */
+        {34, "JGD1", JW_PROFILE_RAW_CARTRIDGE, JW_UNSUPPORTED_FORMAT},
+        /* Size precedes magic: an oversize JGD1-prefixed input is a limit. */
+        {(size_t)JW_CARTRIDGE_MAX_BYTES + 1u, "JGD1", 0, JW_LIMIT_EXCEEDED}
+    };
+    uint8_t *big = malloc((size_t)JW_CARTRIDGE_MAX_BYTES + 1u);
+    jw_machine *machine = NULL;
+    jw_config config = {JW_API_VERSION, JW_PROFILE_RAW_CARTRIDGE};
+    size_t i;
+
+    CHECK(big != NULL);
+    CHECK(jw_machine_create(&config, &machine) == JW_OK && machine != NULL);
+    for (i = 0; i < sizeof(rows)/sizeof(rows[0]); ++i) {
+        const int exact = rows[i].size <= 0x2004u;
+        uint8_t *image = exact ? calloc(1, rows[i].size ? rows[i].size : 1u) : big;
+        CHECK(image != NULL);
+        if (!exact) memset(image, 0, 4);
+        if (rows[i].magic) memcpy(image, rows[i].magic, strlen(rows[i].magic));
+        if (rows[i].profile_claim) put32(image + 8, rows[i].profile_claim);
+        if (jw_machine_load(machine, image, rows[i].size) != rows[i].expected) {
+            fprintf(stderr, "%s:%d: boundary row %u size %zu\n",
+                    __FILE__, __LINE__, (unsigned)i, rows[i].size);
+            if (exact) free(image);
+            free(big);
+            jw_machine_destroy(machine);
+            return 1;
+        }
+        if (exact) free(image);
+    }
+    free(big);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     jw_profile profile;
@@ -869,6 +929,7 @@ int main(int argc, char **argv)
         CHECK(jw_profile_query(1, NULL) == JW_INVALID_ARGUMENT);
         CHECK(strcmp(jw_status_string((jw_status)999), "unknown_status") == 0);
     }
+    CHECK(test_raw_cartridge_boundaries() == 0);
     CHECK(test_raw_cartridge_profile() == 0);
     CHECK(test_raw_cartridge_faults() == 0);
     CHECK(test_tom_profile_lifecycle() == 0);
