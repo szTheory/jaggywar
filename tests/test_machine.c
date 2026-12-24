@@ -634,6 +634,35 @@ static uint8_t *policy_entry_image(size_t *size)
     return image;
 }
 
+/* Shared preamble for the four policy-entry controls: create a profile-6
+ * machine, optionally override the descriptor's entry offset and initial stack
+ * (a zero argument leaves that field at its default), build the authored image,
+ * and load `load_size` bytes (zero loads the image's own size). On success *out
+ * owns the machine; on any failure the machine is destroyed and *out is NULL.
+ * The first failing status is returned, so a control can still tell its target
+ * refusal apart from an unrelated create/build/load failure. Each call creates a
+ * fresh machine, so no control's overrides leak into another. */
+static jw_status policy_control_load(uint32_t entry, uint32_t stack, size_t load_size, jw_machine **out)
+{
+    jw_config config = {JW_API_VERSION, JW_PROFILE_RAW_CARTRIDGE};
+    jw_machine *machine = NULL;
+    uint8_t *image;
+    size_t size = 0;
+    jw_status status;
+
+    *out = NULL;
+    if ((status = jw_machine_create(&config, &machine)) != JW_OK) return status;
+    if (entry) machine->cartridge_entry_offset = entry;
+    if (stack) machine->cartridge_initial_stack = stack;
+    image = policy_entry_image(&size);
+    if (!image) { jw_machine_destroy(machine); return JW_OUT_OF_MEMORY; }
+    status = jw_machine_load(machine, image, load_size ? load_size : size);
+    free(image);
+    if (status != JW_OK) { jw_machine_destroy(machine); return status; }
+    *out = machine;
+    return status;
+}
+
 static int test_raw_cartridge_profile(void)
 {
     static const uint16_t nops[] = {0x4e71, 0x4e71};
@@ -712,6 +741,13 @@ static int test_policy_entry_state(void)
      * the two-reset comparison would compare the buffer with itself. */
     CHECK(snapshot_machine(machine, &snapshot) == 0 && snapshot != NULL);
     CHECK(jw_machine_advance(machine, 2, &input, &result) == JW_OK && result.actual_steps == 2);
+    /* The two NOPs dirty no register and no RAM byte, so dirty them here. The
+     * snapshot still holds the zeroed policy entry; the reset below must clear
+     * these bytes back to it. A reset that skipped the D/A memsets or the RAM
+     * memset would now fail the same_machine comparison. */
+    machine->state.d[0] = UINT32_C(0xdeadbeef);
+    machine->state.a[0] = UINT32_C(0x1234);
+    machine->ram[7] = 0x5a;
     CHECK(jw_machine_reset(machine) == JW_OK);
     CHECK(jw_machine_reset(machine) == JW_OK);
     CHECK(same_machine(machine, snapshot));
@@ -1243,32 +1279,22 @@ int main(int argc, char **argv)
      * unrelated failure, so it prints a distinct line and exits 2. The machine is
      * destroyed before the exit so a leak detector cannot mask the code. */
     if (argc == 2 && strcmp(argv[1], "--expect-wrong-policy-entry") == 0) {
-        jw_config config = {JW_API_VERSION, JW_PROFILE_RAW_CARTRIDGE};
         jw_machine *machine = NULL;
-        uint8_t *image;
-        size_t size = 0;
         jw_status status;
         uint32_t pc;
-        if (jw_machine_create(&config, &machine) != JW_OK || machine == NULL) {
-            fprintf(stderr, "%s:%d: policy entry control could not create the machine\n", __FILE__, __LINE__);
+        status = policy_control_load(0x2004, 0, 0, &machine);   /* move the descriptor's value */
+        if (status != JW_OK) {
+            fprintf(stderr, "%s:%d: policy entry control could not distinguish: %s\n",
+                    __FILE__, __LINE__, jw_status_string(status));
             return 2;
         }
-        machine->cartridge_entry_offset = 0x2004;   /* move the descriptor's value */
-        image = policy_entry_image(&size);
-        if (image == NULL) {
-            fprintf(stderr, "%s:%d: policy entry control could not build the image\n", __FILE__, __LINE__);
-            jw_machine_destroy(machine);
-            return 2;
-        }
-        status = jw_machine_load(machine, image, size);
-        free(image);
         pc = machine->state.pc;
         jw_machine_destroy(machine);
-        if (status == JW_OK && pc == 0x802004) {
+        if (pc == 0x802004) {
             fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, "policy entry pc");
             return 1;
         }
-        if (status == JW_OK && pc == 0x802000) return 0;
+        if (pc == 0x802000) return 0;
         fprintf(stderr, "%s:%d: policy entry control could not distinguish: %s\n",
                 __FILE__, __LINE__, jw_status_string(status));
         return 2;
@@ -1277,32 +1303,22 @@ int main(int argc, char **argv)
      * $1000. With the stack honoured this exits 1 with the marker; a regression
      * that hard-codes $1FFFFC exits 0. */
     if (argc == 2 && strcmp(argv[1], "--expect-wrong-policy-stack") == 0) {
-        jw_config config = {JW_API_VERSION, JW_PROFILE_RAW_CARTRIDGE};
         jw_machine *machine = NULL;
-        uint8_t *image;
-        size_t size = 0;
         jw_status status;
         uint32_t sp;
-        if (jw_machine_create(&config, &machine) != JW_OK || machine == NULL) {
-            fprintf(stderr, "%s:%d: policy stack control could not create the machine\n", __FILE__, __LINE__);
+        status = policy_control_load(0, 0x1000, 0, &machine);   /* move the descriptor's value */
+        if (status != JW_OK) {
+            fprintf(stderr, "%s:%d: policy stack control could not distinguish: %s\n",
+                    __FILE__, __LINE__, jw_status_string(status));
             return 2;
         }
-        machine->cartridge_initial_stack = 0x1000;  /* move the descriptor's value */
-        image = policy_entry_image(&size);
-        if (image == NULL) {
-            fprintf(stderr, "%s:%d: policy stack control could not build the image\n", __FILE__, __LINE__);
-            jw_machine_destroy(machine);
-            return 2;
-        }
-        status = jw_machine_load(machine, image, size);
-        free(image);
         sp = machine->state.sp;
         jw_machine_destroy(machine);
-        if (status == JW_OK && sp == 0x1000) {
+        if (sp == 0x1000) {
             fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, "policy initial stack");
             return 1;
         }
-        if (status == JW_OK && sp == 0x1FFFFC) return 0;
+        if (sp == 0x1FFFFC) return 0;
         fprintf(stderr, "%s:%d: policy stack control could not distinguish: %s\n",
                 __FILE__, __LINE__, jw_status_string(status));
         return 2;
@@ -1312,30 +1328,15 @@ int main(int argc, char **argv)
      * $802006. A regression that fetches from file offset 0 runs the NOP there,
      * leaving D0 zero and PC at $802002, and this control exits 0. */
     if (argc == 2 && strcmp(argv[1], "--expect-wrong-policy-first-word") == 0) {
-        jw_config config = {JW_API_VERSION, JW_PROFILE_RAW_CARTRIDGE};
         jw_machine *machine = NULL;
         jw_input input = {{0, 0}};
         jw_advance_result result;
-        uint8_t *image;
-        size_t size = 0;
         jw_status status;
         uint32_t d0, pc;
-        if (jw_machine_create(&config, &machine) != JW_OK || machine == NULL) {
-            fprintf(stderr, "%s:%d: policy first-word control could not create the machine\n", __FILE__, __LINE__);
-            return 2;
-        }
-        image = policy_entry_image(&size);
-        if (image == NULL) {
-            fprintf(stderr, "%s:%d: policy first-word control could not build the image\n", __FILE__, __LINE__);
-            jw_machine_destroy(machine);
-            return 2;
-        }
-        status = jw_machine_load(machine, image, size);
-        free(image);
+        status = policy_control_load(0, 0, 0, &machine);
         if (status != JW_OK) {
             fprintf(stderr, "%s:%d: policy first-word control could not load: %s\n",
                     __FILE__, __LINE__, jw_status_string(status));
-            jw_machine_destroy(machine);
             return 2;
         }
         status = jw_machine_advance(machine, 1, &input, &result);
@@ -1355,24 +1356,13 @@ int main(int argc, char **argv)
      * bytes must be refused as JW_MALFORMED_CONTENT. A regression that clamps
      * instead of refusing accepts it and this control exits 0. */
     if (argc == 2 && strcmp(argv[1], "--expect-wrong-policy-refusal") == 0) {
-        jw_config config = {JW_API_VERSION, JW_PROFILE_RAW_CARTRIDGE};
         jw_machine *machine = NULL;
-        uint8_t *image;
-        size_t size = 0;
         jw_status status;
-        if (jw_machine_create(&config, &machine) != JW_OK || machine == NULL) {
-            fprintf(stderr, "%s:%d: policy refusal control could not create the machine\n", __FILE__, __LINE__);
-            return 2;
-        }
-        image = policy_entry_image(&size);
-        if (image == NULL) {
-            fprintf(stderr, "%s:%d: policy refusal control could not build the image\n", __FILE__, __LINE__);
-            jw_machine_destroy(machine);
-            return 2;
-        }
-        status = jw_machine_load(machine, image, 0x2001);
-        free(image);
-        jw_machine_destroy(machine);
+        /* One byte short of the entry offset plus the two-byte instruction: the
+         * entry at $2000 needs bytes through $2001, so a 0x2001-byte load must
+         * be refused rather than clamped. */
+        status = policy_control_load(0, 0, (size_t)0x2000 + 1u, &machine);
+        jw_machine_destroy(machine);   /* NULL on the expected refusal */
         if (status == JW_MALFORMED_CONTENT) {
             fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, "policy refusal status");
             return 1;
