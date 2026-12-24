@@ -354,11 +354,12 @@ int main(int argc, char **argv)
              "  profile 3: jaggywar-development-direct-load-320x240 (maximum video: 320x240)\n"
              "  profile 4: jaggywar-development-direct-load-exceptions (maximum video: 160x120)\n"
              "  profile 5: jaggywar-development-direct-load-tom (maximum video: 160x120)\n"
-             "usage: jaggywar-headless profile --profile {1|2|3|4|5}\n"
-             "       jaggywar-headless admit --profile {1|2|3|4|5} --content PATH\n"
+             "  profile 6: jaggywar-raw-cartridge-policy-boot (maximum video: 160x120; admits a raw big-endian cartridge image, no envelope)\n"
+             "usage: jaggywar-headless profile --profile {1|2|3|4|5|6}\n"
+             "       jaggywar-headless admit --profile {1|2|3|4|5|6} --content PATH\n"
              "       jaggywar-headless probe --profile 1 --content PATH --steps N\n"
-             "       jaggywar-headless run --profile {1|2|3|4|5} --content PATH --steps N --pad0 MASK --pad1 MASK [--observe ADDRESS:COUNT [--expect HEXBYTES]]\n"
-             "       jaggywar-headless capture --profile {1|2|3|4|5} --content PATH --steps N --pad0 MASK --pad1 MASK [--wav PATH] [--observe ADDRESS:COUNT [--expect HEXBYTES]]");
+             "       jaggywar-headless run --profile {1|2|3|4|5|6} --content PATH --steps N --pad0 MASK --pad1 MASK [--observe ADDRESS:COUNT [--expect HEXBYTES]]\n"
+             "       jaggywar-headless capture --profile {1|2|3|4|5|6} --content PATH --steps N --pad0 MASK --pad1 MASK [--wav PATH] [--observe ADDRESS:COUNT [--expect HEXBYTES]]");
         return 0;
     }
     if (((argc == 6 && !strcmp(argv[1], "admit")) ||
