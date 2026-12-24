@@ -61,6 +61,9 @@ void jw_flat_store(uint32_t address, uint8_t byte);
  * supply read-only cartridge bytes for instruction fetch and operand reads. */
 static inline int mem_extent(uint32_t address, uint32_t width)
 {
+    /* Width 0 is not a read: refuse it so a caller cannot validate zero bytes
+     * and then read four (IN-05). */
+    if (width == 0) return 0;
 #ifdef JW_TEST_FLAT_BUS
     return width == 1 || !(address & 1);
 #else
@@ -69,6 +72,7 @@ static inline int mem_extent(uint32_t address, uint32_t width)
 }
 static inline int mem_read_extent(const jw_machine *machine, uint32_t address, uint32_t width)
 {
+    if (width == 0) return 0;
 #ifdef JW_TEST_FLAT_BUS
     (void)machine;
     return mem_extent(address, width);
@@ -116,7 +120,9 @@ static inline uint32_t mem_read(const jw_machine *machine, uint32_t address, uin
         : (machine->handoff && address >= JW_HANDOFF_ROM_BASE)
             ? machine->handoff + machine->handoff_header_bytes + JW_ARENA_BYTES + (address - JW_HANDOFF_ROM_BASE)
             : machine->ram + address;
-    return width == 1 ? source[0] : width == 2 ? be16(source) : be32(source);
+    /* Widths other than 1, 2 and 4 read nothing, so a width-0 read cannot read
+     * four bytes past a zero-byte validation (IN-05). */
+    return width == 1 ? source[0] : width == 2 ? be16(source) : width == 4 ? be32(source) : 0;
 #endif
 }
 static inline void mem_write(jw_machine *machine, uint32_t address, uint32_t width, uint32_t value)

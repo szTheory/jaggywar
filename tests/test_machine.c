@@ -802,6 +802,21 @@ static int test_raw_cartridge_movem(void)
     return 0;
 }
 
+/* A zero width is not a read. mem_read_extent and mem_extent must refuse it so a
+ * caller cannot validate zero bytes and then read four (IN-05). */
+static int test_extent_width_zero(void)
+{
+    jw_machine *machine = NULL;
+    jw_config config = {JW_API_VERSION, JW_PROFILE_RAW_CARTRIDGE};
+    CHECK(jw_machine_create(&config, &machine) == JW_OK && machine != NULL);
+    CHECK(!mem_extent(0x1000, 0));
+    CHECK(!mem_read_extent(machine, 0x1000, 0));
+    CHECK(!mem_read_extent(machine, JW_CARTRIDGE_BASE, 0));
+    CHECK(mem_read_extent(machine, 0x1000, 2));
+    jw_machine_destroy(machine);
+    return 0;
+}
+
 /* Every refusal leaves the machine byte-identical, including the cartridge
  * area, proven against a deep snapshot. */
 static int test_raw_cartridge_refusal(void)
@@ -1171,6 +1186,7 @@ int main(int argc, char **argv)
     CHECK(test_raw_cartridge_profile() == 0);
     CHECK(test_raw_cartridge_faults() == 0);
     CHECK(test_raw_cartridge_movem() == 0);
+    CHECK(test_extent_width_zero() == 0);
     CHECK(test_profile_query_identity() == 0);
     CHECK(test_tom_profile_lifecycle() == 0);
     return test_profile_matching();
