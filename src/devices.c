@@ -395,7 +395,10 @@ static int render_field(jw_machine *machine,jw_advance_result *out)
     height=(uint32_t)((header>>14)&1023);data=(uint32_t)(header>>43)<<3;x=(uint32_t)(attrs&4095);
     if(profile->development) {
         const uint32_t field_pixels=profile->width*profile->height;
-        const int direct=attrs==profile->rgb16_attrs;
+        /* A zero table phrase means the shape is not offered, so a zero guest
+         * attribute phrase must not match the direct path either; profile 6
+         * offers no direct phrase and reports zero. */
+        const int direct=profile->rgb16_attrs && attrs==profile->rgb16_attrs;
         /* A zero table phrase means the shape is not offered, so a zero
          * guest attribute phrase must not match it. */
         const int indexed=profile->indexed_attrs && attrs==profile->indexed_attrs;
