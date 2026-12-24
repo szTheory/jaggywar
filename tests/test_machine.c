@@ -663,7 +663,7 @@ static int test_raw_cartridge_profile(void)
 static int test_policy_entry_state(void)
 {
     static const uint16_t nops[] = {0x4e71, 0x4e71};
-    jw_machine *machine = NULL;
+    jw_machine *machine = NULL, *snapshot = NULL;
     jw_config config = {JW_API_VERSION, JW_PROFILE_RAW_CARTRIDGE};
     jw_input input = {{0, 0}};
     jw_advance_result result;
@@ -687,17 +687,46 @@ static int test_policy_entry_state(void)
     /* jw_machine_read_ram caps a copy at 256 bytes, so read the array directly. */
     for (i = 0; i < 1024; ++i) CHECK(machine->ram[i] == 0);
 
+    /* Deep snapshot: a plain struct copy would alias the cartridge pointer, so
+     * the two-reset comparison would compare the buffer with itself. */
+    CHECK(snapshot_machine(machine, &snapshot) == 0 && snapshot != NULL);
     CHECK(jw_machine_advance(machine, 2, &input, &result) == JW_OK && result.actual_steps == 2);
     CHECK(jw_machine_reset(machine) == JW_OK);
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    CHECK(same_machine(machine, snapshot));
     CHECK(machine->state.pc == 0x802000 && machine->state.entry_address == 0x802000);
     CHECK(machine->state.sp == 0x1FFFFC && machine->state.initial_stack == 0x1FFFFC);
     CHECK(machine->state.sr == 0x2700);
+    CHECK(machine->state.d[0] == 0);
     for (i = 0; i < 8; ++i) CHECK(machine->state.d[i] == 0);
     for (i = 0; i < 7; ++i) CHECK(machine->state.a[i] == 0);
     CHECK(machine->state.inactive_sp == 0);
     CHECK(machine->handoff == NULL && machine->handoff_header_bytes == 0);
     for (i = 0; i < 1024; ++i) CHECK(machine->ram[i] == 0);
 
+    snapshot_free(snapshot);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* A machine that was never loaded reports no entry and invents none on reset;
+ * advance refuses with JW_NOT_READY rather than running from zero. */
+static int test_policy_entry_never_loaded(void)
+{
+    jw_machine *machine = NULL;
+    jw_config config = {JW_API_VERSION, JW_PROFILE_RAW_CARTRIDGE};
+    jw_input input = {{0, 0}};
+    jw_advance_result result;
+    jw_state state;
+
+    CHECK(jw_machine_create(&config, &machine) == JW_OK && machine != NULL);
+    CHECK(machine->cartridge_bytes == 0);
+    CHECK(jw_machine_inspect(machine, &state) == JW_OK);
+    CHECK(state.content == JW_EMPTY && state.pc == 0 && state.sp == 0 && state.sr == 0);
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    CHECK(machine->state.pc == 0 && machine->state.sp == 0 && machine->state.sr == 0);
+    CHECK(jw_machine_advance(machine, 1, &input, &result) == JW_NOT_READY &&
+          result.stop_reason == JW_STOP_NOT_READY);
     jw_machine_destroy(machine);
     return 0;
 }
@@ -1243,6 +1272,7 @@ int main(int argc, char **argv)
     CHECK(test_raw_cartridge_refusal() == 0);
     CHECK(test_raw_cartridge_profile() == 0);
     CHECK(test_policy_entry_state() == 0);
+    CHECK(test_policy_entry_never_loaded() == 0);
     CHECK(test_raw_cartridge_faults() == 0);
     CHECK(test_raw_cartridge_movem() == 0);
     CHECK(test_extent_width_zero() == 0);
