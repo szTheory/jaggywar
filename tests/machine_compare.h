@@ -60,7 +60,14 @@ static int same_machine(const jw_machine *a, const jw_machine *b)
         !memcmp(&a->gpu, &b->gpu, sizeof(a->gpu)) &&
         !memcmp(a->eeprom_cells, b->eeprom_cells, sizeof(a->eeprom_cells)) &&
         !memcmp(a->ram, b->ram, sizeof(a->ram)) &&
-        !memcmp(a->payload, b->payload, sizeof(a->payload));
+        !memcmp(a->payload, b->payload, sizeof(a->payload)) &&
+        /* The cartridge pointer aliases, so the byte-identity evidence depends
+         * on a deep snapshot on the other side; a shallow copy would compare
+         * this buffer with itself. */
+        a->cartridge_bytes == b->cartridge_bytes &&
+        ((a->cartridge == NULL) == (b->cartridge == NULL)) &&
+        (!a->cartridge || !b->cartridge ||
+         !memcmp(a->cartridge, b->cartridge, a->cartridge_bytes));
 }
 
 #endif

@@ -294,6 +294,16 @@ if(NOT result STREQUAL "1" OR NOT errors MATCHES "profile.profile_id == 2")
   message(FATAL_ERROR "Wrong semantic expectation was not detected: ${result}\n${output}${errors}")
 endif()
 
+# Deep refusal evidence: a flipped cartridge byte must be caught by the deep
+# comparison, so this control exits 1 with the same_machine line. A shallow
+# comparison would let it pass and this block fails.
+execute_process(COMMAND "${JW_TEST_MACHINE}" --expect-wrong-cartridge RESULT_VARIABLE result
+  OUTPUT_VARIABLE output ERROR_VARIABLE errors TIMEOUT 5)
+file(WRITE "${JW_TEST_DIR}/wrong-cartridge.log" "${output}${errors}")
+if(NOT result STREQUAL "1" OR NOT errors MATCHES "same_machine")
+  message(FATAL_ERROR "Cartridge mutation was not detected: ${result}\n${output}${errors}")
+endif()
+
 # Exercise CTest itself without recursively running the canonical build.
 set(positive "${JW_TEST_DIR}/positive")
 set(negative "${JW_TEST_DIR}/negative")

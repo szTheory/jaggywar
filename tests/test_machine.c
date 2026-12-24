@@ -9,10 +9,44 @@
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); return 1; } } while (0)
 
 static int fail_next_allocation;
+/* Fail the Nth later jw_test_allocate call: -1 disables the seam, 0 fails now
+ * and disables, a positive value decrements. Profile-6 create makes two
+ * allocations, so the single-shot flag above cannot reach the cartridge one. */
+static int fail_allocation_after = -1;
 void *jw_test_allocate(size_t size)
 {
     if (fail_next_allocation) { fail_next_allocation = 0; return NULL; }
+    if (fail_allocation_after >= 0) {
+        if (fail_allocation_after == 0) { fail_allocation_after = -1; return NULL; }
+        fail_allocation_after -= 1;
+    }
     return calloc(1, size);
+}
+
+/* Deep snapshot: a plain struct copy would alias the cartridge pointer, so the
+ * bytes are copied into a fresh buffer of the same capacity. */
+static int snapshot_machine(const jw_machine *machine, jw_machine **out)
+{
+    jw_machine *copy;
+    *out = NULL;
+    if (!machine) return 1;
+    copy = malloc(sizeof(*copy));
+    if (!copy) return 1;
+    memcpy(copy, machine, sizeof(*copy));
+    copy->cartridge = NULL;
+    if (machine->cartridge) {
+        const uint32_t capacity = machine->cartridge_capacity ? machine->cartridge_capacity : 1u;
+        copy->cartridge = malloc(capacity);
+        if (!copy->cartridge) { free(copy); return 1; }
+        memcpy(copy->cartridge, machine->cartridge, capacity);
+    }
+    *out = copy;
+    return 0;
+}
+static void snapshot_free(jw_machine *snapshot)
+{
+    if (snapshot) free(snapshot->cartridge);
+    free(snapshot);
 }
 
 static void put16(uint8_t *p, uint32_t n)
@@ -713,6 +747,50 @@ static int test_raw_cartridge_faults(void)
     return 0;
 }
 
+/* Every refusal leaves the machine byte-identical, including the cartridge
+ * area, proven against a deep snapshot. */
+static int test_raw_cartridge_refusal(void)
+{
+    static const uint16_t nops[] = {0x4e71, 0x4e71};
+    jw_machine *machine = NULL, *snapshot = NULL;
+    jw_config config = {JW_API_VERSION, JW_PROFILE_RAW_CARTRIDGE};
+    uint8_t *image, *oversize, *short_image;
+    const size_t size = 0x2004;
+
+    CHECK(jw_machine_create(&config, &machine) == JW_OK && machine != NULL);
+    image = raw_image(size, 0, nops, 2);
+    CHECK(image != NULL);
+    put16(image + 0x2000, 0x4e71);
+    put16(image + 0x2002, 0x4e71);
+    CHECK(jw_machine_load(machine, image, size) == JW_OK);
+    free(image);
+    CHECK(machine->state.entry_address == 0x802000 && machine->state.initial_stack == 0x1FFFFC);
+    CHECK(snapshot_machine(machine, &snapshot) == 0 && snapshot != NULL);
+
+    oversize = calloc(1, (size_t)JW_CARTRIDGE_MAX_BYTES + 1u);
+    CHECK(oversize != NULL);
+    CHECK(jw_machine_load(machine, oversize, (size_t)JW_CARTRIDGE_MAX_BYTES + 1u) == JW_LIMIT_EXCEEDED);
+    CHECK(same_machine(machine, snapshot));
+    CHECK(jw_machine_load(machine, (const uint8_t *)"JGD1", 4) == JW_UNSUPPORTED_FORMAT);
+    CHECK(same_machine(machine, snapshot));
+    short_image = calloc(1, 0x2000);
+    CHECK(short_image != NULL);
+    CHECK(jw_machine_load(machine, short_image, 0x2000) == JW_MALFORMED_CONTENT);
+    CHECK(same_machine(machine, snapshot));
+    free(short_image);
+    free(oversize);
+
+    /* The refused loads left the prior entry and stack intact, so a following
+     * reset still starts where the admitted image said. */
+    CHECK(machine->state.entry_address == 0x802000 && machine->state.initial_stack == 0x1FFFFC);
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    CHECK(machine->state.pc == 0x802000 && machine->state.sp == 0x1FFFFC);
+
+    snapshot_free(snapshot);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
 /* Exact admission boundaries and the size-then-magic precedence. Small cases
  * use an exactly sized buffer so a magic check that reads past the supplied
  * length is an out-of-bounds read under the sanitizer legs. */
@@ -823,12 +901,41 @@ int main(int argc, char **argv)
         CHECK(fclose(file) == 0);
         return 0;
     }
-    if (argc != 1 && !(argc == 2 && !strcmp(argv[1], "--expect-wrong"))) return 2;
+    if (argc != 1 && !(argc == 2 && (!strcmp(argv[1], "--expect-wrong") ||
+                                     !strcmp(argv[1], "--expect-wrong-cartridge")))) return 2;
     CHECK(jw_profile_query(1, &profile) == JW_OK);
     CHECK(profile.profile_id == 1);
     CHECK(strcmp(profile.name, "jaggywar-diagnostic-ntsc") == 0);
     if (argc == 2 && strcmp(argv[1], "--expect-wrong") == 0) {
         CHECK(profile.profile_id == 2);
+    }
+    if (argc == 2 && strcmp(argv[1], "--expect-wrong-cartridge") == 0) {
+        static const uint16_t nops[] = {0x4e71, 0x4e71};
+        jw_config config = {JW_API_VERSION, JW_PROFILE_RAW_CARTRIDGE};
+        jw_machine *machine = NULL, *snapshot = NULL;
+        uint8_t *image;
+        int detected;
+        CHECK(jw_machine_create(&config, &machine) == JW_OK && machine != NULL);
+        image = raw_image(0x2004, 0, nops, 2);
+        CHECK(image != NULL);
+        put16(image + 0x2000, 0x4e71);
+        put16(image + 0x2002, 0x4e71);
+        CHECK(jw_machine_load(machine, image, 0x2004) == JW_OK);
+        free(image);
+        CHECK(snapshot_machine(machine, &snapshot) == 0 && snapshot != NULL);
+        machine->cartridge[0x10] ^= 0xff;
+        detected = !same_machine(machine, snapshot);
+        snapshot_free(snapshot);
+        jw_machine_destroy(machine);
+        /* Deliberately failing control: the deep comparison must detect the
+         * flipped cartridge byte. A shallow compare returns 0 here, lets this
+         * control pass, and TestVerification treats that as the failure. The
+         * resources are freed first so a leak detector cannot mask the exit. */
+        if (detected) {
+            fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, "same_machine(machine, snapshot)");
+            return 1;
+        }
+        return 0;
     }
     CHECK(profile.arena_bytes == 2097152);
     CHECK(profile.max_content_bytes == 65568);
@@ -929,7 +1036,19 @@ int main(int argc, char **argv)
         CHECK(jw_profile_query(1, NULL) == JW_INVALID_ARGUMENT);
         CHECK(strcmp(jw_status_string((jw_status)999), "unknown_status") == 0);
     }
+    {
+        jw_config config = {JW_API_VERSION, JW_PROFILE_RAW_CARTRIDGE};
+        jw_machine *machine = NULL;
+        /* The instance allocation succeeds, then the cartridge allocation fails. */
+        fail_allocation_after = 1;
+        CHECK(jw_machine_create(&config, &machine) == JW_OUT_OF_MEMORY);
+        CHECK(machine == NULL);
+        fail_allocation_after = -1;
+        CHECK(jw_machine_create(&config, &machine) == JW_OK && machine != NULL);
+        jw_machine_destroy(machine);
+    }
     CHECK(test_raw_cartridge_boundaries() == 0);
+    CHECK(test_raw_cartridge_refusal() == 0);
     CHECK(test_raw_cartridge_profile() == 0);
     CHECK(test_raw_cartridge_faults() == 0);
     CHECK(test_tom_profile_lifecycle() == 0);
