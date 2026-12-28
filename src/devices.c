@@ -48,7 +48,7 @@ void jw_devices_reset(jw_machine *machine)
 
 static int vi_value_valid(const jw_devices *devices,uint32_t value)
 {
-    const uint16_t period=devices->tom_timing[JW_TOM_VP];
+    const uint32_t period=devices->tom_timing[JW_TOM_VP];
     return value<=(period ? period : 0x7ffu) && (value&1u);
 }
 

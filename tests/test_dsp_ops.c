@@ -2049,7 +2049,7 @@ static int split_calls(void)
 static int cleared_state(int reload)
 {
     static guest g;
-    static const jw_risc zero;
+    static const jw_risc zero = {0};
     jw_machine *fresh = create(), *machine = create();
     int found = 0;
     CHECK(fresh && machine);

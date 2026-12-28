@@ -1035,7 +1035,7 @@ static int latch_across_serial_writes(void)
 static int restart_reset_and_load(void)
 {
     static guest g;
-    static const jw_risc zero;
+    static const jw_risc zero = {0};
     uint32_t registers[32];
     jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
     build_polling(&g);
@@ -1560,7 +1560,7 @@ static int entry_after_group(void)
 /* The step of pair 40, counted from the SMODE write: ceil(1280*40/9). */
 #define TONE_END 5689u
 
-static const uint32_t silence[16];
+static const uint32_t silence[16] = {0};
 
 /* The program as a direct-load guest. Returns the number of 68000 instructions
  * up to and including the SMODE write. */
@@ -1919,7 +1919,7 @@ static int cleared_from(unsigned kind, int reload)
 {
     static guest g;
     static stream fresh_out, out;
-    static const jw_risc zero;
+    static const jw_risc zero = {0};
     jw_machine *fresh = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
     jw_machine *machine = create(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM);
     const uint32_t start = build_tone(&g, 0, dsp_tone_left, dsp_tone_right);

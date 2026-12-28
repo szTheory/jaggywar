@@ -24,7 +24,7 @@ static uint32_t object_link(uint64_t header)
     return (uint32_t)((header >> 24) & 0x7ffffu) << 3;
 }
 
-static int horizontal_clock(const jw_devices *devices, uint16_t value)
+static int horizontal_clock(const jw_devices *devices, uint32_t value)
 {
     return (value & 0x3ffu) + ((value & 0x400u) ? devices->tom_timing[JW_TOM_HP] + 1 : 0);
 }
