@@ -1,18 +1,20 @@
 # Experimental native contract
 
-Jaggywar provides five experimental software profiles through API version 3: a
+Jaggywar provides six experimental software profiles through API version 3: a
 diagnostic fixture, two authored direct-load guest profiles at 160×120 and
 320×240, a development profile at 160×120 that adds guest-visible exceptions,
-and a time-base profile (profile 5) that adds exceptions, fixed synthetic raw video
-and the JERRY DSP. All execute the declared partial 68000, and profile 5 also runs
+a time-base profile (profile 5) that adds exceptions, fixed synthetic raw video
+and the JERRY DSP, and a raw cartridge policy boot (profile 6) that admits one
+raw big-endian cartridge image. All execute the declared partial 68000, and profile 5 also runs
 the [DSP](#profile-5-dsp) and the [GPU](#profile-5-gpu). None boots firmware. Selected OP video and
-JERRY serial raw audio are available where queried. The diagnostic profile's NTSC-oriented
+JERRY serial raw audio are available where queried, except that profile 6 reports no
+object-list video. The diagnostic profile's NTSC-oriented
 name is a development target, not board, clock, raster or retail compatibility
 evidence. No stable ABI is selected. The project is licensed under Apache-2.0. The [support page](supported.md)
 states what is and is not supported.
 
 Use the installed `jaggywar/jaggywar.h` with the static `jaggywar` library.
-`jw_config` must specify `JW_API_VERSION` (3) and profile 1, 2, 3, 4 or 5.
+`jw_config` must specify `JW_API_VERSION` (3) and profile 1, 2, 3, 4, 5 or 6.
 API versions 1, 2 and unknown values are refused at create: they return `JW_UNSUPPORTED` and clear the machine
 output to NULL. Config is borrowed for creation and never retained. All objects and byte spans must be live, sized
 and readable/writable as appropriate; output storage must not alias input spans,
@@ -32,18 +34,25 @@ payload limit 65,536 bytes, envelope limit 65,568 bytes and request limit 1,000,
 diagnostic scheduler steps. These software bounds do not establish a physical
 Jaguar memory map or cycle rate. One committed step handles an eligible interrupt,
 one supported instruction, or one stopped idle tick, then advances virtual devices.
-The queried `allocation_bytes` is the exact `sizeof` instance: one zeroed allocation
-containing the fixed arena, retained payload, metadata and fixed controller, palette,
-pixel, sample and frame-period storage. Load will allocate no additional memory.
+The queried `allocation_bytes` is the exact `sizeof` instance for profiles 1 to
+5: one zeroed allocation containing the fixed arena, retained payload, metadata
+and fixed controller, palette, pixel, sample and frame-period storage. Load will
+allocate no additional memory. Profile 6, the raw cartridge policy boot, reports
+`sizeof` plus a second 2 MiB allocation for the admitted cartridge image, so its
+`allocation_bytes` is the total of two allocations; it reports
+`max_content_bytes` 2 MiB, `max_payload_bytes` 0, and no media or snapshots.
 No content is bundled. Execution is available. Logical pads latch only on committed
-work. Selected OP video and serial audio are available.
+work. Serial audio is available. Profile 6 offers no object-list video:
+`video_available` is 0 and both maximum video dimensions are 0, because its
+descriptor accepts no attribute phrase; a guest that enables VMODE cannot produce
+a field, and the object-list render faults.
 It has no persistent media. Snapshots are unavailable on every profile.
 
 Profile 2 is `jaggywar-development-direct-load`. It uses the same currently
 implemented arena, payload, envelope and work bounds, logical input and selected
-video/audio capability. Profiles 1 to 4 have no persistent media. Profile 2 returns
+video/audio capability. Profiles 1 to 4 and 6 have no persistent media. Profile 2 returns
 `JW_STOP_OUTPUT` after the first complete field or stereo pair, after the entire
-committed PIT → video → serial tick. Profiles 3 and 4 follow the same rule. Each result contains at most one field and
+committed PIT → video → serial tick. Profiles 3, 4 and 6 follow the same rule. Each result contains at most one field and
 one pair; simultaneous events order video before audio. A same-tick fault takes
 precedence over output: a video fault prevents serial work that tick, while a
 serial fault retains any completed field. Even at the exact budget boundary,
@@ -55,7 +64,7 @@ zero/refused work produces no output and preserves input and backing storage.
 Profile 1 keeps latest-field and accumulated-pair behavior. Profile1 reports
 16×2 pixels. Profile 2 reports 160×120 with a bounded unscaled indexed or
 RGB16 bitmap followed by a silent STOP4. Profile 3 reports 320×240. Every
-instance of every profile holds the same 76800-pixel backing storage; read
+instance of every profile holds the same 84480-pixel backing storage; read
 `allocation_bytes` from the query and assume no particular number. These are maximum
 currently implemented output, not a retail raster or a promise that every guest
 produces a field. Profiles 2, 3 and 4 admit only a matching JGD1 envelope; none
@@ -64,7 +73,7 @@ toolchain rebuild, semantic checkpoint and separate provenance are documented
 in the [development guest guide](development-guest.md).
 
 The public state exposes `a[0..6]` for A0–A6, initialized and reset to zero.
-Supported profile-2, profile-3 and profile-4 address-register instructions update these slots. The
+Supported profile-2, profile-3, profile-4 and profile-6 address-register instructions update these slots. The
 existing `sp` field is the sole representation of A7, with no duplicate slot.
 
 ## 320×240 profile
@@ -300,7 +309,7 @@ instruction set, described under [Profile 5 DSP](#profile-5-dsp).
 | HP `0xF0002E`, VP `0xF0003E` | No guest read or write | Fixed encodings 79 and 239. Attempts to access them fault. |
 | VI `0xF0004E` | 16-bit write only while disabled | Accept odd values 1 through 239. Zero, even, out-of-range, wrong-width and enabled-timebase writes fault before commit. Zero is the private unset sentinel. |
 | Palette `0xF00400`–`0xF007FE` | 16-bit read/write; 32-bit write split into two word writes | A 32-bit write at an even address through `0xF007FC` stores the high word at the base and the low word at the next entry; byte, odd-address and past-the-last-word writes fault before commit. The 256 entries are mirrored through the range. |
-| INT1 `0xF000E0` | 16-bit read/write | Profile 5 accepts mask `0x0D0D`. Reads report pending VI (bit 0), object (bit 2) and PIT (bit 3), independent of their enable bits. Writes replace VI/object/PIT enables in bits 0/2/3 and acknowledge only VI/object/PIT with bits 8/10/11. Other widths and reserved bits fault before commit. Profiles 1–4 retain mask `0x0C0C`. |
+| INT1 `0xF000E0` | 16-bit read/write | Profile 5 accepts mask `0x0D0D`. Reads report pending VI (bit 0), object (bit 2) and PIT (bit 3), independent of their enable bits. Writes replace VI/object/PIT enables in bits 0/2/3 and acknowledge only VI/object/PIT with bits 8/10/11. Other widths and reserved bits fault before commit. Profiles 1–4 and 6 retain mask `0x0C0C`. |
 | INT2 `0xF000E2` | 16-bit write only | A word write sets the existing `priority_restored` bookkeeping flag; vector-64 entry clears it. Reads and other widths fault. This does not model physical interrupt arbitration or resume stalls. |
 | Display-window registers | No guest read or write | Fixed profile parameters; writes fault. HBB/HBE=144/16, HDB1/HDB2/HDE=32/32/128 output clocks; VBB/VBE=230/10 and VDB/VDE=16/224 half-lines. |
 | OLP `0xF00020` | 32-bit write, word swapped | With a handoff, while the CRY beam runs: any phrase-aligned address (TRM rev. 8 "OLP"); the list may be built afterwards. A line that then finds OLP outside RAM follows the [empty-line policy](#olp-outside-ram-on-the-handoff). Otherwise, with or without a handoff: only while video is disabled, a 16-byte aligned address with room for a 24-byte list. |
@@ -480,7 +489,7 @@ Profile 5 runs the JERRY DSP instruction set. A guest writes a program
 into DSP local RAM and starts it. The program may stop itself after leaving
 results for the guest to copy to main RAM, or keep running and produce sound
 from the [sound interrupt](#sound-interrupt). This works with or without a cartridge handoff. Profiles 1
-to 4 cannot start the DSP.
+to 4 and 6 cannot start the DSP.
 
 | Profile 5 behavior | API 2 | API 3 |
 |---|---|---|
@@ -492,7 +501,7 @@ to 4 cannot start the DSP.
 | Execution | none | the instructions below |
 
 Within API 3, the sound interrupt changed these profile 5 behaviors. Profiles 1
-to 4 keep the earlier channel order and transmit width.
+to 4 and 6 keep the earlier channel order and transmit width.
 
 | Profile 5 behavior | Before | Now |
 |---|---|---|
@@ -917,8 +926,8 @@ the stop), `NOP` and `MOVE PC`. Every other opcode faults
 fault record. A guest writes a program into GPU local RAM, sets `G_END`, a zero
 `G_FLAGS` and a fresh `G_PC`, then writes 1 to `G_CTRL`. The GPU runs before the DSP in the fixed tick and may
 stop itself by storing 0 to `G_CTRL`. Results are read from main RAM. This works
-with or without a cartridge handoff. Profiles 1 to 4 cannot start the GPU.
-Profiles 2 to 4 accept and discard a zero `G_CTRL` write as before; profile 1
+with or without a cartridge handoff. Profiles 1 to 4 and 6 cannot start the GPU.
+Profiles 2 to 4 and 6 accept and discard a zero `G_CTRL` write as before; profile 1
 faults on it.
 
 The GPU manual pages were not re-read while this table was written. A row that
@@ -1069,6 +1078,69 @@ There is no call to inspect GPU registers: a guest copies its results to main
 RAM, where `jw_machine_read_ram` can read them. `tests/test_gpu_ops.c`,
 `tests/test_gpu.c` and `tests/test_risc_seam.c` cover this section.
 
+## Profile 6 policy boot
+
+Select profile 6 with `JW_PROFILE_RAW_CARTRIDGE` or the headless `--profile 6`
+route. `jw_profile_query` returns the name `jaggywar-raw-cartridge-policy-boot`.
+It is a policy boot: the emulator chooses the entry state and executes no boot
+ROM.
+
+### Admission
+
+`jw_machine_load` takes one
+raw cartridge image of up to 2 MiB
+in big-endian byte order, with no envelope. It applies these checks in order,
+before any mutation:
+
+1. NULL machine or data: `invalid_argument`.
+2. Size above the queried `max_content_bytes`: `limit_exceeded`, without reading
+   the data.
+3. A JGD1, JWH1, JWH2, ELF or ZIP (`PK`) magic: `unsupported_format`.
+4. Shorter than the entry offset (`$2000`) plus one word: `malformed_content`.
+
+A refusal changes nothing. An accepted load copies the image into storage the
+instance allocated at create, then resets the machine. The caller's bytes may be
+changed or released after the call, and must not overlap the instance.
+
+### Cartridge map
+
+The image is mapped read-only at `$800000`. Instruction fetches and operand
+reads succeed inside the admitted length, except that RTS and RTE pop from RAM
+only, and a word or long access must be even. Otherwise, a read past the
+admitted length, or an instruction's write to the image, faults
+`JW_FAULT_ADDRESS`. An exception or interrupt that cannot push its frame or
+fetch its handler faults `JW_FAULT_EXCEPTION_DELIVERY` instead.
+
+### Entry state
+
+Load and reset install PC `$802000`, supervisor stack pointer `$1FFFFC` and SR
+`$2700`. D0-D7, A0-A6 and the user stack pointer are zero, RAM is cleared (so the
+vector table is zeroed), devices hold their reset defaults, the synthetic PIT is
+present and there is no handoff. The
+[policy boot contract](policy-boot.md#the-policy-entry-state) labels each value
+and names the rejected alternative.
+
+The partial 68000 decodes the set that profile 4 accepts, with its exceptions and
+user mode. Exception and interrupt frames are pushed to and popped from RAM,
+while a handler or a return address may be in RAM or in the image. No profile 5
+path is present: no TOM time base, DSP, GPU, cartridge EEPROM or group-0
+address-error frame.
+
+### Query
+
+`jw_profile_query` reports `max_content_bytes` 2 MiB, `max_payload_bytes` 0 and
+an `allocation_bytes` that totals the machine and its 2 MiB cartridge buffer.
+Admission, execution, input and audio are available. `video_available` and both
+maximum video dimensions are 0, and there are no media or snapshots.
+
+### Not claimed
+
+Profile 6 does not claim retail boot, firmware, the console's startup handover,
+object-list video, persistent media, snapshots, JGD1, JWH, ELF or ZIP content,
+an SDL host or libretro route, or any title, playable or compatibility result.
+The private probe ended as insufficient evidence; see the
+[probe report](policy-boot-probe.md).
+
 ## Operation postconditions
 
 | Operation | Success | Refusal/failure |
@@ -1101,8 +1173,9 @@ testing retain the project owner's existing decision boundaries.
 A diagnostic scheduler step is a project-defined unit, not a CPU cycle, Jaguar
 clock, frame or wall-time interval. Each step commits an eligible IRQ entry,
 otherwise one instruction, or while stopped an idle tick when a configured TOM
-timer (`pit0 != 0`), active video or serial-audio mode or a running DSP can progress,
-runs a running [profile 5 DSP](#profile-5-dsp) and then advances virtual devices by one tick. Timer progress does not require its interrupt source
+timer (`pit0 != 0`), active video or serial-audio mode or a running GPU or DSP can
+progress, runs a running [profile 5 GPU](#profile-5-gpu), then a running
+[profile 5 DSP](#profile-5-dsp), and then advances virtual devices by one tick. Timer progress does not require its interrupt source
 to be enabled. STOP returns WAITING only when another step is requested and there
 is no eligible interrupt and none of those devices can progress.
 Reaching the requested bound reports BUDGET. Loaded zero-work always returns NO_WORK, even at
@@ -1110,23 +1183,24 @@ a counter limit or after a guest fault. Whole-request headroom is conservatively
 reserved in every cumulative counter before execution: insufficient headroom is
 LIMIT_EXCEEDED with no mutation. Counters never wrap.
 
-D0–D7 start zero, SR is 0x2700, PC/SP come from the direct-load envelope. Supported
+D0–D7 start zero, SR is 0x2700, PC/SP come from the direct-load envelope; profile 6
+installs its [policy entry values](#profile-6-policy-boot) instead. Supported
 forms are NOP, MOVEQ, MOVE.W/L immediate to abs.l, MOVE.W/L abs.l to Dn, MOVE.L Dn
 to abs.l, ADDQ.W/L Dn, CMPI.W/L Dn, BRA/BNE byte/word and supervisor STOP. No other
 addressing modes or instructions are implied. RTE and the selected TOM timer IRQ are available; see the
-[precise register/frame/tick policy](diagnostic.md#tom-timer-interrupt-and-return-variant). Status must remain supervisor, non-trace.
+[precise register/frame/tick policy](diagnostic.md#tom-timer-interrupt-and-return-variant). Status must remain non-trace, and supervisor on profiles 1 to 3.
 In profiles 2 and 3, STOP and MOVE to SR ignore the unused SR bits and store
 them as zero, as the 68000 does; a value that sets T or clears S faults with
 `JW_FAULT_STATUS`. The diagnostic profile still faults on unused SR bits in
 STOP. RTE refuses a restored value with T or an unused bit in every profile, and
-with a clear S in profiles 1 to 3. Profile 4 has a user mode, so a clear S is
-valid there and T still faults. Architectural semantics follow the linked
+with a clear S in profiles 1 to 3. Profiles 4, 5 and 6 have a user mode, so a
+clear S is valid there and T still faults. Architectural semantics follow the linked
 [Motorola reference](https://www.nxp.com/docs/en/reference-manual/M68000PRM.pdf).
 
 Profiles 2 and 3 implement a partial 68000. In addition to the forms above they
 accept exactly the forms below, and every other encoding faults with
 `JW_FAULT_UNSUPPORTED_OPCODE`. Profile 4 accepts the same forms and, in the last
-eight lines of the list (from `trap`), the forms only it takes; there the
+eight lines of the list (from `trap`), the forms profiles 2 and 3 do not take; there the
 encodings that are illegal, line-A or line-F raise exceptions instead of faulting
 (see [Profile 4](#profile-4-guest-visible-exceptions)). The list is generated by
 `jw-test-opcode-classes --statement forms` from the tables the decoder is checked
@@ -1583,14 +1657,14 @@ instruction semantics. They are not hardware, prefetch or bus-timing evidence.
 Separate hand-derived vectors from the Motorola manual cover each listed
 instruction and addressing-mode pair and the refusal cases.
 
-On profiles 1 to 4, instruction and word/long accesses are explicit big-endian RAM accesses, even aligned and completely inside 0..0x1fffff; an odd word or long RAM data access faults with `JW_FAULT_ADDRESS`. Profile 5 delivers the group-0 vector-3 frame for an odd width>1 RAM data access; an odd instruction fetch, an out-of-RAM even access and an odd device or ROM access keep `JW_FAULT_ADDRESS`. Addresses above the 24-bit space are rejected, not masked.
+On profiles 1 to 4 and 6, instruction and word/long accesses are explicit big-endian RAM accesses, even aligned and completely inside 0..0x1fffff; an odd word or long RAM data access faults with `JW_FAULT_ADDRESS`. Profile 6 also fetches instructions and reads operands from its [cartridge image](#profile-6-policy-boot), under the same alignment rule; RTS and RTE still pop from RAM only. Profile 5 delivers the group-0 vector-3 frame for an odd width>1 RAM data access; an odd instruction fetch, an out-of-RAM even access and an odd device or ROM access keep `JW_FAULT_ADDRESS`. Addresses above the 24-bit space are rejected, not masked.
 Selected TOM timer/interrupt, controller, OP video and serial-audio registers
 are additionally mapped; the controller pair also accepts one aligned long read.
-Profiles 2, 3 and 4 also accept a 16-bit write of any value
+Profiles 2, 3, 4 and 6 also accept a 16-bit write of any value
 to 0xF00058 (BG) and a 32-bit write of zero to 0xF02114 (G_CTRL) and 0xF1A114
 (D_CTRL). The values are discarded. Other widths and values, reads and the
 diagnostic profile fault, and no background color or GPU behavior is modeled; on
-profiles 1 to 4 no DSP behavior is either. Profile 5 accepts the BG write in the
+profiles 1 to 4 and 6 no DSP behavior is either. Profile 5 accepts the BG write in the
 same way. Profile 5 accepts any 32-bit `G_CTRL` write while the GPU is stopped,
 with the documented control bits stored and read back, and a zero long write
 while the GPU runs, which stops it; a nonzero running write faults. Its D_CTRL is
@@ -1740,7 +1814,7 @@ promise exists for them. Every instance, empty or loaded, returns
 
 Every profile 5 (`JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM`) machine has the
 EEPROM, whether it was loaded from a JGD1 image or from a cartridge handoff, the
-internal diagnostic path. Profiles 1 to 4 have none. The
+internal diagnostic path. Profiles 1 to 4 and 6 have none. The
 part identity (NM93C13/C14) and the console wiring come from the public notes
 named under the table, not from an inspection of a board. Busy lasts a fixed
 number of software ticks and makes no hardware timing claim. The 128 bytes
@@ -1759,7 +1833,7 @@ output.
 | EE-W3 | A word read or write of `$F15000` is a pulse; the read returns 0. | M, T; the value 0 follows M, kept as policy |
 | EE-W4 | Bit 0 of a word read of `$F14000` is DO, and 1 also means ready, whatever the joystick output enable holds. | J, M, T; independence of the enable is policy |
 | EE-W5 | A byte or longword access to a strobe, or any access to another address in `$F14800`-`$F15FFF`, is a fault. | Policy |
-| EE-W6 | Only profile 5 machines have the EEPROM, direct-loaded or handoff-loaded. On profiles 1 to 4, accesses to `$F14800` and `$F15000` fault and bit 0 of `$F14000` reads 1. | Policy |
+| EE-W6 | Only profile 5 machines have the EEPROM, direct-loaded or handoff-loaded. On profiles 1 to 4 and 6, accesses to `$F14800` and `$F15000` fault and bit 0 of `$F14000` reads 1. | Policy |
 | EE-W7 | Only these accesses reach a strobe: a MOVE to memory, the memory source of MOVE and of the `<ea>`-to-register forms (MOVE to CCR or SR and CHK included), and the operand of TST or CMPI. Any other form that accesses memory requires RAM and faults on a strobe, among them CLR, Scc, MOVE from SR, MOVEM and the read-modify-write forms. | Policy |
 | EE-C1 | The memory is 64 words of 16 bits. | D |
 | EE-C2 | A command is a start bit of 1, two opcode bits and six address bits, most significant first. | D |
@@ -1791,7 +1865,7 @@ output.
 | EE-M2 | Import replaces all 64 words at once and changes nothing else, including serial phase, write enable and busy time. | Policy |
 | EE-M3 | Import and export are accepted while busy, mid-command and after a guest fault; busy time continues; a READ in progress finishes with the word it latched on the ninth clock; an armed command still programs on its pulse, over the imported words; export during busy already holds the new data (see EE-L3). | Policy |
 | EE-M4 | A refused export or import writes nothing and changes nothing. | Policy |
-| EE-M5 | A profile 5 machine with loaded content accepts the save kind; an empty one returns not-ready and changes nothing; profiles 1 to 4 return unsupported; each accepted load erases the words. | Policy |
+| EE-M5 | A profile 5 machine with loaded content accepts the save kind; an empty one returns not-ready and changes nothing; profiles 1 to 4 and 6 return unsupported; each accepted load erases the words. | Policy |
 
 Sources, for facts only:
 
@@ -1865,7 +1939,7 @@ commit only with actual work. Faulting instructions, zero-work and refused calls
 do not latch them. Reset/replacement clears private row/output and input latches.
 All21 standard controls on both ports use the independently checked active-low
 matrix in the [A/V diagnostic contract](av-diagnostic.md#standard-digital-matrix).
-Bit 0 of `$F14000` is a fixed pull-up on profiles 1 to 4 and the
+Bit 0 of `$F14000` is a fixed pull-up on profiles 1 to 4 and 6 and the
 [EEPROM](#cartridge-eeprom) data output on profile 5; it is bit 16 of the aligned
 long read.
 Host mapping, physical timing and accessories remain unqualified.
@@ -1880,7 +1954,7 @@ No new field means an empty descriptor, including zero-work with stored pixels.
 
 
 Raw audio includes complete new stereo pairs. The exact pair rate is
-`rate_numerator`/`rate_denominator` in Hz: 48000/(SCLK+1) on profiles 1 to 4, and
+`rate_numerator`/`rate_denominator` in Hz: 48000/(SCLK+1) on profiles 1 to 4 and 6, and
 26590906/(64*(SCLK+1)), not reduced, on profile 5, where the clock is
 26,590,906 Hz. The legacy `sample_rate` is 0 unless that fraction is a whole
 number, which does not happen on profile 5. `ticks_per_frame` is the work steps
@@ -1890,7 +1964,8 @@ write; on profile 5 they differ by at most one step and sum exactly over time.
 `cadence_varies` marks a register-driven rate change within one result, never
 that spacing difference, and clears the scalar rate and period fields. On
 profile 5 the state field `audio_phase` counts system clocks; on profiles 1 to 4
-it counts ticks. No-new-pair results are empty. The profiles 1 to 4 rate is
+and 6 it counts ticks. No-new-pair results are empty. The profiles 1 to 4 and 6
+rate is
 software policy. No rate here is a measured clock or a playback claim. The
 [serial contract](av-diagnostic.md#implemented-serial-raw-audio) defines long-write
 widths, half-edge/restart/overwrite rules, finite storage and borrowed lifetimes.

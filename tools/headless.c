@@ -32,12 +32,12 @@ static int parse_u32(const char *text, uint32_t *out)
 
 /* Open nonblocking before checking descriptor type, avoiding a stat/open race
  * that could otherwise turn an untrusted path into a blocking FIFO/device. */
-static int read_content(const char *path, uint8_t *bytes, size_t *size)
+static int read_content(const char *path, uint8_t *bytes, size_t capacity, size_t *size)
 {
 #if defined(_WIN32) || defined(JW_HOST_ADMISSION_UNAVAILABLE)
     /* No bounded Windows descriptor-opening path is qualified yet. Refuse
      * before touching the path, rather than risk opening a blocking pipe. */
-    (void)path; (void)bytes; (void)size;
+    (void)path; (void)bytes; (void)capacity; (void)size;
     return -1;
 #else
     FILE *file;
@@ -48,7 +48,7 @@ static int read_content(const char *path, uint8_t *bytes, size_t *size)
     if (fstat(fd, &info) || !S_ISREG(info.st_mode)) { close(fd); return 0; }
     file = fdopen(fd, "rb");
     if (!file) { close(fd); return 0; }
-    *size = fread(bytes, 1, (size_t)JW_MAX_CONTENT_BYTES + 1, file);
+    *size = fread(bytes, 1, capacity, file);
     if (ferror(file)) { (void)fclose(file); return 0; }
     return fclose(file) == 0;
 #endif
@@ -90,14 +90,19 @@ static int observation(const char *text,uint32_t *address,uint32_t *count)
 static int raw_shape(const jw_advance_result *result,const jw_profile *profile)
 {
     const jw_video *v=&result->video;const jw_audio *a=&result->audio;
-    size_t pixels;
-    if(!profile->max_video_width || profile->max_video_width>76800 || !profile->max_video_height ||
-       profile->max_video_height>76800/profile->max_video_width)return 0;
-    pixels=(size_t)profile->max_video_width*profile->max_video_height;
-    if(v->valid && (!v->pixels || !v->width || !v->height || v->width>profile->max_video_width || v->height>profile->max_video_height ||
-       v->stride_pixels<v->width || v->stride_pixels>profile->max_video_width ||
-       (v->height-1)>(pixels-v->width)/v->stride_pixels ||
-       v->format!=JW_PIXELS_XRGB8888))return 0;
+    /* A profile that reports no video (profile 6) has zero maximum dimensions.
+     * Bounds are only meaningful when the result carries a valid field; a valid
+     * field on a no-video profile is still refused by the first check. */
+    if(v->valid) {
+        size_t pixels;
+        if(!profile->max_video_width || profile->max_video_width>76800 || !profile->max_video_height ||
+           profile->max_video_height>76800/profile->max_video_width)return 0;
+        pixels=(size_t)profile->max_video_width*profile->max_video_height;
+        if(!v->pixels || !v->width || !v->height || v->width>profile->max_video_width || v->height>profile->max_video_height ||
+           v->stride_pixels<v->width || v->stride_pixels>profile->max_video_width ||
+           (v->height-1)>(pixels-v->width)/v->stride_pixels ||
+           v->format!=JW_PIXELS_XRGB8888)return 0;
+    }
     if(a->valid && (!a->samples || !a->frame_periods || !a->frames || a->frames>JW_MAX_AUDIO_FRAMES ||
        a->channels!=2 || a->format!=JW_AUDIO_S16_INTERLEAVED))return 0;
     return !((!v->valid && (v->pixels || v->width || v->height)) || (!a->valid && (a->frames || a->samples || a->frame_periods)));
@@ -204,9 +209,13 @@ static int run_guest(int argc,char **argv)
     config.api_version=JW_API_VERSION;config.profile_id=id;
     status=jw_machine_create(&config,&machine);
     if(status!=JW_OK) { printf("{\"status\":\"%s\",\"admitted\":false,\"executed\":false}\n",jw_status_string(status));return status==JW_OUT_OF_MEMORY ? 6 : 4; }
-    bytes=malloc((size_t)JW_MAX_CONTENT_BYTES+1);
+    /* Size the read buffer from the queried per-profile bound so a 2 MiB
+     * profile-6 image is admitted whole instead of truncated at 65,569 bytes. */
+    status=jw_profile_query(id,&profile);
+    if(status!=JW_OK) { jw_machine_destroy(machine);puts("{\"status\":\"internal_error\"}");return 6; }
+    bytes=malloc((size_t)profile.max_content_bytes+1);
     if(!bytes) { jw_machine_destroy(machine);puts("{\"status\":\"out_of_memory\"}");return 6; }
-    read_result=read_content(argv[5],bytes,&size);
+    read_result=read_content(argv[5],bytes,(size_t)profile.max_content_bytes+1,&size);
     if(read_result<=0) {
         free(bytes);jw_machine_destroy(machine);
         printf("{\"status\":\"%s\",\"admitted\":false,\"executed\":false}\n",read_result<0 ? "host_unavailable" : "io_error");return 3;
@@ -350,11 +359,12 @@ int main(int argc, char **argv)
              "  profile 3: jaggywar-development-direct-load-320x240 (maximum video: 320x240)\n"
              "  profile 4: jaggywar-development-direct-load-exceptions (maximum video: 160x120)\n"
              "  profile 5: jaggywar-development-direct-load-tom (maximum video: 160x120)\n"
-             "usage: jaggywar-headless profile --profile {1|2|3|4|5}\n"
-             "       jaggywar-headless admit --profile {1|2|3|4|5} --content PATH\n"
+             "  profile 6: jaggywar-raw-cartridge-policy-boot (no object-list video; admits a raw big-endian cartridge image, no envelope)\n"
+             "usage: jaggywar-headless profile --profile {1|2|3|4|5|6}\n"
+             "       jaggywar-headless admit --profile {1|2|3|4|5|6} --content PATH\n"
              "       jaggywar-headless probe --profile 1 --content PATH --steps N\n"
-             "       jaggywar-headless run --profile {1|2|3|4|5} --content PATH --steps N --pad0 MASK --pad1 MASK [--observe ADDRESS:COUNT [--expect HEXBYTES]]\n"
-             "       jaggywar-headless capture --profile {1|2|3|4|5} --content PATH --steps N --pad0 MASK --pad1 MASK [--wav PATH] [--observe ADDRESS:COUNT [--expect HEXBYTES]]");
+             "       jaggywar-headless run --profile {1|2|3|4|5|6} --content PATH --steps N --pad0 MASK --pad1 MASK [--observe ADDRESS:COUNT [--expect HEXBYTES]]\n"
+             "       jaggywar-headless capture --profile {1|2|3|4|5|6} --content PATH --steps N --pad0 MASK --pad1 MASK [--wav PATH] [--observe ADDRESS:COUNT [--expect HEXBYTES]]");
         return 0;
     }
     if (((argc == 6 && !strcmp(argv[1], "admit")) ||
@@ -371,9 +381,14 @@ int main(int argc, char **argv)
             printf("{\"status\":\"%s\",\"admitted\":false,\"executed\":false}\n", jw_status_string(status));
             return status == JW_OUT_OF_MEMORY ? 6 : 4;
         }
-        bytes = malloc((size_t)JW_MAX_CONTENT_BYTES + 1);
+        /* Create precedes the file open, so an unsupported profile still
+         * returns without touching the path; size the buffer from the queried
+         * per-profile bound so profile 6's 2 MiB image is admitted whole. */
+        status = jw_profile_query(id, &profile);
+        if (status != JW_OK) { jw_machine_destroy(machine); puts("{\"status\":\"internal_error\"}"); return 6; }
+        bytes = malloc((size_t)profile.max_content_bytes + 1);
         if (!bytes) { jw_machine_destroy(machine); puts("{\"status\":\"out_of_memory\"}"); return 6; }
-        read_result = read_content(argv[5], bytes, &size);
+        read_result = read_content(argv[5], bytes, (size_t)profile.max_content_bytes + 1, &size);
         if (read_result <= 0) {
             free(bytes); jw_machine_destroy(machine);
             printf("{\"status\":\"%s\",\"admitted\":false,\"executed\":false}\n", read_result < 0 ? "host_unavailable" : "io_error"); return 3;

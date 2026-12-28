@@ -19,11 +19,29 @@ create profile 2. The installed consumer also creates profile 5, and so does the
 [libretro handoff build](libretro.md#diagnostic-cartridge-handoff) for handoff
 content.
 
-**Not supported:** retail boot (profiles 4 and 5 included), reset vectors, ROM or security firmware, any
+**Not supported:** retail boot (profiles 4, 5 and 6 included), reset vectors, ROM or security firmware, any
 firmware or BIOS image, cartridge decoding, and loading historical .jag, COFF or
 ELF files. No firmware, retail game, save or vendor SDK material is bundled or
 needed. The compiled C guest does ship third-party MIT-0 sources; the
 [development guide](development-guest.md#compiled-c-guest) names them.
+
+## Profile 6 policy boot
+
+**Supported:** the profile 6 policy boot. `jw_machine_load` and the
+`jaggywar-headless` `admit`, `run` and `capture` routes admit one
+raw cartridge image of up to 2 MiB
+in big-endian byte order. The image is mapped read-only at `$800000`, and reads
+are bounded by the admitted length. The machine then starts from a labelled,
+emulator-chosen entry state. Its partial 68000
+decodes the set that profile 4 accepts, with the same exceptions and user mode.
+The [policy boot](policy-boot.md) page states that state field by field with the
+bounded-run contract; the page is a policy statement, not a support claim.
+
+**Not supported:** retail boot, firmware, the console's startup handover,
+object-list video, persistent media, snapshots, JGD1, JWH, ELF or ZIP content,
+the SDL host and the libretro core, and any title, playable or compatibility
+claim. The private probe ended as insufficient evidence, and the first guest
+blocker is unknown; see the [probe report](policy-boot-probe.md).
 
 ## Video standard
 
@@ -53,7 +71,7 @@ The native API exports and imports the 128 bytes through `jaggywar.h` as
 [libretro core](libretro.md#diagnostic-cartridge-handoff) offers them as save RAM
 for handoff content only.
 
-**Not supported:** EEPROM on profiles 1 to 4, snapshots, cartridge decoding or
+**Not supported:** EEPROM on profiles 1 to 4 and 6, snapshots, cartridge decoding or
 boot and hardware timing. The part identity was not checked against a board, and
 save RAM was not tried in a real frontend. The cartridge-content media kind
 `JW_MEDIA_CARTRIDGE` returns `JW_UNSUPPORTED` from both calls, as do snapshot
@@ -88,7 +106,7 @@ serial raw audio, and the TOM timer interrupt path. Profile 5 adds a bounded
 synthetic TOM time base, guest-readable VI pending state, independent INT1
 enable and acknowledgment, and level-2 delivery through vector 64. Its fixed
 STOP-window and opaque RGB16 field output remain bounded to the documented
-synthetic contract. On profiles 2, 3 and 4 a 16-bit write to the background
+synthetic contract. On profiles 2, 3, 4 and 6 a 16-bit write to the background
 register and 32-bit zero writes to the GPU and DSP control registers are
 accepted and discarded. Profile 5, with or without a handoff, also runs the
 [DSP](native-contract.md#profile-5-dsp): the guest loads a program into DSP
@@ -116,7 +134,7 @@ registers are refused from the GPU. Cases the manuals leave open follow
 audio itself. Profile 5 plays `0xF1A14C` on the left and `0xF1A148` on the
 right, a reading of the manuals that is not checked on hardware. Profile 5 serial
 audio follows the NTSC system clock of 26,590,906 Hz, a secondary-source value;
-profiles 1 to 4 keep the software rate. See the
+profiles 1 to 4 and 6 keep the software rate. See the
 [profile 5 serial clock](av-diagnostic.md#profile-5-serial-clock).
 
 **Not supported:** the six GPU-only opcodes (`SAT8`, `SAT16`, `LOADP`, `STOREP`,
@@ -168,8 +186,8 @@ the manual is silent.
 `JW_FAULT_UNSUPPORTED_OPCODE`, changes nothing but the fault record, and is not
 taken as a 68000 exception; user mode, trace, TRAP and the other exception vectors
 are not supported there. On profile 4 the legal or privileged words it does not
-accept (RESET among them) fault the same way. On profiles 1 to 4, address-error frames are not delivered
-and an odd word or long operand access, or an access outside RAM, keeps `JW_FAULT_ADDRESS`; profile 5 delivers the manual's group-0 vector-3 frame for an odd width>1 RAM data access.
+accept (RESET among them) fault the same way. On profiles 1 to 4 and 6, address-error frames are not delivered
+and an odd word or long operand access, or an access outside RAM (profile 6 also reads its cartridge image), keeps `JW_FAULT_ADDRESS`; profile 5 delivers the manual's group-0 vector-3 frame for an odd width>1 RAM data access.
 Bus-error frames, trace, interrupt priority changes, the full instruction set and
 cycle or bus timing are not supported on any profile. A public
 test, `tests/test_compiled_image.c`, decodes the recorded compiled C image and

@@ -10,6 +10,10 @@ coverage, physical timing/playback, retail boot and general game compatibility
 remain unqualified. The [support page](docs/supported.md) states what is and is
 not supported.
 
+Profile 6 is a policy boot that admits one raw cartridge image into a labelled
+entry state and claims no running title; see the
+[support page](docs/supported.md#profile-6-policy-boot).
+
 Core prerequisites: a C11 compiler and CMake 3.20 or newer; no SDL, firmware,
 retail game or downloaded toolchain. Selected native-host qualification also
 requires existing external SDL3 3.4.10 and a Darwin arm64 desktop session.

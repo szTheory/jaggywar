@@ -1,6 +1,7 @@
 #include "jaggywar/jaggywar.h"
 #include "machine_internal.h"
 #include "machine_compare.h"
+#include "cpu.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8,10 +9,44 @@
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); return 1; } } while (0)
 
 static int fail_next_allocation;
+/* Fail the Nth later jw_test_allocate call: -1 disables the seam, 0 fails now
+ * and disables, a positive value decrements. Profile-6 create makes two
+ * allocations, so the single-shot flag above cannot reach the cartridge one. */
+static int fail_allocation_after = -1;
 void *jw_test_allocate(size_t size)
 {
     if (fail_next_allocation) { fail_next_allocation = 0; return NULL; }
+    if (fail_allocation_after >= 0) {
+        if (fail_allocation_after == 0) { fail_allocation_after = -1; return NULL; }
+        fail_allocation_after -= 1;
+    }
     return calloc(1, size);
+}
+
+/* Deep snapshot: a plain struct copy would alias the cartridge pointer, so the
+ * bytes are copied into a fresh buffer of the same capacity. */
+static int snapshot_machine(const jw_machine *machine, jw_machine **out)
+{
+    jw_machine *copy;
+    *out = NULL;
+    if (!machine) return 1;
+    copy = malloc(sizeof(*copy));
+    if (!copy) return 1;
+    memcpy(copy, machine, sizeof(*copy));
+    copy->cartridge = NULL;
+    if (machine->cartridge) {
+        const uint32_t capacity = machine->cartridge_capacity ? machine->cartridge_capacity : 1u;
+        copy->cartridge = malloc(capacity);
+        if (!copy->cartridge) { free(copy); return 1; }
+        memcpy(copy->cartridge, machine->cartridge, capacity);
+    }
+    *out = copy;
+    return 0;
+}
+static void snapshot_free(jw_machine *snapshot)
+{
+    if (snapshot) free(snapshot->cartridge);
+    free(snapshot);
 }
 
 static void put16(uint8_t *p, uint32_t n)
@@ -567,6 +602,564 @@ static int test_tom_profile_lifecycle(void)
     free(before); jw_machine_destroy(tom); jw_machine_destroy(exceptions); return 0;
 }
 
+/* A zeroed raw image with the given big-endian words placed at an offset. */
+static uint8_t *raw_image(size_t size, uint32_t offset, const uint16_t *words, size_t count)
+{
+    uint8_t *image = calloc(1, size);
+    size_t i;
+    if (!image) return NULL;
+    if (offset + 2u*count > size) { free(image); return NULL; }
+    for (i = 0; i < count; ++i) put16(image + offset + 2u*i, words[i]);
+    return image;
+}
+
+/* Authored public fixture: a raw image whose first word at file offset $2000 is
+ * distinctive, so a wrong entry or a shifted load cannot hide. File offset 0
+ * holds a different authored word, and the two are compared to literals rather
+ * than to the machine's own buffer. The bytes are built here, never tracked as a
+ * binary file. */
+static uint8_t *policy_entry_image(size_t *size)
+{
+    const size_t n = 0x2100;
+    uint8_t *image = calloc(1, n);
+    if (!image) return NULL;
+    put16(image + 0x0000, 0x4e71);          /* NOP: a different authored word */
+    put16(image + 0x2000, 0x203c);          /* MOVE.L #$12345678,D0 */
+    put32(image + 0x2002, 0x12345678);
+    put16(image + 0x2006, 0x200f);          /* MOVE.L A7,D0: reads the SSP */
+    put16(image + 0x2008, 0x4e72);          /* STOP #$2700 */
+    put16(image + 0x200a, 0x2700);
+    image[n - 1] = 0x5a;                    /* non-zero tail marker */
+    *size = n;
+    return image;
+}
+
+/* Shared preamble for the four policy-entry controls: create a profile-6
+ * machine, optionally override the descriptor's entry offset and initial stack
+ * (a zero argument leaves that field at its default), build the authored image,
+ * and load `load_size` bytes (zero loads the image's own size). On success *out
+ * owns the machine; on any failure the machine is destroyed and *out is NULL.
+ * The first failing status is returned, so a control can still tell its target
+ * refusal apart from an unrelated create/build/load failure. Each call creates a
+ * fresh machine, so no control's overrides leak into another. */
+static jw_status policy_control_load(uint32_t entry, uint32_t stack, size_t load_size, jw_machine **out)
+{
+    jw_config config = {JW_API_VERSION, JW_PROFILE_RAW_CARTRIDGE};
+    jw_machine *machine = NULL;
+    uint8_t *image;
+    size_t size = 0;
+    jw_status status;
+
+    *out = NULL;
+    if ((status = jw_machine_create(&config, &machine)) != JW_OK) return status;
+    if (entry) machine->cartridge_entry_offset = entry;
+    if (stack) machine->cartridge_initial_stack = stack;
+    image = policy_entry_image(&size);
+    if (!image) { jw_machine_destroy(machine); return JW_OUT_OF_MEMORY; }
+    status = jw_machine_load(machine, image, load_size ? load_size : size);
+    free(image);
+    if (status != JW_OK) { jw_machine_destroy(machine); return status; }
+    *out = machine;
+    return status;
+}
+
+static int test_raw_cartridge_profile(void)
+{
+    static const uint16_t nops[] = {0x4e71, 0x4e71};
+    jw_machine *machine = NULL;
+    jw_profile profile;
+    jw_config config = {JW_API_VERSION, JW_PROFILE_RAW_CARTRIDGE};
+    jw_input input = {{0, 0}};
+    jw_advance_result result;
+    jw_writes writes;
+    uint8_t *image;
+    uint32_t value = 0;
+
+    CHECK(jw_profile_query(JW_PROFILE_RAW_CARTRIDGE, &profile) == JW_OK);
+    CHECK(profile.profile_id == JW_PROFILE_RAW_CARTRIDGE);
+    CHECK(strcmp(profile.name, "jaggywar-raw-cartridge-policy-boot") == 0);
+    CHECK(profile.max_content_bytes == JW_CARTRIDGE_MAX_BYTES);
+    CHECK(profile.max_payload_bytes == 0);
+    CHECK(profile.allocation_bytes == sizeof(jw_machine) + (size_t)JW_CARTRIDGE_MAX_BYTES);
+    CHECK(profile.media_available == 0 && profile.snapshots_available == 0);
+    CHECK(profile.video_available == 0);
+    CHECK(profile.max_video_width == 0 && profile.max_video_height == 0);
+    CHECK(profile.execution_available == 1 && profile.admission_available == 1);
+
+    CHECK(jw_machine_create(&config, &machine) == JW_OK && machine != NULL);
+    CHECK(machine->handoff == NULL && machine->cartridge != NULL);
+    image = raw_image(0x2004, 0, nops, 2);
+    CHECK(image != NULL);
+    put16(image + 0x2000, 0x4e71);
+    put16(image + 0x2002, 0x4e71);
+    CHECK(jw_machine_load(machine, image, 0x2004) == JW_OK);
+    free(image);
+    CHECK(machine->state.content == JW_LOADED);
+    CHECK(machine->state.load_address == 0 && machine->state.payload_bytes == 0);
+    CHECK(machine->state.entry_address == 0x802000 && machine->state.pc == 0x802000);
+    CHECK(machine->state.initial_stack == 0x1FFFFC && machine->state.sp == 0x1FFFFC);
+    CHECK(machine->state.sr == 0x2700);
+    memset(&writes, 0, sizeof(writes));
+    CHECK(jw_bus_read(machine, &machine->state, &writes, 0x800000, 2, &value) == 1 && value == 0x4e71);
+    CHECK(jw_machine_advance(machine, 2, &input, &result) == JW_OK && result.actual_steps == 2);
+    CHECK(machine->state.pc == 0x802004 && machine->state.fault == JW_FAULT_NONE);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* Profile 6's step-0 state is the policy entry: load installs PC, SP and SR
+ * from the descriptor entry and stack, zeroes the registers, the RAM and the
+ * vector table, and leaves no handoff. A reset reproduces it. */
+static int test_policy_entry_state(void)
+{
+    static const uint16_t nops[] = {0x4e71, 0x4e71};
+    jw_machine *machine = NULL, *snapshot = NULL;
+    jw_config config = {JW_API_VERSION, JW_PROFILE_RAW_CARTRIDGE};
+    jw_input input = {{0, 0}};
+    jw_advance_result result;
+    uint8_t *image;
+    size_t i;
+
+    CHECK(jw_machine_create(&config, &machine) == JW_OK && machine != NULL);
+    image = raw_image(0x2004, 0x2000, nops, 2);
+    CHECK(image != NULL);
+    CHECK(jw_machine_load(machine, image, 0x2004) == JW_OK);
+    free(image);
+
+    CHECK(machine->state.content == JW_LOADED);
+    CHECK(machine->state.pc == 0x802000 && machine->state.entry_address == 0x802000);
+    CHECK(machine->state.sp == 0x1FFFFC && machine->state.initial_stack == 0x1FFFFC);
+    CHECK(machine->state.sr == 0x2700);
+    for (i = 0; i < 8; ++i) CHECK(machine->state.d[i] == 0);
+    for (i = 0; i < 7; ++i) CHECK(machine->state.a[i] == 0);
+    CHECK(machine->state.inactive_sp == 0);
+    CHECK(machine->handoff == NULL && machine->handoff_header_bytes == 0);
+    /* jw_machine_read_ram caps a copy at 256 bytes, so read the array directly. */
+    for (i = 0; i < 1024; ++i) CHECK(machine->ram[i] == 0);
+
+    /* Deep snapshot: a plain struct copy would alias the cartridge pointer, so
+     * the two-reset comparison would compare the buffer with itself. */
+    CHECK(snapshot_machine(machine, &snapshot) == 0 && snapshot != NULL);
+    CHECK(jw_machine_advance(machine, 2, &input, &result) == JW_OK && result.actual_steps == 2);
+    /* The two NOPs dirty no register and no RAM byte, so dirty them here. The
+     * snapshot still holds the zeroed policy entry; the reset below must clear
+     * these bytes back to it. A reset that skipped the D/A memsets or the RAM
+     * memset would now fail the same_machine comparison. */
+    machine->state.d[0] = UINT32_C(0xdeadbeef);
+    machine->state.a[0] = UINT32_C(0x1234);
+    machine->ram[7] = 0x5a;
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    CHECK(same_machine(machine, snapshot));
+    CHECK(machine->state.pc == 0x802000 && machine->state.entry_address == 0x802000);
+    CHECK(machine->state.sp == 0x1FFFFC && machine->state.initial_stack == 0x1FFFFC);
+    CHECK(machine->state.sr == 0x2700);
+    CHECK(machine->state.d[0] == 0);
+    for (i = 0; i < 8; ++i) CHECK(machine->state.d[i] == 0);
+    for (i = 0; i < 7; ++i) CHECK(machine->state.a[i] == 0);
+    CHECK(machine->state.inactive_sp == 0);
+    CHECK(machine->handoff == NULL && machine->handoff_header_bytes == 0);
+    for (i = 0; i < 1024; ++i) CHECK(machine->ram[i] == 0);
+
+    snapshot_free(snapshot);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* A machine that was never loaded reports no entry and invents none on reset;
+ * advance refuses with JW_NOT_READY rather than running from zero. */
+static int test_policy_entry_never_loaded(void)
+{
+    jw_machine *machine = NULL;
+    jw_config config = {JW_API_VERSION, JW_PROFILE_RAW_CARTRIDGE};
+    jw_input input = {{0, 0}};
+    jw_advance_result result;
+    jw_state state;
+
+    CHECK(jw_machine_create(&config, &machine) == JW_OK && machine != NULL);
+    CHECK(machine->cartridge_bytes == 0);
+    CHECK(jw_machine_inspect(machine, &state) == JW_OK);
+    CHECK(state.content == JW_EMPTY && state.pc == 0 && state.sp == 0 && state.sr == 0);
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    CHECK(machine->state.pc == 0 && machine->state.sp == 0 && machine->state.sr == 0);
+    CHECK(jw_machine_advance(machine, 1, &input, &result) == JW_NOT_READY &&
+          result.stop_reason == JW_STOP_NOT_READY);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* The first fetched word comes from the image's file offset $2000 and equals the
+ * authored constant 0x203c, while file offset 0 holds the different authored
+ * word 0x4e71, so a wrong offset cannot hide. Neither bus read is compared to
+ * the machine's own cartridge buffer, which would shift with an offset error. */
+static int test_policy_first_instruction(void)
+{
+    jw_machine *machine = NULL;
+    jw_config config = {JW_API_VERSION, JW_PROFILE_RAW_CARTRIDGE};
+    jw_input input = {{0, 0}};
+    jw_advance_result result;
+    jw_writes writes;
+    uint8_t *image;
+    size_t size = 0;
+    uint32_t first = 0, header = 0;
+
+    CHECK(jw_machine_create(&config, &machine) == JW_OK && machine != NULL);
+    image = policy_entry_image(&size);
+    CHECK(image != NULL && size == 0x2100);
+    CHECK(jw_machine_load(machine, image, size) == JW_OK);
+    CHECK(machine->cartridge_bytes == (uint32_t)size);
+    /* Compare the admitted bytes while the authored image is still alive. */
+    CHECK(memcmp(machine->cartridge, image, size) == 0);
+    free(image);
+
+    memset(&writes, 0, sizeof(writes));
+    CHECK(jw_bus_read(machine, &machine->state, &writes, 0x802000, 2, &first) == 1);
+    CHECK(first == 0x203c);                 /* the authored first word at file offset $2000 */
+    memset(&writes, 0, sizeof(writes));
+    CHECK(jw_bus_read(machine, &machine->state, &writes, 0x800000, 2, &header) == 1);
+    CHECK(header == 0x4e71);                /* the different authored word at file offset 0 */
+    CHECK(first != header);
+
+    /* One step executes MOVE.L #$12345678,D0 from the policy entry. */
+    CHECK(jw_machine_advance(machine, 1, &input, &result) == JW_OK);
+    CHECK(result.actual_steps == 1 && result.retired_instructions == 1);
+    CHECK(machine->state.d[0] == 0x12345678);
+    CHECK(machine->state.pc == 0x802006);
+    CHECK(machine->state.fault == JW_FAULT_NONE);
+    CHECK(machine->state.sr == 0x2700);
+
+    /* The next step executes MOVE.L A7,D0, which reads the policy SSP without
+     * depending on any register the load path might have set by accident. */
+    CHECK(jw_machine_advance(machine, 1, &input, &result) == JW_OK);
+    CHECK(result.actual_steps == 1 && result.retired_instructions == 1);
+    CHECK(machine->state.d[0] == 0x1FFFFC);
+    CHECK(machine->state.pc == 0x802008);
+    CHECK(machine->state.fault == JW_FAULT_NONE);
+    CHECK(machine->state.sr == 0x2700);
+
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+static int test_raw_cartridge_faults(void)
+{
+    static const uint16_t nops[] = {0x4e71, 0x4e71};
+    static const uint16_t store_cartridge[] = {0x33fc, 0x0000, 0x0080, 0x0000};
+    static const uint16_t store_ram[] = {0x33fc, 0x0000, 0x0000, 0x1000};
+    jw_machine *machine = NULL, *tom = NULL;
+    jw_config config = {JW_API_VERSION, JW_PROFILE_RAW_CARTRIDGE};
+    jw_config c5 = {JW_API_VERSION, JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM};
+    jw_input input = {{0, 0}};
+    jw_advance_result result;
+    jw_writes writes;
+    uint8_t *image;
+    uint32_t value = 0;
+
+    CHECK(jw_machine_create(&config, &machine) == JW_OK && machine != NULL);
+    CHECK(machine->handoff == NULL && machine->cartridge != NULL);
+
+    /* The entry offset copied onto the machine at create can be overridden by a
+     * test and moves the installed entry; reset keeps it. */
+    machine->cartridge_entry_offset = 0x2004;
+    image = raw_image(0x2008, 0x2004, nops, 2);
+    CHECK(image != NULL);
+    CHECK(jw_machine_load(machine, image, 0x2008) == JW_OK);
+    free(image);
+    CHECK(machine->state.entry_address == 0x802004 && machine->state.pc == 0x802004);
+    CHECK(jw_machine_reset(machine) == JW_OK && machine->state.pc == 0x802004);
+    machine->cartridge_entry_offset = 0x2000;
+
+    /* A store to the cartridge faults at the exact address and commits no PC. */
+    image = raw_image(0x2008, 0x2000, store_cartridge, 4);
+    CHECK(image != NULL);
+    CHECK(jw_machine_load(machine, image, 0x2008) == JW_OK);
+    free(image);
+    CHECK(jw_machine_advance(machine, 1, &input, &result) == JW_GUEST_FAULT);
+    CHECK(result.actual_steps == 0 && result.stop_reason == JW_STOP_GUEST_FAULT);
+    CHECK(machine->state.fault == JW_FAULT_ADDRESS);
+    CHECK(machine->state.fault != JW_FAULT_EXCEPTION_DELIVERY);
+    CHECK(machine->state.fault_address == 0x800000 && machine->state.fault_pc == 0x802000);
+    CHECK(machine->state.fault_opcode_valid == 1 && machine->state.fault_opcode == 0x33fc);
+    CHECK(machine->state.pc == 0x802000);
+
+    /* The same instruction with a RAM destination commits, so the test is not
+     * "all writes fault". */
+    image = raw_image(0x2008, 0x2000, store_ram, 4);
+    CHECK(image != NULL);
+    CHECK(jw_machine_load(machine, image, 0x2008) == JW_OK);
+    free(image);
+    CHECK(jw_machine_advance(machine, 1, &input, &result) == JW_OK && result.actual_steps == 1);
+    CHECK(machine->state.pc == 0x802008 && machine->state.fault == JW_FAULT_NONE);
+
+    /* The synthetic PIT is present; the profile-5 VI enable is not. */
+    memset(&writes, 0, sizeof(writes));
+    CHECK(jw_bus_writable(machine, &writes, 0xf00050, 2, 0) == 1);
+    CHECK(jw_bus_writable(machine, &writes, 0xf000e0, 2, 0x0100) == 0);
+    CHECK(jw_machine_create(&c5, &tom) == JW_OK && tom != NULL);
+    memset(&writes, 0, sizeof(writes));
+    CHECK(jw_bus_writable(tom, &writes, 0xf000e0, 2, 0x0100) == 1);
+    jw_machine_destroy(tom);
+
+    /* A read at $800404 is an ordinary cartridge read, never fatal. */
+    image = raw_image(0x2004, 0, nops, 2);
+    CHECK(image != NULL);
+    put16(image + 0x404, 0xbeef);
+    put16(image + 0x2000, 0x4e71);
+    put16(image + 0x2002, 0x4e71);
+    CHECK(jw_machine_load(machine, image, 0x2004) == JW_OK);
+    free(image);
+    CHECK(machine->state.fault == JW_FAULT_NONE);
+    memset(&writes, 0, sizeof(writes));
+    CHECK(jw_bus_read(machine, &machine->state, &writes, 0x800404, 2, &value) == 1 && value == 0xbeef);
+
+    /* A fetch past the admitted length faults at exactly that address even when
+     * a valid NOP sits just past the image. */
+    image = raw_image(0x2004, 0, nops, 2);
+    CHECK(image != NULL);
+    put16(image + 0x2000, 0x4e71);
+    put16(image + 0x2002, 0x4e71);
+    CHECK(jw_machine_load(machine, image, 0x2004) == JW_OK);
+    free(image);
+    put16(machine->cartridge + 0x2004, 0x4e71);
+    put16(machine->cartridge + 0x2006, 0x4e71);
+    CHECK(jw_machine_advance(machine, 3, &input, &result) == JW_GUEST_FAULT);
+    CHECK(result.actual_steps == 2 && result.stop_reason == JW_STOP_GUEST_FAULT);
+    CHECK(machine->state.fault == JW_FAULT_ADDRESS);
+    CHECK(machine->state.fault_address == 0x802004 && machine->state.fault_pc == 0x802004);
+    CHECK(machine->state.fault_opcode_valid == 0 && machine->state.pc == 0x802004);
+
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* Load a profile-6 image whose entry is MOVEM.L (A0)+,D0-D1 with two longwords
+ * at $800000, set A0, and run the one instruction. The machine is handed back
+ * for inspection; its advance status is returned. */
+static jw_status movem_cartridge_machine(uint32_t a0, jw_machine **out)
+{
+    static const uint16_t movem[] = {0x4cd8, 0x0003, 0x4e71}; /* MOVEM.L (A0)+,D0-D1; NOP */
+    jw_config config = {JW_API_VERSION, JW_PROFILE_RAW_CARTRIDGE};
+    jw_input input = {{0, 0}};
+    jw_advance_result result;
+    jw_machine *machine = NULL;
+    uint8_t *image;
+    jw_status status;
+
+    *out = NULL;
+    if ((status = jw_machine_create(&config, &machine)) != JW_OK) return status;
+    image = raw_image(0x2008, 0x2000, movem, 3);
+    if (!image) { jw_machine_destroy(machine); return JW_OUT_OF_MEMORY; }
+    put32(image + 0x0000, 0x11111111);
+    put32(image + 0x0004, 0x22222222);
+    status = jw_machine_load(machine, image, 0x2008);
+    free(image);
+    if (status != JW_OK) { jw_machine_destroy(machine); return status; }
+    machine->state.a[0] = a0;
+    status = jw_machine_advance(machine, 1, &input, &result);
+    *out = machine;
+    return status;
+}
+
+/* MOVEM is an operand read, so an admitted cartridge byte must be readable
+ * exactly like a plain MOVE. The narrow cartridge extent admits RAM and the
+ * cartridge but not the profile-5 handoff ROM, so profile-5 results stay
+ * byte-identical. The positive case fails without that extent (the load faults
+ * at $800000); the negative case shows the window is not widened past the
+ * admitted length. */
+static int test_raw_cartridge_movem(void)
+{
+    jw_machine *machine = NULL;
+
+    /* MOVEM.L (A0)+,D0-D1 with A0 at $800000 reads the two admitted longwords. */
+    CHECK(movem_cartridge_machine(JW_CARTRIDGE_BASE, &machine) == JW_OK);
+    CHECK(machine->state.fault == JW_FAULT_NONE);
+    CHECK(machine->state.d[0] == 0x11111111 && machine->state.d[1] == 0x22222222);
+    CHECK(machine->state.a[0] == JW_CARTRIDGE_BASE + 8);
+    CHECK(machine->state.pc == 0x802004);
+    jw_machine_destroy(machine);
+
+    /* Negative control: one longword past the admitted image still faults, so the
+     * extent is the admitted length, not the whole cartridge window. */
+    CHECK(movem_cartridge_machine(JW_CARTRIDGE_BASE + 0x2008, &machine) == JW_GUEST_FAULT);
+    CHECK(machine->state.fault == JW_FAULT_ADDRESS);
+    CHECK(machine->state.fault_address == JW_CARTRIDGE_BASE + 0x2008);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* A zero width is not a read. mem_read_extent and mem_extent must refuse it so a
+ * caller cannot validate zero bytes and then read four (IN-05). */
+static int test_extent_width_zero(void)
+{
+    jw_machine *machine = NULL;
+    jw_config config = {JW_API_VERSION, JW_PROFILE_RAW_CARTRIDGE};
+    CHECK(jw_machine_create(&config, &machine) == JW_OK && machine != NULL);
+    CHECK(!mem_extent(0x1000, 0));
+    CHECK(!mem_read_extent(machine, 0x1000, 0));
+    CHECK(!mem_read_extent(machine, JW_CARTRIDGE_BASE, 0));
+    CHECK(mem_read_extent(machine, 0x1000, 2));
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* Every refusal leaves the machine byte-identical, including the cartridge
+ * area, proven against a deep snapshot. */
+static int test_raw_cartridge_refusal(void)
+{
+    static const uint16_t nops[] = {0x4e71, 0x4e71};
+    jw_machine *machine = NULL, *snapshot = NULL;
+    jw_config config = {JW_API_VERSION, JW_PROFILE_RAW_CARTRIDGE};
+    uint8_t *image, *oversize, *short_image;
+    const size_t size = 0x2004;
+
+    CHECK(jw_machine_create(&config, &machine) == JW_OK && machine != NULL);
+    image = raw_image(size, 0, nops, 2);
+    CHECK(image != NULL);
+    put16(image + 0x2000, 0x4e71);
+    put16(image + 0x2002, 0x4e71);
+    CHECK(jw_machine_load(machine, image, size) == JW_OK);
+    free(image);
+    CHECK(machine->state.entry_address == 0x802000 && machine->state.initial_stack == 0x1FFFFC);
+    CHECK(snapshot_machine(machine, &snapshot) == 0 && snapshot != NULL);
+
+    oversize = calloc(1, (size_t)JW_CARTRIDGE_MAX_BYTES + 1u);
+    CHECK(oversize != NULL);
+    CHECK(jw_machine_load(machine, oversize, (size_t)JW_CARTRIDGE_MAX_BYTES + 1u) == JW_LIMIT_EXCEEDED);
+    CHECK(same_machine(machine, snapshot));
+    CHECK(jw_machine_load(machine, (const uint8_t *)"JGD1", 4) == JW_UNSUPPORTED_FORMAT);
+    CHECK(same_machine(machine, snapshot));
+    short_image = calloc(1, 0x2000);
+    CHECK(short_image != NULL);
+    CHECK(jw_machine_load(machine, short_image, 0x2000) == JW_MALFORMED_CONTENT);
+    CHECK(same_machine(machine, snapshot));
+    free(short_image);
+    free(oversize);
+
+    /* The refused loads left the prior entry and stack intact, so a following
+     * reset still starts where the admitted image said. */
+    CHECK(machine->state.entry_address == 0x802000 && machine->state.initial_stack == 0x1FFFFC);
+    CHECK(jw_machine_reset(machine) == JW_OK);
+    CHECK(machine->state.pc == 0x802000 && machine->state.sp == 0x1FFFFC);
+
+    snapshot_free(snapshot);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* Exact admission boundaries and the size-then-magic precedence. Small cases
+ * use an exactly sized buffer so a magic check that reads past the supplied
+ * length is an out-of-bounds read under the sanitizer legs. */
+static int test_raw_cartridge_boundaries(void)
+{
+    static const struct row {
+        size_t size;
+        const char *magic;
+        uint32_t profile_claim;
+        jw_status expected;
+    } rows[] = {
+        {0x2000, NULL, 0, JW_MALFORMED_CONTENT},
+        {0x2001, NULL, 0, JW_MALFORMED_CONTENT},
+        {0x2002, NULL, 0, JW_OK},
+        {0x2003, NULL, 0, JW_OK},
+        {(size_t)JW_CARTRIDGE_MAX_BYTES - 1u, NULL, 0, JW_OK},
+        {(size_t)JW_CARTRIDGE_MAX_BYTES, NULL, 0, JW_OK},
+        {(size_t)JW_CARTRIDGE_MAX_BYTES + 1u, NULL, 0, JW_LIMIT_EXCEEDED},
+        {SIZE_MAX, NULL, 0, JW_LIMIT_EXCEEDED},
+        {4, "JGD1", 0, JW_UNSUPPORTED_FORMAT},
+        {4, "JWH1", 0, JW_UNSUPPORTED_FORMAT},
+        {4, "JWH2", 0, JW_UNSUPPORTED_FORMAT},
+        {4, "\x7f" "ELF", 0, JW_UNSUPPORTED_FORMAT},
+        {2, "PK", 0, JW_UNSUPPORTED_FORMAT},
+        {1, NULL, 0, JW_MALFORMED_CONTENT},
+        /* A well-formed JGD1 envelope claiming profile 6 is refused as a format,
+         * not parsed: the magic precedes the profile field. */
+        {34, "JGD1", JW_PROFILE_RAW_CARTRIDGE, JW_UNSUPPORTED_FORMAT},
+        /* Size precedes magic: an oversize JGD1-prefixed input is a limit. */
+        {(size_t)JW_CARTRIDGE_MAX_BYTES + 1u, "JGD1", 0, JW_LIMIT_EXCEEDED}
+    };
+    uint8_t *big = malloc((size_t)JW_CARTRIDGE_MAX_BYTES + 1u);
+    jw_machine *machine = NULL;
+    jw_config config = {JW_API_VERSION, JW_PROFILE_RAW_CARTRIDGE};
+    size_t i;
+
+    CHECK(big != NULL);
+    CHECK(jw_machine_create(&config, &machine) == JW_OK && machine != NULL);
+    for (i = 0; i < sizeof(rows)/sizeof(rows[0]); ++i) {
+        const int exact = rows[i].size <= 0x2004u;
+        uint8_t *image = exact ? calloc(1, rows[i].size ? rows[i].size : 1u) : big;
+        CHECK(image != NULL);
+        if (!exact) memset(image, 0, 4);
+        if (rows[i].magic) memcpy(image, rows[i].magic, strlen(rows[i].magic));
+        if (rows[i].profile_claim) put32(image + 8, rows[i].profile_claim);
+        if (jw_machine_load(machine, image, rows[i].size) != rows[i].expected) {
+            fprintf(stderr, "%s:%d: boundary row %u size %zu\n",
+                    __FILE__, __LINE__, (unsigned)i, rows[i].size);
+            if (exact) free(image);
+            free(big);
+            jw_machine_destroy(machine);
+            return 1;
+        }
+        if (exact) free(image);
+    }
+    free(big);
+    jw_machine_destroy(machine);
+    return 0;
+}
+
+/* Every query field for profiles 1-5 is pinned here. The committed accepted-set
+ * ratchet is profiles 1-4; profile 5 has no separate ratchet row, so this test
+ * is its query-level evidence. Profile 6 adds only the stated allocation. */
+static int test_profile_query_identity(void)
+{
+    static const struct {
+        uint32_t id;
+        const char *name;
+        uint32_t width, height, media;
+    } rows[] = {
+        {1, "jaggywar-diagnostic-ntsc", 16, 2, 0},
+        {2, "jaggywar-development-direct-load", 160, 120, 0},
+        {3, "jaggywar-development-direct-load-320x240", 320, 240, 0},
+        {4, "jaggywar-development-direct-load-exceptions", 160, 120, 0},
+        {5, "jaggywar-development-direct-load-tom", 160, 120, 1}
+    };
+    jw_profile first = {0}, profile = {0}, raw = {0};
+    size_t i;
+
+    for (i = 0; i < sizeof(rows)/sizeof(rows[0]); ++i) {
+        CHECK(jw_profile_query(rows[i].id, &profile) == JW_OK);
+        CHECK(profile.profile_id == rows[i].id);
+        CHECK(strcmp(profile.name, rows[i].name) == 0);
+        CHECK(profile.arena_bytes == 2097152);
+        CHECK(profile.max_payload_bytes == 65536);
+        CHECK(profile.max_content_bytes == 65568);
+        CHECK(profile.max_work_steps == 1000000);
+        CHECK(profile.admission_available == 1 && profile.execution_available == 1 &&
+              profile.input_available == 1 && profile.video_available == 1 &&
+              profile.audio_available == 1);
+        CHECK(profile.logical_input_ports == 2 && profile.logical_input_mask == JW_PAD_MASK);
+        CHECK(profile.max_video_width == rows[i].width && profile.max_video_height == rows[i].height);
+        CHECK(profile.media_available == rows[i].media);
+        CHECK(profile.snapshots_available == 0);
+        CHECK(profile.allocation_bytes == sizeof(jw_machine));
+        if (i == 0) first = profile;
+        else CHECK(profile.allocation_bytes == first.allocation_bytes);
+    }
+
+    CHECK(jw_profile_query(JW_PROFILE_RAW_CARTRIDGE, &raw) == JW_OK);
+    CHECK(raw.profile_id == JW_PROFILE_RAW_CARTRIDGE);
+    CHECK(strcmp(raw.name, "jaggywar-raw-cartridge-policy-boot") == 0);
+    CHECK(raw.max_content_bytes == 2097152);
+    CHECK(raw.max_payload_bytes == 0);
+    CHECK(raw.max_work_steps == 1000000);
+    /* Profile 6 offers no object-list video: the query must not advertise a
+     * capability whose render path always faults. */
+    CHECK(raw.video_available == 0);
+    CHECK(raw.max_video_width == 0 && raw.max_video_height == 0);
+    CHECK(raw.media_available == 0 && raw.snapshots_available == 0);
+    CHECK(raw.allocation_bytes == first.allocation_bytes + 2097152);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     jw_profile profile;
@@ -575,7 +1168,9 @@ int main(int argc, char **argv)
     if (argc == 2 && strcmp(argv[1], "api") == 0) return test_api_failures();
     if ((argc == 3 || argc == 4) && strcmp(argv[1], "--write-fixture") == 0) {
         uint8_t bytes[64] = {0};
+        uint8_t chunk[4096];
         size_t length = 34, i;
+        int raw_nops = 0;
         FILE *file;
         fixture(bytes);
         if (argc == 4) {
@@ -585,6 +1180,8 @@ int main(int argc, char **argv)
             else if (!strcmp(argv[3], "trailing")) length = 35;
             else if (!strcmp(argv[3], "endian")) { bytes[4] = 1; bytes[5] = 0; }
             else if (!strcmp(argv[3], "oversize")) length = (size_t)JW_MAX_CONTENT_BYTES+1;
+            else if (!strcmp(argv[3], "raw")) { length = (size_t)JW_CARTRIDGE_MAX_BYTES; raw_nops = 1; }
+            else if (!strcmp(argv[3], "raw-oversize")) { length = (size_t)JW_CARTRIDGE_MAX_BYTES + 1u; raw_nops = 1; }
             else if (!strcmp(argv[3], "tom")) { tom_fixture(bytes); length = 54; }
             else if (!strcmp(argv[3], "dsp-fault")) { dsp_fault_fixture(bytes); length = 52; }
             else return 2;
@@ -592,16 +1189,188 @@ int main(int argc, char **argv)
         file = fopen(argv[2], "wb");
         CHECK(file != NULL);
         if (length <= sizeof(bytes)) CHECK(fwrite(bytes, 1, length, file) == length);
-        else for (i = 0; i < length; ++i) CHECK(fputc(0, file) != EOF);
+        else {
+            /* Large fixtures are generated under the build tree only, never
+             * tracked. The raw modes place two NOPs at the entry offset. */
+            memset(chunk, 0, sizeof(chunk));
+            for (i = 0; i < length; i += sizeof(chunk)) {
+                const size_t n = length - i < sizeof(chunk) ? length - i : sizeof(chunk);
+                const int holds_nops = raw_nops && i <= 0x2000u && 0x2000u + 4u <= i + n;
+                if (holds_nops) {
+                    put16(chunk + (0x2000u - i), 0x4e71);
+                    put16(chunk + (0x2002u - i), 0x4e71);
+                }
+                CHECK(fwrite(chunk, 1, n, file) == n);
+                if (holds_nops) {
+                    put16(chunk + (0x2000u - i), 0);
+                    put16(chunk + (0x2002u - i), 0);
+                }
+            }
+        }
         CHECK(fclose(file) == 0);
         return 0;
     }
-    if (argc != 1 && !(argc == 2 && !strcmp(argv[1], "--expect-wrong"))) return 2;
+    if (argc != 1 && !(argc == 2 && (!strcmp(argv[1], "--expect-wrong") ||
+                                     !strcmp(argv[1], "--expect-wrong-cartridge") ||
+                                     !strcmp(argv[1], "--expect-wrong-movem") ||
+                                     !strcmp(argv[1], "--expect-wrong-policy-entry") ||
+                                     !strcmp(argv[1], "--expect-wrong-policy-stack") ||
+                                     !strcmp(argv[1], "--expect-wrong-policy-first-word") ||
+                                     !strcmp(argv[1], "--expect-wrong-policy-refusal")))) return 2;
     CHECK(jw_profile_query(1, &profile) == JW_OK);
     CHECK(profile.profile_id == 1);
     CHECK(strcmp(profile.name, "jaggywar-diagnostic-ntsc") == 0);
     if (argc == 2 && strcmp(argv[1], "--expect-wrong") == 0) {
         CHECK(profile.profile_id == 2);
+    }
+    if (argc == 2 && strcmp(argv[1], "--expect-wrong-movem") == 0) {
+        jw_machine *machine = NULL;
+        const jw_status status = movem_cartridge_machine(JW_CARTRIDGE_BASE, &machine);
+        jw_machine_destroy(machine);
+        /* Deliberately wrong expectation: before the fix a MOVEM load from the
+         * cartridge faulted. With the fix it succeeds, so this control exits 1
+         * with the marker; a regression that restores the fault lets the control
+         * pass and TestVerification reports the missing marker as a failure.
+         * Require exactly JW_OK for the fix-present branch: any other status
+         * means the control cannot tell the targeted regression from an
+         * unrelated load failure, so it fails loudly with a distinct code
+         * instead of reporting the marker. */
+        if (status == JW_GUEST_FAULT) return 0;
+        if (status != JW_OK) {
+            fprintf(stderr, "%s:%d: movem control could not distinguish: %s\n",
+                    __FILE__, __LINE__, jw_status_string(status));
+            return 2;
+        }
+        fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, "movem cartridge read");
+        return 1;
+    }
+    if (argc == 2 && strcmp(argv[1], "--expect-wrong-cartridge") == 0) {
+        static const uint16_t nops[] = {0x4e71, 0x4e71};
+        jw_config config = {JW_API_VERSION, JW_PROFILE_RAW_CARTRIDGE};
+        jw_machine *machine = NULL, *snapshot = NULL;
+        uint8_t *image;
+        int detected;
+        CHECK(jw_machine_create(&config, &machine) == JW_OK && machine != NULL);
+        image = raw_image(0x2004, 0, nops, 2);
+        CHECK(image != NULL);
+        put16(image + 0x2000, 0x4e71);
+        put16(image + 0x2002, 0x4e71);
+        CHECK(jw_machine_load(machine, image, 0x2004) == JW_OK);
+        free(image);
+        CHECK(snapshot_machine(machine, &snapshot) == 0 && snapshot != NULL);
+        machine->cartridge[0x10] ^= 0xff;
+        detected = !same_machine(machine, snapshot);
+        snapshot_free(snapshot);
+        jw_machine_destroy(machine);
+        /* Deliberately failing control: the deep comparison must detect the
+         * flipped cartridge byte. A shallow compare returns 0 here, lets this
+         * control pass, and TestVerification treats that as the failure. The
+         * resources are freed first so a leak detector cannot mask the exit. */
+        if (detected) {
+            fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, "same_machine(machine, snapshot)");
+            return 1;
+        }
+        return 0;
+    }
+    /* Policy-entry control: a descriptor override must move the step-0 PC to
+     * $802004. With the entry honoured this exits 1 with the marker; a regression
+     * that hard-codes $802000 exits 0 and TestVerification reports the missing
+     * marker. Any other load status cannot distinguish its target from an
+     * unrelated failure, so it prints a distinct line and exits 2. The machine is
+     * destroyed before the exit so a leak detector cannot mask the code. */
+    if (argc == 2 && strcmp(argv[1], "--expect-wrong-policy-entry") == 0) {
+        jw_machine *machine = NULL;
+        jw_status status;
+        uint32_t pc;
+        status = policy_control_load(0x2004, 0, 0, &machine);   /* move the descriptor's value */
+        if (status != JW_OK) {
+            fprintf(stderr, "%s:%d: policy entry control could not distinguish: %s\n",
+                    __FILE__, __LINE__, jw_status_string(status));
+            return 2;
+        }
+        pc = machine->state.pc;
+        jw_machine_destroy(machine);
+        if (pc == 0x802004) {
+            fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, "policy entry pc");
+            return 1;
+        }
+        if (pc == 0x802000) return 0;
+        fprintf(stderr, "%s:%d: policy entry control could not distinguish: %s\n",
+                __FILE__, __LINE__, jw_status_string(status));
+        return 2;
+    }
+    /* Policy-stack control: a descriptor override must move the initial SP to
+     * $1000. With the stack honoured this exits 1 with the marker; a regression
+     * that hard-codes $1FFFFC exits 0. */
+    if (argc == 2 && strcmp(argv[1], "--expect-wrong-policy-stack") == 0) {
+        jw_machine *machine = NULL;
+        jw_status status;
+        uint32_t sp;
+        status = policy_control_load(0, 0x1000, 0, &machine);   /* move the descriptor's value */
+        if (status != JW_OK) {
+            fprintf(stderr, "%s:%d: policy stack control could not distinguish: %s\n",
+                    __FILE__, __LINE__, jw_status_string(status));
+            return 2;
+        }
+        sp = machine->state.sp;
+        jw_machine_destroy(machine);
+        if (sp == 0x1000) {
+            fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, "policy initial stack");
+            return 1;
+        }
+        if (sp == 0x1FFFFC) return 0;
+        fprintf(stderr, "%s:%d: policy stack control could not distinguish: %s\n",
+                __FILE__, __LINE__, jw_status_string(status));
+        return 2;
+    }
+    /* Policy-first-word control: the first step must fetch the word at file
+     * offset $2000 (MOVE.L #$12345678,D0), so D0 becomes $12345678 and PC reaches
+     * $802006. A regression that fetches from file offset 0 runs the NOP there,
+     * leaving D0 zero and PC at $802002, and this control exits 0. */
+    if (argc == 2 && strcmp(argv[1], "--expect-wrong-policy-first-word") == 0) {
+        jw_machine *machine = NULL;
+        jw_input input = {{0, 0}};
+        jw_advance_result result;
+        jw_status status;
+        uint32_t d0, pc;
+        status = policy_control_load(0, 0, 0, &machine);
+        if (status != JW_OK) {
+            fprintf(stderr, "%s:%d: policy first-word control could not load: %s\n",
+                    __FILE__, __LINE__, jw_status_string(status));
+            return 2;
+        }
+        status = jw_machine_advance(machine, 1, &input, &result);
+        d0 = machine->state.d[0];
+        pc = machine->state.pc;
+        jw_machine_destroy(machine);
+        if (status == JW_OK && d0 == 0x12345678 && pc == 0x802006) {
+            fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, "policy first word");
+            return 1;
+        }
+        if (status == JW_OK && d0 == 0 && pc == 0x802002) return 0;
+        fprintf(stderr, "%s:%d: policy first-word control could not distinguish: %s\n",
+                __FILE__, __LINE__, jw_status_string(status));
+        return 2;
+    }
+    /* Policy-refusal control: an image shorter than the entry offset plus two
+     * bytes must be refused as JW_MALFORMED_CONTENT. A regression that clamps
+     * instead of refusing accepts it and this control exits 0. */
+    if (argc == 2 && strcmp(argv[1], "--expect-wrong-policy-refusal") == 0) {
+        jw_machine *machine = NULL;
+        jw_status status;
+        /* One byte short of the entry offset plus the two-byte instruction: the
+         * entry at $2000 needs bytes through $2001, so a 0x2001-byte load must
+         * be refused rather than clamped. */
+        status = policy_control_load(0, 0, (size_t)0x2000 + 1u, &machine);
+        jw_machine_destroy(machine);   /* NULL on the expected refusal */
+        if (status == JW_MALFORMED_CONTENT) {
+            fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, "policy refusal status");
+            return 1;
+        }
+        if (status == JW_OK) return 0;
+        fprintf(stderr, "%s:%d: policy refusal control could not distinguish: %s\n",
+                __FILE__, __LINE__, jw_status_string(status));
+        return 2;
     }
     CHECK(profile.arena_bytes == 2097152);
     CHECK(profile.max_content_bytes == 65568);
@@ -622,7 +1391,7 @@ int main(int argc, char **argv)
     }
     {
         jw_profile larger, cleared = {0};
-        jw_config config = {JW_API_VERSION, 6};
+        jw_config config = {JW_API_VERSION, 7};
         jw_machine *machine = NULL;
         CHECK(jw_profile_query(JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_320X240, &larger) == JW_OK);
         CHECK(larger.profile_id == 3);
@@ -631,7 +1400,7 @@ int main(int argc, char **argv)
         CHECK(larger.logical_input_ports == 2 && larger.logical_input_mask == JW_PAD_MASK);
         CHECK(larger.audio_available == 1 && larger.media_available == 0 && larger.snapshots_available == 0);
         memset(&larger, 0xa5, sizeof(larger));
-        CHECK(jw_profile_query(6, &larger) == JW_UNSUPPORTED_PROFILE);
+        CHECK(jw_profile_query(7, &larger) == JW_UNSUPPORTED_PROFILE);
         CHECK(memcmp(&larger, &cleared, sizeof(larger)) == 0);
         CHECK(jw_machine_create(&config, &machine) == JW_UNSUPPORTED_PROFILE && machine == NULL);
     }
@@ -702,6 +1471,27 @@ int main(int argc, char **argv)
         CHECK(jw_profile_query(1, NULL) == JW_INVALID_ARGUMENT);
         CHECK(strcmp(jw_status_string((jw_status)999), "unknown_status") == 0);
     }
+    {
+        jw_config config = {JW_API_VERSION, JW_PROFILE_RAW_CARTRIDGE};
+        jw_machine *machine = NULL;
+        /* The instance allocation succeeds, then the cartridge allocation fails. */
+        fail_allocation_after = 1;
+        CHECK(jw_machine_create(&config, &machine) == JW_OUT_OF_MEMORY);
+        CHECK(machine == NULL);
+        fail_allocation_after = -1;
+        CHECK(jw_machine_create(&config, &machine) == JW_OK && machine != NULL);
+        jw_machine_destroy(machine);
+    }
+    CHECK(test_raw_cartridge_boundaries() == 0);
+    CHECK(test_raw_cartridge_refusal() == 0);
+    CHECK(test_raw_cartridge_profile() == 0);
+    CHECK(test_policy_entry_state() == 0);
+    CHECK(test_policy_entry_never_loaded() == 0);
+    CHECK(test_policy_first_instruction() == 0);
+    CHECK(test_raw_cartridge_faults() == 0);
+    CHECK(test_raw_cartridge_movem() == 0);
+    CHECK(test_extent_width_zero() == 0);
+    CHECK(test_profile_query_identity() == 0);
     CHECK(test_tom_profile_lifecycle() == 0);
     return test_profile_matching();
 }

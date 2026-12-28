@@ -19,7 +19,119 @@ if [ -n "$paths" ]; then
     exit 1
 fi
 
-# Absolute home directory paths in any tracked file, binaries included.
+# Refuse an oversized or binary tracked file unless it is an exact allowlist entry.
+# The allowlist is resolved from this script's directory so the scratch-repo
+# control in tests/TestPublicTree.cmake reads the real list, not a local one.
+size_limit=1048576
+script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+allowlist="$script_dir/public-tree-allowlist.txt"
+if [ ! -r "$allowlist" ]; then
+    echo 'Public tree allowlist is missing or unreadable.' >&2
+    exit 1
+fi
+# Enumerate the whole index from the repository top, so a run below the root
+# still sees every tracked path.
+top=$(git rev-parse --show-toplevel) || {
+    echo 'Public tree check cannot resolve the repository root.' >&2
+    exit 1
+}
+index=$(mktemp "${TMPDIR:-/tmp}/check-public-tree.XXXXXX") || {
+    echo 'Public tree check cannot create a temporary file.' >&2
+    exit 1
+}
+trap 'rm -f "$index"' EXIT
+# Capture the whole index NUL-delimited so unusual names are not C-quoted.
+git -C "$top" ls-files --cached -z > "$index"
+listed=$(tr -cd '\000' < "$index" | wc -c | tr -d ' ')
+if [ "$listed" -eq 0 ]; then
+    echo 'Public tree has no tracked files; the check cannot be vacuous.' >&2
+    exit 1
+fi
+# POSIX sh has no NUL-delimited read, so xargs -0 splits the list. A failing
+# path prints its reason and exits 255, which stops xargs; the outer test turns
+# that into exit 1. The size and binary checks inspect the staged blob, not the
+# worktree copy, so a staged blob that differs from the worktree is still caught.
+export top allowlist size_limit
+if ! xargs -0 sh -c '
+    for path do
+        [ -n "$path" ] || continue
+        # Resolve the mode and blob hash from the index entry, not the worktree,
+        # so a path staged as a symlink is refused even when its worktree copy is
+        # a regular file. A failed lookup must refuse, never pass.
+        entry=$(git -C "$top" ls-files -s -- ":(literal)$path") || {
+            echo "Public tree cannot resolve the index entry for: $path" >&2
+            exit 255
+        }
+        if [ -z "$entry" ]; then
+            echo "Public tree cannot resolve the index entry for: $path" >&2
+            exit 255
+        fi
+        mode=$(printf "%s\n" "$entry" | cut -d" " -f1)
+        case "$mode" in
+            100644|100755) ;;
+            *)
+                echo "Public tree contains a non-regular tracked path: $path" >&2
+                exit 255
+                ;;
+        esac
+        # A tracked file deleted from the worktree but not staged is still absent.
+        if [ ! -e "$top/$path" ] && [ ! -L "$top/$path" ]; then
+            echo "Public tree index lists a path absent from the worktree: $path" >&2
+            exit 255
+        fi
+        blob=$(printf "%s\n" "$entry" | cut -d" " -f2)
+        if [ -z "$blob" ]; then
+            echo "Public tree cannot resolve the index entry for: $path" >&2
+            exit 255
+        fi
+        # Fail closed: a missing or unreadable blob refuses with a named message.
+        if ! size=$(git -C "$top" cat-file -s "$blob"); then
+            echo "Public tree cannot read the index blob for: $path" >&2
+            exit 255
+        fi
+        size=$(printf "%s" "$size" | tr -d " ")
+        case "$size" in
+            ""|*[!0-9]*)
+                echo "Public tree cannot read the index blob for: $path" >&2
+                exit 255
+                ;;
+        esac
+        if [ "$size" -gt "$size_limit" ]; then
+            echo "Public tree contains an oversized tracked file: $path" >&2
+            exit 255
+        fi
+        # The allowlist permits known binaries by path; it never exempts size.
+        # Compare whole lines exactly: `grep -F -x` would split a path holding a
+        # newline into several patterns, and -x matches if ANY pattern equals an
+        # allowlist line, so such a path could borrow the permit of a listed entry.
+        allowed=no
+        while IFS= read -r entry || [ -n "$entry" ]; do
+            if [ "$entry" = "$path" ]; then
+                allowed=yes
+                break
+            fi
+        done < "$allowlist"
+        if [ "$allowed" = yes ]; then
+            continue
+        fi
+        blobfile=$(mktemp "${TMPDIR:-/tmp}/check-public-tree.blob.XXXXXX") || exit 255
+        if ! git -C "$top" cat-file blob "$blob" > "$blobfile"; then
+            rm -f "$blobfile"
+            echo "Public tree cannot read the index blob for: $path" >&2
+            exit 255
+        fi
+        if ! LC_ALL=C tr -d "\000" < "$blobfile" | cmp -s - "$blobfile"; then
+            rm -f "$blobfile"
+            echo "Public tree contains an unlisted binary file: $path" >&2
+            exit 255
+        fi
+        rm -f "$blobfile"
+    done
+' sh < "$index"; then
+    exit 1
+fi
+
+# Absolute home directory paths in any tracked text file; -I skips binaries.
 status=0
 git grep --cached -nIE -e '(^|[^A-Za-z0-9_.])(/Users/|/home/|[A-Za-z]:\\+Users\\+)[A-Za-z0-9_]' \
     -- ':(top)' >&2 || status=$?

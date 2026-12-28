@@ -80,6 +80,10 @@ enum { JW_RISC_RULE_FLAGS, JW_RISC_RULE_REG1, JW_RISC_RULE_IMMEDIATE };
  * policy. */
 #define JW_GPU_INSTRUCTIONS_PER_STEP 9u
 
+/* How jw_machine_load admits content: the versioned JGD1/JWH envelopes of
+ * profiles 1 to 5, or one raw big-endian cartridge image. */
+enum jw_content_kind { JW_CONTENT_ENVELOPE = 0, JW_CONTENT_RAW_CARTRIDGE = 1 };
+
 typedef struct jw_profile_desc {
     uint32_t id;
     const char *name;
@@ -88,6 +92,11 @@ typedef struct jw_profile_desc {
     uint64_t rgb16_attrs;   /* Object attribute phrase, zero if not offered. */
     uint64_t indexed_attrs; /* Object attribute phrase, zero if not offered. */
     int exceptions;         /* Guest-visible exception delivery, user mode and the extra privileged and trap forms. */
+    enum jw_content_kind content_kind; /* Envelope parser or raw cartridge admission. */
+    uint32_t entry_offset;  /* Offset of the entry word within admitted content. */
+    uint32_t initial_stack; /* Supervisor stack pointer installed by load. */
+    uint32_t max_content_bytes; /* Largest admitted content size. */
+    uint32_t max_payload_bytes; /* Largest envelope payload, zero if not offered. */
 } jw_profile_desc;
 /* NULL for an unsupported profile ID. Static library storage. Never NULL for a
  * live instance's profile_id, which jw_machine_create validates. */
@@ -146,6 +155,14 @@ struct jw_machine {
     uint32_t profile_id;
     uint8_t *handoff;
     uint32_t handoff_header_bytes;
+    /* Profile 6's own storage: admitted raw cartridge bytes, its capacity and
+     * the entry/stack copied from the descriptor at create. Never payload,
+     * load_address or handoff. */
+    uint8_t *cartridge;
+    uint32_t cartridge_bytes;
+    uint32_t cartridge_capacity;
+    uint32_t cartridge_entry_offset;
+    uint32_t cartridge_initial_stack;
     jw_state state;
     jw_devices devices;
     jw_risc dsp;

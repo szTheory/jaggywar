@@ -10,6 +10,11 @@
 #define JW_HANDOFF_CONTENT_BYTES (JW_HANDOFF_HEADER_BYTES + JW_ARENA_BYTES + JW_HANDOFF_ROM_BYTES)
 #define JW_HANDOFF_TIMED_CONTENT_BYTES (JW_HANDOFF_TIMED_HEADER_BYTES + JW_ARENA_BYTES + JW_HANDOFF_ROM_BYTES)
 
+/* The raw-cartridge map: the same window base, its own admitted length. Reads
+ * are bounded by the loaded size, never by this maximum. */
+#define JW_CARTRIDGE_BASE UINT32_C(0x800000)
+#define JW_CARTRIDGE_MAX_BYTES UINT32_C(0x200000)
+
 /* Internal diagnostic path. JWH1 holds big-endian D0-D7, A0-A6, active and
  * inactive SP, PC, SR and a reserved zero word, followed by 2 MiB of launch
  * RAM and 2 MiB of cartridge ROM. JWH2 inserts sixteen big-endian TOM timing

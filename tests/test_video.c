@@ -459,6 +459,36 @@ static int direct320_video(int faults)
     return 0;
 }
 
+/* Profile 6 offers no direct RGB16 phrase (rgb16_attrs is zero). A zero guest
+ * attribute phrase must therefore be refused, not treated as the direct shape;
+ * before the guard it rendered a valid 160x120 field. A nonzero phrase is
+ * refused too, because profile 6 offers no phrase at all. */
+static int raw_cartridge_video(void)
+{
+    const uint64_t header=(UINT64_C(0x5000)<<40)|UINT64_C(0x2221E0000);
+    jw_config c={JW_API_VERSION,JW_PROFILE_RAW_CARTRIDGE};
+    jw_machine *m=NULL;jw_advance_result r;uint32_t before[16];unsigned i;
+    CHECK(jw_machine_create(&c,&m)==JW_OK && m!=NULL);
+    for(i=0;i<16;++i)m->devices.pixels[i]=0x12345678u+i;
+    memcpy(before,m->devices.pixels,sizeof(before));
+    m->state.video_mode=7;m->state.video_phase=63;m->state.video_olp=0x1100;
+    set64(m->ram+0x1100,header);
+    set64(m->ram+0x1108,0);
+    set64(m->ram+0x1110,4);
+    memset(&r,0,sizeof(r));
+    CHECK(jw_devices_tick(m,&r)==0);
+    CHECK(m->state.fault==JW_FAULT_DEVICE && m->state.video_fields==0 && !r.video.valid);
+    CHECK(!memcmp(before,m->devices.pixels,sizeof(before)));
+    /* A nonzero phrase is refused too: no phrase is offered on profile 6. */
+    m->state.fault=JW_FAULT_NONE;m->state.video_phase=63;
+    set64(m->ram+0x1108,UINT64_C(0x0000000280a0c000));
+    memset(&r,0,sizeof(r));
+    CHECK(jw_devices_tick(m,&r)==0);
+    CHECK(m->state.fault==JW_FAULT_DEVICE && m->state.video_fields==0 && !r.video.valid);
+    jw_machine_destroy(m);
+    return 0;
+}
+
 int main(int argc,char **argv)
 {
     jw_config c={JW_API_VERSION,1};jw_machine *m=NULL;int result;
@@ -469,7 +499,7 @@ int main(int argc,char **argv)
         CHECK(!memcmp(r.video.pixels,wrong_pixels,sizeof(wrong_pixels)));
     }
     result=argc==2 && !strcmp(argv[1],"boundaries") ?
-        (boundaries(m) || adversarial(m) || useful_video(1) || direct_video(1) || direct320_video(1)) :
-        (fields(m) || useful_video(0) || direct_video(0) || direct320_video(0));
+        (boundaries(m) || adversarial(m) || useful_video(1) || direct_video(1) || direct320_video(1) || raw_cartridge_video()) :
+        (fields(m) || useful_video(0) || direct_video(0) || direct320_video(0) || raw_cartridge_video());
     jw_machine_destroy(m);return result;
 }

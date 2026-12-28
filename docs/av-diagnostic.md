@@ -31,8 +31,8 @@ ports, write $807E. Logical API set bits mean pressed and clear the selected rea
 bit. Standard identity lines C1/C2/C3 stay high. JOYBUTS bit4 is high as the profile's
 NTSC-oriented software policy (MAME config-bit corroboration); this does not
 establish a physical video standard. Unused bits are high. JOYSTICK low bits1..7
-reflect enabled row outputs. Bit0 is a fixed pull-up on profiles 1 to 4 and
-the [cartridge EEPROM](native-contract.md#cartridge-eeprom) data output on
+reflect enabled row outputs. Bit0 is a fixed pull-up on profiles 1 to 4 and 6,
+and the [cartridge EEPROM](native-contract.md#cartridge-eeprom) data output on
 profile 5. No accessory behavior is inferred from it.
 
 JOYSTICK accepts only word writes with bit15, bit8 and low-eight selectors, and
@@ -127,13 +127,13 @@ matching hashes or emulator output are not the oracle.
 The selected pre-external-receiver I2S path accepts long writes to the transmit
 words LTXD=$F1A148 and RTXD=$F1A14C, SCLK=$F1A150 (N0..255) and
 SMODE=$F1A154 (0 disabled or5 internal/WS-enabled16-bit mode). On profiles 1 to
-4 the guest is the 68000, LTXD plays left and RTXD right, and transmit values
+4 and 6 the guest is the 68000, LTXD plays left and RTXD right, and transmit values
 must fit16 bits. On profile 5, with or without a handoff, LTXD plays right and
 RTXD left, the low16 bits of a transmit write are kept, the
 [DSP](native-contract.md#profile-5-dsp) can drive the transmit words, and SMODE
 also accepts5 with serial interrupt enable bits. Those transmit like5 and latch
 the DSP [sound interrupt](native-contract.md#sound-interrupt). Unimplemented
-widths, reads and modes, and on profiles 1 to 4 the interrupt bits, fault before
+widths, reads and modes, and on profiles 1 to 4 and 6 the interrupt bits, fault before
 changing state. PWM and SSTAT readback remain unimplemented.
 The [TRM Rev8 pp90–92](https://hillsoftware.com/files/atari/jaguar/jag_v8.pdf)
 defines this guest-programmable serial path. The
@@ -153,7 +153,7 @@ the hardware result. The RTXD word transfers at
 the first rising half-edge,32*(N+1) serial clock units; the LTXD word at the
 falling edge,64*(N+1), which emits [left,right] in the profile's channel order.
 A unit is a virtual tick on profiles 1
-to 4 and a system clock on profile 5, where each transfer happens on the first
+to 4 and 6, and a system clock on profile 5, where each transfer happens on the first
 work step that crosses its threshold. The held word repeats without a replacement.
 Mode/divider writes reset phase, discard an incomplete pair, retain holding
 values and rearm both channels as unconsumed; their instruction-end tick skips
@@ -162,10 +162,10 @@ serial keeps STOP idle runnable. Device order is PIT, video, serial after each
 committed work step; an earlier event fault stops later events in that tick.
 
 Signed S16 conversion is an API receiver policy preserving all16 source bits:
-LTXD/RTXD words 4000/C000 give [16384,-16384] on profiles 1 to 4 and
+LTXD/RTXD words 4000/C000 give [16384,-16384] on profiles 1 to 4 and 6, and
 [-16384,16384] on profile 5; likewise 2000/A000 gives [8192,-24576] or
 [-24576,8192] and 8000/FFFF gives [-32768,-1] or [-1,-32768].
-On profiles 1 to 4 the nominal software transport reference is 3,072,000 virtual
+On profiles 1 to 4 and 6 the nominal software transport reference is 3,072,000 virtual
 ticks/sec, unrelated to a physical Jaguar clock. On those profiles the pair
 period is 64*(N+1) ticks and the exact rate is 48000/(N+1); profile 5 follows the
 [system clock](#profile-5-serial-clock) instead.
@@ -213,7 +213,7 @@ divider write restarts the period.
 | 8 | 576, 48000/9 | 64, 26590906/576, about 46,164.8 |
 | 19 | 1,280, 48000/20 | 142 or 143, 26590906/1280, about 20,774.1 |
 
-Profiles 1 to 4 keep the "Before" column. On profile 5 transmit words are
+Profiles 1 to 4 and 6 keep the "Before" column. On profile 5 transmit words are
 consumed about nine times sooner. Overwrites are accepted regardless of the
 clock on every profile: a write over a word that has not been taken replaces the
 held value.

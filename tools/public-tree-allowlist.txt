@@ -1,0 +1,9 @@
+tests/data/m68000-arith-ea.bin
+tests/data/m68000-breadth-1.bin
+tests/data/m68000-breadth-2.bin
+tests/data/m68000-breadth-3.bin
+tests/data/m68000-breadth-4.bin
+tests/data/m68000-breadth-5.bin
+tests/data/m68000-exceptions-1.bin
+tests/data/m68000-movem.bin
+tests/data/m68000-slice.bin

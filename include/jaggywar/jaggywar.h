@@ -19,6 +19,11 @@ extern "C" {
  * base and the group-0 vector-3 address-error frame for an odd width>1 RAM data
  * access; see the native contract. */
 #define JW_PROFILE_DEVELOPMENT_DIRECT_LOAD_TOM UINT32_C(5)
+/* Profile 6 is the policy boot: a raw big-endian cartridge image mapped
+ * read-only at $800000, with the entry at file offset $2000, SSP $1FFFFC and
+ * SR $2700. It admits no JGD1/JWH1/JWH2/ELF/ZIP envelope, has no handoff, and
+ * carries the synthetic PIT; see the native contract. */
+#define JW_PROFILE_RAW_CARTRIDGE UINT32_C(6)
 #define JW_ARENA_BYTES UINT32_C(2097152)
 #define JW_MAX_PAYLOAD_BYTES UINT32_C(65536)
 #define JW_MAX_CONTENT_BYTES UINT32_C(65568)
@@ -86,10 +91,11 @@ typedef struct jw_profile {
     uint32_t max_video_height;
 } jw_profile;
 
-/* JW_FAULT_EXCEPTION_DELIVERY (profiles 4 and 5): the exception or interrupt frame
+/* JW_FAULT_EXCEPTION_DELIVERY (profiles 4, 5 and 6): the exception or interrupt frame
  * could not be pushed (odd stack pointer; below 6 for a six-byte frame or below 14
  * for the profile-5 group-0 frame; or a non-RAM stack pointer) or the handler
- * could not be fetched (odd or non-RAM address). fault_address holds the stack
+ * could not be fetched (odd or non-RAM address; profile 6 can also fetch a
+ * handler from its cartridge image). fault_address holds the stack
  * pointer or handler address; nothing but the fault record changes. */
 typedef enum jw_fault {
     JW_FAULT_NONE = 0, JW_FAULT_UNSUPPORTED_OPCODE, JW_FAULT_ADDRESS, JW_FAULT_STATUS, JW_FAULT_DEVICE,
@@ -118,7 +124,7 @@ typedef struct jw_state {
     uint64_t total_steps;
     uint32_t d[8];
     /* A0-A6 only. A7 has one representation: sp is the active A7. On profiles
-     * 1 to 3 it is always the supervisor stack pointer. On profiles 4 and 5 it is the
+     * 1 to 3 it is always the supervisor stack pointer. On profiles 4, 5 and 6 it is the
      * supervisor pointer while SR.S is set and the user pointer while S is
      * clear, and inactive_sp holds the other pointer. inactive_sp is zero on
      * profiles 1 to 3 and after create, load and reset. */
@@ -129,7 +135,7 @@ typedef struct jw_state {
     uint32_t video_olp, video_mode, video_phase;
     uint64_t video_fields;
     /* audio_phase counts system clocks on profile 5 and work steps on
-     * profiles 1 to 4. */
+     * profiles 1 to 4 and 6. */
     uint32_t audio_mode, audio_divider, audio_phase;
     uint64_t audio_pairs;
     jw_fault fault;
@@ -163,7 +169,7 @@ typedef struct jw_audio {
     jw_audio_format format;
     /* The exact pair rate is rate_numerator / rate_denominator in Hz. SCLK is
      * the guest's serial clock divider.
-     * - Profiles 1 to 4 keep the nominal software rate 48000 / (SCLK+1), which
+     * - Profiles 1 to 4 and 6 keep the nominal software rate 48000 / (SCLK+1), which
      *   is not a physical Jaguar rate.
      * - On profile 5 rate_numerator is JW_NTSC_SYSTEM_CLOCK_HZ and
      *   rate_denominator is 64(SCLK+1), the system clocks per pair, not reduced.

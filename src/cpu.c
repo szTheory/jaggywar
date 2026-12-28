@@ -300,7 +300,7 @@ static int movem_pop(const jw_machine *m, jw_state *s, uint32_t mask, uint32_t b
         uint32_t v;
         if (!(mask&(1u<<i))) continue;
         *address=cursor;
-        if (!mem_extent(cursor,size)) {
+        if (!mem_cartridge_extent(m,cursor,size)) {
             writes->access=JW_ACCESS_READ;writes->access_width=size;
             return -1;
         }
