@@ -1182,17 +1182,18 @@ a counter limit or after a guest fault. Whole-request headroom is conservatively
 reserved in every cumulative counter before execution: insufficient headroom is
 LIMIT_EXCEEDED with no mutation. Counters never wrap.
 
-D0–D7 start zero, SR is 0x2700, PC/SP come from the direct-load envelope. Supported
+D0–D7 start zero, SR is 0x2700, PC/SP come from the direct-load envelope; profile 6
+installs its [policy entry values](#profile-6-policy-boot) instead. Supported
 forms are NOP, MOVEQ, MOVE.W/L immediate to abs.l, MOVE.W/L abs.l to Dn, MOVE.L Dn
 to abs.l, ADDQ.W/L Dn, CMPI.W/L Dn, BRA/BNE byte/word and supervisor STOP. No other
 addressing modes or instructions are implied. RTE and the selected TOM timer IRQ are available; see the
-[precise register/frame/tick policy](diagnostic.md#tom-timer-interrupt-and-return-variant). Status must remain supervisor, non-trace.
+[precise register/frame/tick policy](diagnostic.md#tom-timer-interrupt-and-return-variant). Status must remain non-trace, and supervisor on profiles 1 to 3.
 In profiles 2 and 3, STOP and MOVE to SR ignore the unused SR bits and store
 them as zero, as the 68000 does; a value that sets T or clears S faults with
 `JW_FAULT_STATUS`. The diagnostic profile still faults on unused SR bits in
 STOP. RTE refuses a restored value with T or an unused bit in every profile, and
-with a clear S in profiles 1 to 3. Profile 4 has a user mode, so a clear S is
-valid there and T still faults. Architectural semantics follow the linked
+with a clear S in profiles 1 to 3. Profiles 4, 5 and 6 have a user mode, so a
+clear S is valid there and T still faults. Architectural semantics follow the linked
 [Motorola reference](https://www.nxp.com/docs/en/reference-manual/M68000PRM.pdf).
 
 Profiles 2 and 3 implement a partial 68000. In addition to the forms above they
