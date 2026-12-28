@@ -523,12 +523,12 @@ function(require_policy_boot_wording text where)
   string(TOLOWER "${text}" lower)
   collapse_whitespace("${lower}" flat)
   require_term("${flat}" "policy boot" "${where}")
-  # A code span, emphasis or a link must not split a forbidden phrase.
+  # A code span, emphasis or an inline link must not split a forbidden phrase.
+  string(REGEX REPLACE "\\]\\([^)]*\\)" "" flat "${flat}")
   foreach(mark "`" "*" "_")
     string(REPLACE "${mark}" "" flat "${flat}")
   endforeach()
   string(REPLACE "[" "" flat "${flat}")
-  string(REPLACE "]" "" flat "${flat}")
   foreach(claim "from reset" "reset vector")
     forbid_term("${flat}" "${claim}" "${where}")
   endforeach()
@@ -812,6 +812,7 @@ control(p6-code-span docs/supported.md "${p6}" "${p6}It boots from `reset`.\n\n"
 control(p6-emphasis docs/supported.md "${p6}" "${p6}It reads the **reset** vector.\n\n" "${p6_supported} contains 'reset vector'")
 control(p6-underscore docs/supported.md "${p6}" "${p6}It boots from _reset_.\n\n" "${p6_supported} contains 'from reset'")
 control(p6-link docs/supported.md "${p6}" "${p6}It boots from [reset](x.md).\n\n" "${p6_supported} contains 'from reset'")
+control(p6-link-text docs/supported.md "${p6}" "${p6}It reads the [reset](x.md) vector.\n\n" "${p6_supported} contains 'reset vector'")
 # The profile-6 label inside each section. The heading holds the phrase too, so
 # it is put back after the replacement.
 control(p6-supported-label docs/supported.md "olicy boot" "olicy startup" "${p6_supported} does not contain 'policy boot'"
