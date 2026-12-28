@@ -606,6 +606,7 @@ function(check_profile6_claims root)
     collapse_whitespace("${lower}" flat)
     require_term("${flat}" "raw cartridge image of up to ${mib} mib" "${where}")
     require_size_figures("${body}" "${mib}" "${where}")
+    require_term("${flat}" "decodes the set that profile 4 accepts" "${where}")
     if(name STREQUAL "docs/supported.md")
       require_term("${flat}" "first guest blocker is unknown" "${where}")
     else()
@@ -838,6 +839,8 @@ control(size-storage-allocation docs/native-contract.md "a second ${mib} MiB all
 control(size-storage-content docs/native-contract.md "`max_content_bytes` ${mib} MiB, `max_payload_bytes` 0, and" "`max_content_bytes` ${wrong_mib} MiB, `max_payload_bytes` 0, and" "${storage} states '${wrong_mib} MiB'")
 control(size-direct-load docs/direct-load.md "Size above ${mib} MiB" "Size above ${wrong_mib} MiB" "${precedence} states '${wrong_mib} MiB'")
 control(size-direct-load-gone docs/direct-load.md "Size above ${mib} MiB" "Size above the queried maximum" "${precedence} states no size figure")
+control(p6-supported-cpu docs/supported.md "set that profile 4 accepts" "set that profile 2 accepts" "${p6_supported} does not contain 'decodes the set that profile 4 accepts'")
+control(p6-contract-cpu docs/native-contract.md "set that profile 4 accepts" "set that profile 2 accepts" "${p6_contract} does not contain 'decodes the set that profile 4 accepts'")
 
 # Budget drift: each keeps the earlier presence checks satisfied, so the exact
 # binding is what fails.
