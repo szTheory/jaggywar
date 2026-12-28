@@ -539,8 +539,8 @@ set(JW_PROFILE6_HEADING "Profile 6 policy boot")
 # The profile-6 size stated in prose comes from the source constant the profile
 # query returns (tests/test_machine.c asserts the two are equal). Reading the
 # source keeps this check runnable before anything is built.
-function(query_profile6_mib out)
-  file(READ "${JW_SOURCE_DIR}/src/cartridge_handoff.h" header)
+function(read_profile6_mib root out)
+  read_doc("${root}" src/cartridge_handoff.h header)
   if(NOT header MATCHES "#define[ \t]+JW_CARTRIDGE_MAX_BYTES[ \t]+UINT32_C\\((0x[0-9A-Fa-f]+)\\)")
     message(FATAL_ERROR "JW_DOCS: JW_CARTRIDGE_MAX_BYTES definition not found")
   endif()
@@ -551,6 +551,21 @@ function(query_profile6_mib out)
     message(FATAL_ERROR "JW_DOCS: JW_CARTRIDGE_MAX_BYTES ${bytes} is not a whole number of MiB")
   endif()
   set(${out} "${mib}" PARENT_SCOPE)
+endfunction()
+
+# Every size figure in text that states the profile-6 content size must be that
+# size, in MiB, and there must be at least one.
+function(require_size_figures text mib where)
+  collapse_whitespace("${text}" flat)
+  string(REGEX MATCHALL "[0-9][0-9.,]*[ -]?[KMG]i?B" figures "${flat}")
+  if(figures STREQUAL "")
+    message(FATAL_ERROR "JW_DOCS: ${where} states no size figure")
+  endif()
+  foreach(figure IN LISTS figures)
+    if(NOT figure STREQUAL "${mib} MiB")
+      message(FATAL_ERROR "JW_DOCS: ${where} states '${figure}', expected '${mib} MiB'")
+    endif()
+  endforeach()
 endfunction()
 
 # The public profile-6 claims. The probe report is class-only: it states the
@@ -577,7 +592,7 @@ function(check_profile6_claims root)
   read_doc("${root}" docs/policy-boot.md contract)
   require_term("${contract}" "policy-boot-probe.md" docs/policy-boot.md)
 
-  query_profile6_mib(mib)
+  read_profile6_mib("${root}" mib)
   foreach(name docs/supported.md docs/native-contract.md)
     read_doc("${root}" "${name}" page)
     section_of("${page}" "${JW_PROFILE6_HEADING}" "${name}" body)
@@ -590,6 +605,7 @@ function(check_profile6_claims root)
     string(TOLOWER "${body}" lower)
     collapse_whitespace("${lower}" flat)
     require_term("${flat}" "raw cartridge image of up to ${mib} mib" "${where}")
+    require_size_figures("${body}" "${mib}" "${where}")
     if(name STREQUAL "docs/supported.md")
       require_term("${flat}" "first guest blocker is unknown" "${where}")
     else()
@@ -663,6 +679,7 @@ function(control name file find replace expected)
   file(COPY "${JW_SOURCE_DIR}/tools/rebuild-compiled-guest.sh" DESTINATION "${root}/tools")
   file(COPY "${JW_SOURCE_DIR}/fixtures/development/exceptions.cmake" DESTINATION "${root}/fixtures/development")
   file(COPY "${JW_SOURCE_DIR}/include/jaggywar/jaggywar.h" DESTINATION "${root}/include/jaggywar")
+  file(COPY "${JW_SOURCE_DIR}/src/cartridge_handoff.h" DESTINATION "${root}/src")
   plant("${root}" "${name}" "${file}" "${find}" "${replace}")
   if(ARGC GREATER 5)
     plant("${root}" "${name}" "${ARGV5}" "${ARGV6}" "${ARGV7}")
@@ -744,7 +761,7 @@ control(probe-unlinked docs/policy-boot.md "(policy-boot-probe.md)" "(probe.md)"
 
 # Profile-6 claims: each forbidden phrasing, capitals, a line wrap, a lost term,
 # a renamed or emptied section and a drifted size figure.
-query_profile6_mib(mib)
+read_profile6_mib("${JW_SOURCE_DIR}" mib)
 math(EXPR wrong_mib "${mib} + 1")
 set(p6 "## ${JW_PROFILE6_HEADING}\n\n")
 set(p6_supported "docs/supported.md section '${JW_PROFILE6_HEADING}'")
@@ -797,6 +814,14 @@ control(probe-private-locator docs/policy-boot-probe.md "# Policy boot probe" "#
 # The budget paragraph states limits, not enforcement.
 control(budget-enforcement docs/policy-boot.md "not a record of what the run enforced" "all of which the run enforced" "does not contain 'not a record of what the run enforced'")
 control(budget-stopped docs/policy-boot.md "It stopped before guest execution" "It ran to the limit" "does not contain 'stopped before guest execution'")
+
+# The size follows the source constant, and every size figure in the section
+# follows it too.
+math(EXPR wrong_bytes "${wrong_mib} * 1048576" OUTPUT_FORMAT HEXADECIMAL)
+control(p6-size-source src/cartridge_handoff.h "JW_CARTRIDGE_MAX_BYTES UINT32_C(0x200000)" "JW_CARTRIDGE_MAX_BYTES UINT32_C(${wrong_bytes})" "${p6_supported} does not contain 'raw cartridge image of up to ${wrong_mib} mib'")
+control(p6-supported-figure docs/supported.md "bounded by the admitted length" "bounded by the admitted length and ${wrong_mib} MiB" "${p6_supported} states '${wrong_mib} MiB'")
+control(p6-contract-figure docs/native-contract.md "its ${mib} MiB cartridge buffer" "its ${wrong_mib} MiB cartridge buffer" "${p6_contract} states '${wrong_mib} MiB'")
+control(p6-contract-unit docs/native-contract.md "its ${mib} MiB cartridge buffer" "its ${mib} MB cartridge buffer" "${p6_contract} states '${mib} MB'")
 
 # Budget drift: each keeps the earlier presence checks satisfied, so the exact
 # binding is what fails.
