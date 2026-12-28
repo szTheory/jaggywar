@@ -616,6 +616,16 @@ function(check_profile6_claims root)
     endif()
   endforeach()
 
+  # The same size restated outside the two profile-6 sections.
+  foreach(entry "docs/native-contract.md|Profile and storage" "docs/direct-load.md|Refusal precedence")
+    string(REPLACE "|" ";" parts "${entry}")
+    list(GET parts 0 name)
+    list(GET parts 1 heading)
+    read_doc("${root}" "${name}" page)
+    section_of("${page}" "${heading}" "${name}" body)
+    require_size_figures("${body}" "${mib}" "${name} section '${heading}'")
+  endforeach()
+
   # The blank-line-delimited README paragraph that links the support section.
   read_doc("${root}" README.md readme)
   string(FIND "${readme}" "profile-6-policy-boot" at)
@@ -822,6 +832,12 @@ control(p6-size-source src/cartridge_handoff.h "JW_CARTRIDGE_MAX_BYTES UINT32_C(
 control(p6-supported-figure docs/supported.md "bounded by the admitted length" "bounded by the admitted length and ${wrong_mib} MiB" "${p6_supported} states '${wrong_mib} MiB'")
 control(p6-contract-figure docs/native-contract.md "its ${mib} MiB cartridge buffer" "its ${wrong_mib} MiB cartridge buffer" "${p6_contract} states '${wrong_mib} MiB'")
 control(p6-contract-unit docs/native-contract.md "its ${mib} MiB cartridge buffer" "its ${mib} MB cartridge buffer" "${p6_contract} states '${mib} MB'")
+set(storage "docs/native-contract.md section 'Profile and storage'")
+set(precedence "docs/direct-load.md section 'Refusal precedence'")
+control(size-storage-allocation docs/native-contract.md "a second ${mib} MiB allocation" "a second ${wrong_mib} MiB allocation" "${storage} states '${wrong_mib} MiB'")
+control(size-storage-content docs/native-contract.md "`max_content_bytes` ${mib} MiB, `max_payload_bytes` 0, and" "`max_content_bytes` ${wrong_mib} MiB, `max_payload_bytes` 0, and" "${storage} states '${wrong_mib} MiB'")
+control(size-direct-load docs/direct-load.md "Size above ${mib} MiB" "Size above ${wrong_mib} MiB" "${precedence} states '${wrong_mib} MiB'")
+control(size-direct-load-gone docs/direct-load.md "Size above ${mib} MiB" "Size above the queried maximum" "${precedence} states no size figure")
 
 # Budget drift: each keeps the earlier presence checks satisfied, so the exact
 # binding is what fails.
