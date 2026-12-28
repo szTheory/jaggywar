@@ -1104,10 +1104,12 @@ changed or released after the call, and must not overlap the instance.
 
 ### Cartridge map
 
-The image is mapped read-only at `$800000`. Instruction fetches and data reads
-succeed inside the admitted length, and a word or long access must be even. A
-read past the admitted length, or any write to the image, faults
-`JW_FAULT_ADDRESS`.
+The image is mapped read-only at `$800000`. Instruction fetches and operand
+reads succeed inside the admitted length, except that RTS and RTE pop from RAM
+only, and a word or long access must be even. Otherwise, a read past the
+admitted length, or an instruction's write to the image, faults
+`JW_FAULT_ADDRESS`. An exception or interrupt that cannot push its frame or
+fetch its handler faults `JW_FAULT_EXCEPTION_DELIVERY` instead.
 
 ### Entry state
 
@@ -1653,7 +1655,7 @@ instruction semantics. They are not hardware, prefetch or bus-timing evidence.
 Separate hand-derived vectors from the Motorola manual cover each listed
 instruction and addressing-mode pair and the refusal cases.
 
-On profiles 1 to 4 and 6, instruction and word/long accesses are explicit big-endian RAM accesses, even aligned and completely inside 0..0x1fffff; an odd word or long RAM data access faults with `JW_FAULT_ADDRESS`. Profile 6 also fetches instructions and reads data from its [cartridge image](#profile-6-policy-boot), under the same alignment rule. Profile 5 delivers the group-0 vector-3 frame for an odd width>1 RAM data access; an odd instruction fetch, an out-of-RAM even access and an odd device or ROM access keep `JW_FAULT_ADDRESS`. Addresses above the 24-bit space are rejected, not masked.
+On profiles 1 to 4 and 6, instruction and word/long accesses are explicit big-endian RAM accesses, even aligned and completely inside 0..0x1fffff; an odd word or long RAM data access faults with `JW_FAULT_ADDRESS`. Profile 6 also fetches instructions and reads operands from its [cartridge image](#profile-6-policy-boot), under the same alignment rule; RTS and RTE still pop from RAM only. Profile 5 delivers the group-0 vector-3 frame for an odd width>1 RAM data access; an odd instruction fetch, an out-of-RAM even access and an odd device or ROM access keep `JW_FAULT_ADDRESS`. Addresses above the 24-bit space are rejected, not masked.
 Selected TOM timer/interrupt, controller, OP video and serial-audio registers
 are additionally mapped; the controller pair also accepts one aligned long read.
 Profiles 2, 3, 4 and 6 also accept a 16-bit write of any value
