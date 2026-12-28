@@ -43,6 +43,12 @@ function(jw_c_target target)
     # fopen and friends are standard C here; MSVC otherwise rejects them (C4996).
     target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS)
   endif()
+  if(CMAKE_C_COMPILER_ID MATCHES "Clang")
+    # These approximate MSVC C4244 and C4267 so the local gate catches them
+    # before the weekly Windows run. Compound assignments are not covered, so
+    # the Windows run remains the authority.
+    target_compile_options(${target} PRIVATE -Wimplicit-int-conversion -Wshorten-64-to-32)
+  endif()
   if(JW_ENABLE_SANITIZERS)
     if(NOT CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
       message(FATAL_ERROR "Sanitizer configuration unsupported by this compiler")
