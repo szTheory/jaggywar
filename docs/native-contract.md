@@ -64,7 +64,7 @@ zero/refused work produces no output and preserves input and backing storage.
 Profile 1 keeps latest-field and accumulated-pair behavior. Profile1 reports
 16×2 pixels. Profile 2 reports 160×120 with a bounded unscaled indexed or
 RGB16 bitmap followed by a silent STOP4. Profile 3 reports 320×240. Every
-instance of every profile holds the same 76800-pixel backing storage; read
+instance of every profile holds the same 84480-pixel backing storage; read
 `allocation_bytes` from the query and assume no particular number. These are maximum
 currently implemented output, not a retail raster or a promise that every guest
 produces a field. Profiles 2, 3 and 4 admit only a matching JGD1 envelope; none
@@ -1173,8 +1173,9 @@ testing retain the project owner's existing decision boundaries.
 A diagnostic scheduler step is a project-defined unit, not a CPU cycle, Jaguar
 clock, frame or wall-time interval. Each step commits an eligible IRQ entry,
 otherwise one instruction, or while stopped an idle tick when a configured TOM
-timer (`pit0 != 0`), active video or serial-audio mode or a running DSP can progress,
-runs a running [profile 5 DSP](#profile-5-dsp) and then advances virtual devices by one tick. Timer progress does not require its interrupt source
+timer (`pit0 != 0`), active video or serial-audio mode or a running GPU or DSP can
+progress, runs a running [profile 5 GPU](#profile-5-gpu), then a running
+[profile 5 DSP](#profile-5-dsp), and then advances virtual devices by one tick. Timer progress does not require its interrupt source
 to be enabled. STOP returns WAITING only when another step is requested and there
 is no eligible interrupt and none of those devices can progress.
 Reaching the requested bound reports BUDGET. Loaded zero-work always returns NO_WORK, even at
