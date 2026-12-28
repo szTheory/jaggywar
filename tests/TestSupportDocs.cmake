@@ -324,10 +324,8 @@ function(check_policy_boot root)
   foreach(private .planning /Users/ .local/ "Application Support")
     forbid_term("${page}" "${private}" docs/policy-boot.md)
   endforeach()
-  # The label only: this page states real reset mechanics, so it has no phrase ban.
-  string(TOLOWER "${page}" page_lower)
-  collapse_whitespace("${page_lower}" page_flat)
-  require_term("${page_flat}" "policy boot" docs/policy-boot.md)
+  # The title carries the label. This page states real reset mechanics, so it has
+  # no phrase ban.
   require_term("${page}" "# Policy boot (profile 6)" docs/policy-boot.md)
 
   section_of("${page}" "The reset source" docs/policy-boot.md reset_source)
@@ -749,7 +747,6 @@ control(p6-readme-label README.md "olicy boot" "olicy startup" "README.md profil
 control(p6-renamed docs/native-contract.md "## ${JW_PROFILE6_HEADING}" "## Profile 6 entry" "docs/native-contract.md has no section '## ${JW_PROFILE6_HEADING}'")
 control(p6-emptied docs/native-contract.md "${p6}" "${p6}## Moved\n\n" "${p6_contract}: section is empty")
 control(p6-size docs/supported.md "raw cartridge image of up to ${mib} MiB" "raw cartridge image of up to ${wrong_mib} MiB" "${p6_supported} does not contain 'raw cartridge image of up to ${mib} mib'")
-control(p6-contract-label docs/policy-boot.md "olicy boot" "olicy startup" "docs/policy-boot.md does not contain 'policy boot'")
 
 # The profile-6 support boundary: the split, each excluded capability and each
 # negative claim, inverted or deleted.
