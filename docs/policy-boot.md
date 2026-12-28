@@ -116,11 +116,15 @@ the boot ROM in this milestone.
 
 ## Bounded run: budget and stopping rules
 
-The Phase 69 run was bounded at 4,000,000 work steps summed across calls, a
-30-minute wall-clock box, 1 replay and 0 fixes. `JW_MAX_WORK_STEPS` is 1,000,000
-per call, and `jw_machine_advance` refuses a larger request with
-`JW_LIMIT_EXCEEDED` (`src/machine.c:597`), so the harness must loop; four times
-the per-call cap is headroom over the single-run admission cap, not a target.
+The budget for the Phase 69 run was fixed in advance. These figures are the
+limits set for it, not a record of what the run enforced. The run was to be
+bounded at 4,000,000 work steps summed across calls, a 30-minute wall-clock box,
+1 replay and 0 fixes. It stopped before guest execution.
+
+`JW_MAX_WORK_STEPS` is 1,000,000 per call, and `jw_machine_advance` refuses a
+larger request with `JW_LIMIT_EXCEEDED` (`src/machine.c:597`), so the harness
+must loop; four times the per-call cap is headroom over the single-run admission
+cap, not a target.
 
 `JW_STOP_OUTPUT` is a yield on a `development` profile (`src/machine.c:648-651`)
 and consumes no blocker slot. A per-call `JW_STOP_BUDGET` means the call reached

@@ -432,7 +432,8 @@ function(check_policy_boot root)
   set(budget_where "docs/policy-boot.md section 'Bounded run: budget and stopping rules'")
   foreach(term 4,000,000 30-minute "1 replay" "0 fixes" "across calls" JW_MAX_WORK_STEPS
       1,000,000 JW_LIMIT_EXCEEDED JW_STOP_OUTPUT JW_STOP_BUDGET yield "insufficient evidence"
-      "second replay is outside the budget")
+      "second replay is outside the budget" "not a record of what the run enforced"
+      "stopped before guest execution")
     require_term("${budget_flat}" "${term}" "${budget_where}")
   endforeach()
 
@@ -792,6 +793,10 @@ control(p6-contract-label docs/native-contract.md "olicy boot" "olicy startup" "
 control(p6-readme-missing README.md "profile-6-policy-boot" "profile-six" "README.md has no profile-6 paragraph")
 control(probe-result docs/policy-boot-probe.md "Insufficient evidence" "Conclusive evidence" "does not contain 'insufficient evidence'")
 control(probe-private-locator docs/policy-boot-probe.md "# Policy boot probe" "# Policy boot probe .local/" "docs/policy-boot-probe.md contains '.local/'")
+
+# The budget paragraph states limits, not enforcement.
+control(budget-enforcement docs/policy-boot.md "not a record of what the run enforced" "all of which the run enforced" "does not contain 'not a record of what the run enforced'")
+control(budget-stopped docs/policy-boot.md "It stopped before guest execution" "It ran to the limit" "does not contain 'stopped before guest execution'")
 
 # Budget drift: each keeps the earlier presence checks satisfied, so the exact
 # binding is what fails.
