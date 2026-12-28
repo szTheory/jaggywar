@@ -25,9 +25,22 @@ ELF files. No firmware, retail game, save or vendor SDK material is bundled or
 needed. The compiled C guest does ship third-party MIT-0 sources; the
 [development guide](development-guest.md#compiled-c-guest) names them.
 
-The profile-6 policy boot and its bounded-run contract are stated in the
-[policy boot](policy-boot.md) page; the page is a policy statement, not a support
-claim.
+## Profile 6 policy boot
+
+**Supported:** the profile 6 policy boot. `jw_machine_load` and the
+`jaggywar-headless` `admit`, `run` and `capture` routes admit one
+raw cartridge image of up to 2 MiB
+in big-endian byte order. The image is mapped read-only at `$800000`, and reads
+are bounded by the admitted length. The machine then starts from a labelled,
+emulator-chosen entry state. The [policy boot](policy-boot.md) page states that
+state field by field with the bounded-run contract; the page is a policy
+statement, not a support claim.
+
+**Not supported:** retail boot, firmware, the console's startup handover,
+object-list video, persistent media, snapshots, JGD1, JWH, ELF or ZIP content,
+the SDL host and the libretro core, and any title, playable or compatibility
+claim. The private probe ended as insufficient evidence, and the first guest
+blocker is unknown; see the [probe report](policy-boot-probe.md).
 
 ## Video standard
 

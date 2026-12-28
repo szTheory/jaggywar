@@ -1078,6 +1078,67 @@ There is no call to inspect GPU registers: a guest copies its results to main
 RAM, where `jw_machine_read_ram` can read them. `tests/test_gpu_ops.c`,
 `tests/test_gpu.c` and `tests/test_risc_seam.c` cover this section.
 
+## Profile 6 policy boot
+
+Select profile 6 with `JW_PROFILE_RAW_CARTRIDGE` or the headless `--profile 6`
+route. `jw_profile_query` returns the name `jaggywar-raw-cartridge-policy-boot`.
+It is a policy boot: the emulator chooses the entry state and executes no boot
+ROM.
+
+### Admission
+
+`jw_machine_load` takes one
+raw cartridge image of up to 2 MiB
+in big-endian byte order, with no envelope. It applies these checks in order,
+before any mutation:
+
+1. NULL machine or data: `invalid_argument`.
+2. Size above the queried `max_content_bytes`: `limit_exceeded`, without reading
+   the data.
+3. A JGD1, JWH1, JWH2, ELF or ZIP (`PK`) magic: `unsupported_format`.
+4. Shorter than the entry offset (`$2000`) plus one word: `malformed_content`.
+
+A refusal changes nothing. An accepted load copies the image into storage the
+instance allocated at create, then resets the machine. The caller's bytes may be
+changed or released after the call, and must not overlap the instance.
+
+### Cartridge map
+
+The image is mapped read-only at `$800000`. Instruction fetches and data reads
+succeed inside the admitted length, and a word or long access must be even. A
+read past the admitted length, or any write to the image, faults
+`JW_FAULT_ADDRESS`.
+
+### Entry state
+
+Load and reset install PC `$802000`, supervisor stack pointer `$1FFFFC` and SR
+`$2700`. D0-D7, A0-A6 and the user stack pointer are zero, RAM is cleared (so the
+vector table is zeroed), devices hold their reset defaults, the synthetic PIT is
+present and there is no handoff. The
+[policy boot contract](policy-boot.md#the-policy-entry-state) labels each value
+and names the rejected alternative.
+
+The partial 68000 decodes the set that profile 4 accepts, with its exceptions and
+user mode. Exception and interrupt frames are pushed to and popped from RAM,
+while a handler or a return address may be in RAM or in the image. No profile 5
+path is present: no TOM time base, DSP, GPU, cartridge EEPROM or group-0
+address-error frame.
+
+### Query
+
+`jw_profile_query` reports `max_content_bytes` 2 MiB, `max_payload_bytes` 0 and
+an `allocation_bytes` that totals the machine and its 2 MiB cartridge buffer.
+Admission, execution, input and audio are available. `video_available` and both
+maximum video dimensions are 0, and there are no media or snapshots.
+
+### Not claimed
+
+Profile 6 does not claim retail boot, firmware, the console's startup handover,
+object-list video, persistent media, snapshots, JGD1, JWH, ELF or ZIP content,
+an SDL host or libretro route, or any title, playable or compatibility result.
+The private probe ended as insufficient evidence; see the
+[probe report](policy-boot-probe.md).
+
 ## Operation postconditions
 
 | Operation | Success | Refusal/failure |

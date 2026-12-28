@@ -5,9 +5,13 @@ cmake_minimum_required(VERSION 3.20)
 #   JW_DOC_ROOT    root holding the files to check (default JW_SOURCE_DIR)
 #   JW_MODE        check runs only the checks on JW_DOC_ROOT; otherwise the checks
 #                  run on the source tree and then every control runs
+#   JW_CLI         built jaggywar-headless, queried for the profile-6 size (required)
 # Every failure reports a JW_DOCS: marker on stderr.
 if(NOT DEFINED JW_SOURCE_DIR OR "${JW_SOURCE_DIR}" STREQUAL "")
   message(FATAL_ERROR "JW_DOCS: JW_SOURCE_DIR is required")
+endif()
+if(NOT DEFINED JW_CLI OR "${JW_CLI}" STREQUAL "")
+  message(FATAL_ERROR "JW_DOCS: JW_CLI is required")
 endif()
 if(NOT DEFINED JW_DOC_ROOT OR "${JW_DOC_ROOT}" STREQUAL "")
   set(JW_DOC_ROOT "${JW_SOURCE_DIR}")
@@ -253,6 +257,63 @@ function(collapse_whitespace text out)
   set(${out} "${flat}" PARENT_SCOPE)
 endfunction()
 
+# Every match of shape, whose only digits are the figure, must equal expected,
+# and the shape must match at least once. Commas are ignored.
+function(require_figure flat shape figure expected)
+  string(REGEX MATCHALL "${shape}" matches "${flat}")
+  if(matches STREQUAL "")
+    message(FATAL_ERROR "JW_DOCS: budget figure '${figure}' is not stated in docs/policy-boot.md")
+  endif()
+  foreach(match IN LISTS matches)
+    string(REGEX REPLACE "[^0-9]" "" value "${match}")
+    if(NOT value EQUAL expected)
+      message(FATAL_ERROR "JW_DOCS: budget figure '${figure}' is ${value}, expected ${expected}")
+    endif()
+  endforeach()
+endfunction()
+
+# The published run-budget figures, bound to exact values: the per-call cap to
+# the public header, the others to the constants stated here.
+function(check_budget_figures root page)
+  read_doc("${root}" include/jaggywar/jaggywar.h header)
+  if(NOT header MATCHES "JW_MAX_WORK_STEPS[ \t]+UINT32_C\\(([0-9]+)\\)")
+    message(FATAL_ERROR "JW_DOCS: budget figure 'per-call cap' has no JW_MAX_WORK_STEPS definition in include/jaggywar/jaggywar.h")
+  endif()
+  set(per_call "${CMAKE_MATCH_1}")
+  set(total 4000000)
+  set(minutes 30)
+  set(replays 1)
+  set(fixes 0)
+
+  collapse_whitespace("${page}" flat)
+  require_figure("${flat}" "bounded at [0-9][0-9,]* work steps" "total steps" ${total})
+  require_figure("${flat}" "reaching [0-9][0-9,]*" "total steps" ${total})
+  require_figure("${flat}" "reached [0-9][0-9,]*" "total steps" ${total})
+  require_figure("${flat}" "JW_MAX_WORK_STEPS` is [0-9][0-9,]*" "per-call cap" ${per_call})
+  require_figure("${flat}" "[0-9][0-9,]*-minute" "wall-clock minutes" ${minutes})
+  require_figure("${flat}" "[0-9][0-9,]* replays?" "replays" ${replays})
+  require_figure("${flat}" "[0-9][0-9,]* fix(es)?" "fixes" ${fixes})
+
+  string(FIND "${flat}" "against one replay" at)
+  if(at EQUAL -1)
+    message(FATAL_ERROR "JW_DOCS: budget figure 'reproducibility replay count' no longer reads 'against one replay'")
+  endif()
+  string(FIND "${flat}" "four times the per-call cap" at)
+  math(EXPR headroom "4 * ${per_call}")
+  if(at EQUAL -1 OR NOT total EQUAL headroom)
+    message(FATAL_ERROR "JW_DOCS: budget figure 'headroom multiple' is not 'four times the per-call cap'")
+  endif()
+
+  # Any other comma-grouped integer on the page is one of the two step figures.
+  string(REGEX MATCHALL "[0-9]+(,[0-9][0-9][0-9])+" grouped "${flat}")
+  foreach(match IN LISTS grouped)
+    string(REPLACE "," "" value "${match}")
+    if(NOT value EQUAL total AND NOT value EQUAL per_call)
+      message(FATAL_ERROR "JW_DOCS: budget figure 'other grouped integer' is ${value}, expected ${total} or ${per_call}")
+    endif()
+  endforeach()
+endfunction()
+
 # The profile-6 policy-boot contract: reset source, provenance labels, the
 # field-by-field entry state, the divergence table, the budget, the ten-outcome
 # classification, the prediction and the rights mechanism. Section-scoped and
@@ -264,6 +325,10 @@ function(check_policy_boot root)
   foreach(private .planning /Users/ .local/ "Application Support")
     forbid_term("${page}" "${private}" docs/policy-boot.md)
   endforeach()
+  # The label only: this page states real reset mechanics, so it has no phrase ban.
+  string(TOLOWER "${page}" page_lower)
+  collapse_whitespace("${page_lower}" page_flat)
+  require_term("${page_flat}" "policy boot" docs/policy-boot.md)
   require_term("${page}" "# Policy boot (profile 6)" docs/policy-boot.md)
 
   section_of("${page}" "The reset source" docs/policy-boot.md reset_source)
@@ -449,6 +514,8 @@ function(check_policy_boot root)
 
   read_doc("${root}" docs/supported.md supported)
   require_term("${supported}" "policy-boot.md" docs/supported.md)
+
+  check_budget_figures("${root}" "${page}")
 endfunction()
 
 # Profile-6 claim text carries the policy-boot label and neither reset phrasing,
@@ -462,8 +529,32 @@ function(require_policy_boot_wording text where)
   endforeach()
 endfunction()
 
+set(JW_PROFILE6_HEADING "Profile 6 policy boot")
+
+# The profile-6 size stated in prose comes from the built profile query.
+function(query_profile6_mib out)
+  execute_process(COMMAND "${JW_CLI}" profile --profile 6
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE errors TIMEOUT 5)
+  if(NOT result STREQUAL "0")
+    message(FATAL_ERROR "JW_DOCS: profile 6 query exited ${result}: ${output}${errors}")
+  endif()
+  string(JSON bytes ERROR_VARIABLE error GET "${output}" max_content_bytes)
+  if(error OR NOT bytes MATCHES "^[0-9]+$")
+    message(FATAL_ERROR "JW_DOCS: profile 6 query has no max_content_bytes: ${output}")
+  endif()
+  math(EXPR mib "${bytes} / 1048576")
+  math(EXPR remainder "${bytes} % 1048576")
+  if(mib EQUAL 0 OR NOT remainder EQUAL 0)
+    message(FATAL_ERROR "JW_DOCS: profile 6 max_content_bytes ${bytes} is not a whole number of MiB")
+  endif()
+  set(${out} "${mib}" PARENT_SCOPE)
+endfunction()
+
 # The public profile-6 claims. The probe report is class-only: it states the
-# inconclusive result, carries no digit and is linked from the contract.
+# inconclusive result, carries no digit and is linked from the contract. The two
+# profile-6 sections carry the queried size, and they and the README paragraph
+# carry the policy-boot wording. Drift of the forbidden phrases outside these
+# four places is the accepted limit.
 function(check_profile6_claims root)
   set(report_name docs/policy-boot-probe.md)
   read_doc("${root}" "${report_name}" report)
@@ -479,6 +570,41 @@ function(check_profile6_claims root)
   endif()
   read_doc("${root}" docs/policy-boot.md contract)
   require_term("${contract}" "policy-boot-probe.md" docs/policy-boot.md)
+
+  query_profile6_mib(mib)
+  foreach(name docs/supported.md docs/native-contract.md)
+    read_doc("${root}" "${name}" page)
+    section_of("${page}" "${JW_PROFILE6_HEADING}" "${name}" body)
+    set(where "${name} section '${JW_PROFILE6_HEADING}'")
+    string(STRIP "${body}" stripped)
+    if(stripped STREQUAL "")
+      message(FATAL_ERROR "JW_DOCS: ${where}: section is empty")
+    endif()
+    require_policy_boot_wording("${body}" "${where}")
+    string(TOLOWER "${body}" lower)
+    collapse_whitespace("${lower}" flat)
+    require_term("${flat}" "raw cartridge image of up to ${mib} mib" "${where}")
+  endforeach()
+
+  # The blank-line-delimited README paragraph that links the support section.
+  read_doc("${root}" README.md readme)
+  string(FIND "${readme}" "profile-6-policy-boot" at)
+  if(at EQUAL -1)
+    message(FATAL_ERROR "JW_DOCS: README.md has no profile-6 paragraph")
+  endif()
+  string(SUBSTRING "${readme}" 0 ${at} before)
+  string(FIND "${before}" "\n\n" start REVERSE)
+  if(start EQUAL -1)
+    set(start 0)
+  else()
+    math(EXPR start "${start} + 2")
+  endif()
+  string(SUBSTRING "${readme}" ${start} -1 paragraph)
+  string(FIND "${paragraph}" "\n\n" end)
+  if(NOT end EQUAL -1)
+    string(SUBSTRING "${paragraph}" 0 ${end} paragraph)
+  endif()
+  require_policy_boot_wording("${paragraph}" "README.md profile-6 paragraph")
 endfunction()
 
 function(run_checks root)
@@ -509,6 +635,7 @@ function(control name file find replace expected)
             "${JW_SOURCE_DIR}/cmake/PrepareGameplayArtifact.cmake" DESTINATION "${root}/cmake")
   file(COPY "${JW_SOURCE_DIR}/tools/rebuild-compiled-guest.sh" DESTINATION "${root}/tools")
   file(COPY "${JW_SOURCE_DIR}/fixtures/development/exceptions.cmake" DESTINATION "${root}/fixtures/development")
+  file(COPY "${JW_SOURCE_DIR}/include/jaggywar/jaggywar.h" DESTINATION "${root}/include/jaggywar")
   file(READ "${root}/${file}" before)
   string(REPLACE "${find}" "${replace}" after "${before}")
   if(after STREQUAL before)
@@ -516,7 +643,7 @@ function(control name file find replace expected)
   endif()
   file(WRITE "${root}/${file}" "${after}")
   execute_process(COMMAND "${CMAKE_COMMAND}" -DJW_SOURCE_DIR=${JW_SOURCE_DIR}
-      -DJW_MODE=check -DJW_DOC_ROOT=${root} -P "${CMAKE_CURRENT_LIST_FILE}"
+      -DJW_MODE=check -DJW_DOC_ROOT=${root} "-DJW_CLI=${JW_CLI}" -P "${CMAKE_CURRENT_LIST_FILE}"
     RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE errors)
   if(NOT result STREQUAL "1")
     message(FATAL_ERROR "JW_DOCS: control ${name} exited ${result}, expected 1: ${errors}")
@@ -589,5 +716,33 @@ control(probe-label docs/policy-boot-probe.md "olicy boot" "olicy startup" "docs
 control(probe-digit docs/policy-boot-probe.md "# Policy boot probe" "# Policy boot probe 1" "docs/policy-boot-probe.md contains a digit")
 control(probe-reset-claim docs/policy-boot-probe.md "# Policy boot probe" "# Policy boot probe\n\nIt ran From\nReset." "docs/policy-boot-probe.md contains 'from reset'")
 control(probe-unlinked docs/policy-boot.md "(policy-boot-probe.md)" "(probe.md)" "docs/policy-boot.md does not contain 'policy-boot-probe.md'")
+
+# Profile-6 claims: each forbidden phrasing, capitals, a line wrap, a lost term,
+# a renamed or emptied section and a drifted size figure.
+query_profile6_mib(mib)
+math(EXPR wrong_mib "${mib} + 1")
+set(p6 "## ${JW_PROFILE6_HEADING}\n\n")
+set(p6_supported "docs/supported.md section '${JW_PROFILE6_HEADING}'")
+set(p6_contract "docs/native-contract.md section '${JW_PROFILE6_HEADING}'")
+control(p6-supported-claim docs/supported.md "${p6}" "${p6}It starts from reset.\n\n" "${p6_supported} contains 'from reset'")
+control(p6-contract-claim docs/native-contract.md "${p6}" "${p6}It reads the reset vector.\n\n" "${p6_contract} contains 'reset vector'")
+control(p6-capitals docs/native-contract.md "${p6}" "${p6}It runs FROM RESET.\n\n" "${p6_contract} contains 'from reset'")
+control(p6-line-wrap docs/supported.md "${p6}" "${p6}It reads the Reset\nVector.\n\n" "${p6_supported} contains 'reset vector'")
+control(p6-readme-label README.md "olicy boot" "olicy startup" "README.md profile-6 paragraph does not contain 'policy boot'")
+control(p6-renamed docs/native-contract.md "## ${JW_PROFILE6_HEADING}" "## Profile 6 entry" "docs/native-contract.md has no section '## ${JW_PROFILE6_HEADING}'")
+control(p6-emptied docs/supported.md "${p6}" "${p6}## Moved\n\n" "${p6_supported}: section is empty")
+control(p6-size docs/supported.md "raw cartridge image of up to ${mib} MiB" "raw cartridge image of up to ${wrong_mib} MiB" "${p6_supported} does not contain 'raw cartridge image of up to ${mib} mib'")
+control(p6-contract-label docs/policy-boot.md "olicy boot" "olicy startup" "docs/policy-boot.md does not contain 'policy boot'")
+
+# Budget drift: each keeps the earlier presence checks satisfied, so the exact
+# binding is what fails.
+control(budget-total docs/policy-boot.md "reached 4,000,000" "reached 3,000,000" "budget figure 'total steps' is 3000000, expected 4000000")
+control(budget-minutes docs/policy-boot.md "30-minute box expired |" "45-minute box expired |" "budget figure 'wall-clock minutes' is 45, expected 30")
+control(budget-replays docs/policy-boot.md "1 replay and 0 fixes" "1 replay and 0 fixes (or 2 replays)" "budget figure 'replays' is 2, expected 1")
+control(budget-fixes docs/policy-boot.md "1 replay and 0 fixes" "1 replay and 0 fixes, then 1 fixes" "budget figure 'fixes' is 1, expected 0")
+control(budget-reproducibility docs/policy-boot.md "against one replay" "against two replays" "budget figure 'reproducibility replay count'")
+control(budget-per-call docs/policy-boot.md "is 1,000,000" "is 2,000,000, not 1,000,000" "budget figure 'per-call cap' is 2000000, expected 1000000")
+control(budget-header include/jaggywar/jaggywar.h "JW_MAX_WORK_STEPS UINT32_C(1000000)" "JW_MAX_WORK_STEPS UINT32_C(2000000)" "budget figure 'per-call cap' is 1000000, expected 2000000")
+control(budget-headroom docs/policy-boot.md "loop; four times" "loop; eight times" "budget figure 'headroom multiple'")
 
 message(STATUS "JW_DOCS: ${control_count} controls ran")
