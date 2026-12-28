@@ -13,6 +13,11 @@ firmware, cartridge decoding and boot. It is not a historical Jaguar `.jag`,
 COFF or ELF format. File extensions never select byte order or behavior. All
 numbers below are unsigned **big-endian**.
 
+Profile 6, the raw cartridge policy boot, takes no envelope and copies no
+payload. It admits a raw cartridge image, as the
+[native contract](native-contract.md#profile-6-policy-boot) describes, so the
+envelope layout below does not apply to it.
+
 | Offset | Width | Value |
 |---|---|---|
 | 0 | 4 | ASCII JGD1 |
@@ -35,14 +40,15 @@ The payload must be 2–65,536 bytes. Load must be even, at least `0x1000`, and
 the complete payload must fit inside the arena. Entry must be even and leave a
 complete instruction word inside the payload. Initial supervisor stack must be
 even and between `0x1004` and `0x200000`, inclusive. The instance profile and
-header profile must match before any machine state is changed. Admission copies
-the bytes into fixed retained storage; accepted reset restores that payload and
-its entry and stack into clean RAM. A rejected replacement leaves state, RAM,
-retained payload and output storage unchanged.
+header profile must match before any machine state is changed. On profiles 1 to
+5, admission copies the bytes into fixed retained storage; accepted reset
+restores that payload and its entry and stack into clean RAM. A rejected
+replacement leaves state, RAM, retained payload and output storage unchanged.
 
 ## Refusal precedence
 
-Validation stops at the first applicable row, before any mutation:
+On profiles 1 to 5, validation stops at the first applicable row of this
+envelope table, before any mutation:
 
 1. NULL machine/data: `invalid_argument`, including NULL data with zero size.
 2. Total size above 65568: `limit_exceeded`, without accessing data.
@@ -56,16 +62,24 @@ Validation stops at the first applicable row, before any mutation:
 10. Load alignment/range/extent; entry alignment/containment; then stack
     alignment/range: `malformed_content`.
 
+Profile 6 has its own order, also before any mutation:
+
+1. NULL machine/data: `invalid_argument`, including NULL data with zero size.
+2. Size above 2 MiB: `limit_exceeded`, without accessing data.
+3. A JGD1, JWH1, JWH2, ELF or `PK` magic: `unsupported_format`.
+4. Shorter than the entry offset plus one word: `malformed_content`.
+
 API versions 1, 2 and unknown values are refused at create: they return `unsupported` and clear
 the output machine pointer. An unknown configuration profile returns
 `unsupported_profile`. The caller must provide a readable span of the claimed
 length; a C library cannot discover arbitrary inaccessible pointers. Content
-input must not overlap the instance allocation. Validated admission copies the
-payload into fixed retained storage, clears previous RAM/state and resets to the
-new entry/stack. No content-dependent allocation occurs. Caller bytes may be
-changed or released after the call. A rejected replacement preserves all prior
-metadata, progress, RAM and retained payload. Reset restores retained content and
-initial registers into clean RAM; successful replacement clears the old tail.
+input must not overlap the instance allocation. On profiles 1 to 5, validated
+admission copies the payload into fixed retained storage, clears previous
+RAM/state and resets to the new entry/stack. No content-dependent allocation
+occurs. Caller bytes may be changed or released after the call. A rejected
+replacement preserves all prior metadata, progress, RAM and retained payload.
+Reset restores retained content and initial registers into clean RAM; successful
+replacement clears the old tail.
 
 The existing `jw-wrap-guest --wrap` and `--emit-hex` commands can select profile
 5 explicitly with `--profile 5`. The default remains profile 2, including
@@ -90,10 +104,11 @@ generated from `tests/test_machine.c`:
 build/verify-debug/jaggywar-headless admit --profile 1 --content build/verify-debug/authored.jgd
 ```
 
-The POSIX CLI requires a regular file and reads at most 65569 bytes, including an excess
-detection byte. Usage errors exit 2, host I/O errors 3, native admission refusals
-4 and internal failures 6. JSON contains native status and initial state, excludes
-raw paths and reports `executed:false`. Admission is not execution or retail boot.
+The POSIX CLI requires a regular file and reads at most the selected profile's
+queried `max_content_bytes` plus one excess-detection byte. Usage errors exit 2,
+host I/O errors 3, native admission refusals 4 and internal failures 6. JSON
+contains native status and initial state, excludes raw paths and reports
+`executed:false`. Admission is not execution or retail boot.
 Windows host admission returns `host_unavailable` before opening a path; it is not
 a qualified host route. The native byte-span API has no filesystem dependency.
 

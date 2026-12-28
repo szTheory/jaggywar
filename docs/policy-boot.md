@@ -80,10 +80,11 @@ The ten-class table in this contract assumes profile 6 is created with
 `src/machine_internal.h:91` (`development`) and `:94` (`exceptions`). The
 `JW_STOP_OUTPUT` yield is gated on `development` at `src/machine.c:648-651`, and
 the exception, user-mode and interrupt gates are at `src/machine.c:363`, `:364`
-and `:617-619`. Phase 67 implements the descriptor; registering profile 6 without
-either flag changes the yield rule and the exception/user-mode class. The raw
-cartridge profile kind also arrives in Phase 67 as a separate kind, not an
-add-alongside of the existing direct-load kinds. The profile-6 descriptor itself
+and `:617-619`. Phase 67 implemented the descriptor with both flags set;
+registering profile 6 without either flag would change the yield rule and the
+exception/user-mode class. The raw cartridge profile kind also arrived in
+Phase 67 as a separate kind, not an add-alongside of the existing direct-load
+kinds. The profile-6 descriptor itself
 is at `src/machine.c:31-32`.
 
 Profile 6 offers no object-list video: `jw_profile_query` reports
@@ -115,7 +116,7 @@ the boot ROM in this milestone.
 
 ## Bounded run: budget and stopping rules
 
-The Phase 69 run is bounded at 4,000,000 work steps summed across calls, a
+The Phase 69 run was bounded at 4,000,000 work steps summed across calls, a
 30-minute wall-clock box, 1 replay and 0 fixes. `JW_MAX_WORK_STEPS` is 1,000,000
 per call, and `jw_machine_advance` refuses a larger request with
 `JW_LIMIT_EXCEEDED` (`src/machine.c:597`), so the harness must loop; four times
@@ -209,8 +210,8 @@ takes an exception, is the most likely first stop.
 **Runner-up:** `boot_state_divergence`. The next most likely stop is a guest that
 reads or writes state the real handover installs and the policy boot omits.
 
-Phase 69 reports a confirmation or a discovery against this prediction. Being
-wrong is a reportable discovery, not a shrug.
+The run ended before guest execution, so the prediction is untested; see the
+[probe report](policy-boot-probe.md).
 
 ## Rights position and enforcement
 
