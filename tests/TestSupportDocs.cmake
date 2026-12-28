@@ -451,11 +451,42 @@ function(check_policy_boot root)
   require_term("${supported}" "policy-boot.md" docs/supported.md)
 endfunction()
 
+# Profile-6 claim text carries the policy-boot label and neither reset phrasing,
+# judged on ASCII-lowercased text with whitespace collapsed.
+function(require_policy_boot_wording text where)
+  string(TOLOWER "${text}" lower)
+  collapse_whitespace("${lower}" flat)
+  require_term("${flat}" "policy boot" "${where}")
+  foreach(claim "from reset" "reset vector")
+    forbid_term("${flat}" "${claim}" "${where}")
+  endforeach()
+endfunction()
+
+# The public profile-6 claims. The probe report is class-only: it states the
+# inconclusive result, carries no digit and is linked from the contract.
+function(check_profile6_claims root)
+  set(report_name docs/policy-boot-probe.md)
+  read_doc("${root}" "${report_name}" report)
+  foreach(private .planning /Users/ .local/ "Application Support")
+    forbid_term("${report}" "${private}" "${report_name}")
+  endforeach()
+  require_policy_boot_wording("${report}" "${report_name}")
+  string(TOLOWER "${report}" report_lower)
+  collapse_whitespace("${report_lower}" report_flat)
+  require_term("${report_flat}" "insufficient evidence" "${report_name}")
+  if(report MATCHES "[0-9]")
+    message(FATAL_ERROR "JW_DOCS: ${report_name} contains a digit")
+  endif()
+  read_doc("${root}" docs/policy-boot.md contract)
+  require_term("${contract}" "policy-boot-probe.md" docs/policy-boot.md)
+endfunction()
+
 function(run_checks root)
   check_support_page("${root}")
   check_allowlists("${root}")
   check_guide("${root}")
   check_policy_boot("${root}")
+  check_profile6_claims("${root}")
 endfunction()
 
 if(JW_MODE STREQUAL "check")
@@ -551,5 +582,12 @@ control(policy-class-eleven docs/policy-boot.md "| 10 | Insufficient evidence (d
 # A row that words its decision differently is still a row: the row count refuses it.
 control(policy-class-row docs/policy-boot.md "| 10 | Insufficient evidence (default)" "| 11 | Extra class | reachable when a row is added | an extra row | Record it. |
 | 10 | Insufficient evidence (default)" "expected 10")
+
+# The probe report: its label, its digit ban, the reset phrasing written with
+# capitals across a line break, and the link that reaches it.
+control(probe-label docs/policy-boot-probe.md "olicy boot" "olicy startup" "docs/policy-boot-probe.md does not contain 'policy boot'")
+control(probe-digit docs/policy-boot-probe.md "# Policy boot probe" "# Policy boot probe 1" "docs/policy-boot-probe.md contains a digit")
+control(probe-reset-claim docs/policy-boot-probe.md "# Policy boot probe" "# Policy boot probe\n\nIt ran From\nReset." "docs/policy-boot-probe.md contains 'from reset'")
+control(probe-unlinked docs/policy-boot.md "(policy-boot-probe.md)" "(probe.md)" "docs/policy-boot.md does not contain 'policy-boot-probe.md'")
 
 message(STATUS "JW_DOCS: ${control_count} controls ran")

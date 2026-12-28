@@ -4,7 +4,8 @@ This page is the contract for the profile-6 policy boot. It states an emulator
 policy choice, not a retail boot, and it is not a claim that any cartridge runs.
 The support boundary stays in the [support page](supported.md); this page states
 how the machine enters a cartridge image and how a bounded run from that entry is
-classified.
+classified. The [probe report](policy-boot-probe.md) records how the private
+bounded run ended.
 
 ## The reset source
 
