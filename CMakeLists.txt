@@ -485,7 +485,6 @@ endif()
   add_test(NAME jw_support_docs COMMAND "${CMAKE_COMMAND}"
     "-DJW_SOURCE_DIR=${CMAKE_SOURCE_DIR}"
     "-DJW_TEST_DIR=${CMAKE_BINARY_DIR}/support-docs/${JW_VERIFICATION_RUN_ID}"
-    "-DJW_CLI=$<TARGET_FILE:jaggywar-headless>"
     -P "${CMAKE_SOURCE_DIR}/tests/TestSupportDocs.cmake")
   set_tests_properties(jw_support_docs PROPERTIES TIMEOUT 30)
   # The run/field unit check measures fields per run on the deterministic NTSC

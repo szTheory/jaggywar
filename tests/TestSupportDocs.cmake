@@ -5,13 +5,9 @@ cmake_minimum_required(VERSION 3.20)
 #   JW_DOC_ROOT    root holding the files to check (default JW_SOURCE_DIR)
 #   JW_MODE        check runs only the checks on JW_DOC_ROOT; otherwise the checks
 #                  run on the source tree and then every control runs
-#   JW_CLI         built jaggywar-headless, queried for the profile-6 size (required)
 # Every failure reports a JW_DOCS: marker on stderr.
 if(NOT DEFINED JW_SOURCE_DIR OR "${JW_SOURCE_DIR}" STREQUAL "")
   message(FATAL_ERROR "JW_DOCS: JW_SOURCE_DIR is required")
-endif()
-if(NOT DEFINED JW_CLI OR "${JW_CLI}" STREQUAL "")
-  message(FATAL_ERROR "JW_DOCS: JW_CLI is required")
 endif()
 if(NOT DEFINED JW_DOC_ROOT OR "${JW_DOC_ROOT}" STREQUAL "")
   set(JW_DOC_ROOT "${JW_SOURCE_DIR}")
@@ -531,21 +527,19 @@ endfunction()
 
 set(JW_PROFILE6_HEADING "Profile 6 policy boot")
 
-# The profile-6 size stated in prose comes from the built profile query.
+# The profile-6 size stated in prose comes from the source constant the profile
+# query returns (tests/test_machine.c asserts the two are equal). Reading the
+# source keeps this check runnable before anything is built.
 function(query_profile6_mib out)
-  execute_process(COMMAND "${JW_CLI}" profile --profile 6
-    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE errors TIMEOUT 5)
-  if(NOT result STREQUAL "0")
-    message(FATAL_ERROR "JW_DOCS: profile 6 query exited ${result}: ${output}${errors}")
+  file(READ "${JW_SOURCE_DIR}/src/cartridge_handoff.h" header)
+  if(NOT header MATCHES "#define[ \t]+JW_CARTRIDGE_MAX_BYTES[ \t]+UINT32_C\\((0x[0-9A-Fa-f]+)\\)")
+    message(FATAL_ERROR "JW_DOCS: JW_CARTRIDGE_MAX_BYTES definition not found")
   endif()
-  string(JSON bytes ERROR_VARIABLE error GET "${output}" max_content_bytes)
-  if(error OR NOT bytes MATCHES "^[0-9]+$")
-    message(FATAL_ERROR "JW_DOCS: profile 6 query has no max_content_bytes: ${output}")
-  endif()
+  math(EXPR bytes "${CMAKE_MATCH_1}")
   math(EXPR mib "${bytes} / 1048576")
   math(EXPR remainder "${bytes} % 1048576")
   if(mib EQUAL 0 OR NOT remainder EQUAL 0)
-    message(FATAL_ERROR "JW_DOCS: profile 6 max_content_bytes ${bytes} is not a whole number of MiB")
+    message(FATAL_ERROR "JW_DOCS: JW_CARTRIDGE_MAX_BYTES ${bytes} is not a whole number of MiB")
   endif()
   set(${out} "${mib}" PARENT_SCOPE)
 endfunction()
@@ -643,7 +637,7 @@ function(control name file find replace expected)
   endif()
   file(WRITE "${root}/${file}" "${after}")
   execute_process(COMMAND "${CMAKE_COMMAND}" -DJW_SOURCE_DIR=${JW_SOURCE_DIR}
-      -DJW_MODE=check -DJW_DOC_ROOT=${root} "-DJW_CLI=${JW_CLI}" -P "${CMAKE_CURRENT_LIST_FILE}"
+      -DJW_MODE=check -DJW_DOC_ROOT=${root} -P "${CMAKE_CURRENT_LIST_FILE}"
     RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE errors)
   if(NOT result STREQUAL "1")
     message(FATAL_ERROR "JW_DOCS: control ${name} exited ${result}, expected 1: ${errors}")
