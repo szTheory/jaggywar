@@ -638,8 +638,19 @@ endif()
 run_checks("${JW_SOURCE_DIR}")
 
 set(control_count 0)
-# Copy the checked files into a scratch root, change one string, and require
-# the checks to fail with a JW_DOCS: marker that contains the expected text.
+# Replace one string in a scratch file, which must change it.
+function(plant root name file find replace)
+  file(READ "${root}/${file}" before)
+  string(REPLACE "${find}" "${replace}" after "${before}")
+  if(after STREQUAL before)
+    message(FATAL_ERROR "JW_DOCS: control ${name} did not change ${file}")
+  endif()
+  file(WRITE "${root}/${file}" "${after}")
+endfunction()
+
+# Copy the checked files into a scratch root, change one string (or two, with a
+# second file, find and replace), and require the checks to fail with a JW_DOCS:
+# marker that contains the expected text.
 function(control name file find replace expected)
   set(root "${JW_TEST_DIR}/support-docs/${name}")
   file(REMOVE_RECURSE "${root}")
@@ -651,12 +662,10 @@ function(control name file find replace expected)
   file(COPY "${JW_SOURCE_DIR}/tools/rebuild-compiled-guest.sh" DESTINATION "${root}/tools")
   file(COPY "${JW_SOURCE_DIR}/fixtures/development/exceptions.cmake" DESTINATION "${root}/fixtures/development")
   file(COPY "${JW_SOURCE_DIR}/include/jaggywar/jaggywar.h" DESTINATION "${root}/include/jaggywar")
-  file(READ "${root}/${file}" before)
-  string(REPLACE "${find}" "${replace}" after "${before}")
-  if(after STREQUAL before)
-    message(FATAL_ERROR "JW_DOCS: control ${name} did not change ${file}")
+  plant("${root}" "${name}" "${file}" "${find}" "${replace}")
+  if(ARGC GREATER 5)
+    plant("${root}" "${name}" "${ARGV5}" "${ARGV6}" "${ARGV7}")
   endif()
-  file(WRITE "${root}/${file}" "${after}")
   execute_process(COMMAND "${CMAKE_COMMAND}" -DJW_SOURCE_DIR=${JW_SOURCE_DIR}
       -DJW_MODE=check -DJW_DOC_ROOT=${root} -P "${CMAKE_CURRENT_LIST_FILE}"
     RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE errors)
@@ -774,6 +783,15 @@ control(p6-code-span docs/supported.md "${p6}" "${p6}It boots from `reset`.\n\n"
 control(p6-emphasis docs/supported.md "${p6}" "${p6}It reads the **reset** vector.\n\n" "${p6_supported} contains 'reset vector'")
 control(p6-underscore docs/supported.md "${p6}" "${p6}It boots from _reset_.\n\n" "${p6_supported} contains 'from reset'")
 control(p6-link docs/supported.md "${p6}" "${p6}It boots from [reset](x.md).\n\n" "${p6_supported} contains 'from reset'")
+# The profile-6 label inside each section. The heading holds the phrase too, so
+# it is put back after the replacement.
+control(p6-supported-label docs/supported.md "olicy boot" "olicy startup" "${p6_supported} does not contain 'policy boot'"
+  docs/supported.md "## Profile 6 policy startup" "## ${JW_PROFILE6_HEADING}")
+control(p6-contract-label docs/native-contract.md "olicy boot" "olicy startup" "${p6_contract} does not contain 'policy boot'"
+  docs/native-contract.md "## Profile 6 policy startup" "## ${JW_PROFILE6_HEADING}")
+control(p6-readme-missing README.md "profile-6-policy-boot" "profile-six" "README.md has no profile-6 paragraph")
+control(probe-result docs/policy-boot-probe.md "Insufficient evidence" "Conclusive evidence" "does not contain 'insufficient evidence'")
+control(probe-private-locator docs/policy-boot-probe.md "# Policy boot probe" "# Policy boot probe .local/" "docs/policy-boot-probe.md contains '.local/'")
 
 # Budget drift: each keeps the earlier presence checks satisfied, so the exact
 # binding is what fails.
@@ -785,5 +803,12 @@ control(budget-reproducibility docs/policy-boot.md "against one replay" "against
 control(budget-per-call docs/policy-boot.md "is 1,000,000" "is 2,000,000, not 1,000,000" "budget figure 'per-call cap' is 2000000, expected 1000000")
 control(budget-header include/jaggywar/jaggywar.h "JW_MAX_WORK_STEPS UINT32_C(1000000)" "JW_MAX_WORK_STEPS UINT32_C(2000000)" "budget figure 'per-call cap' is 1000000, expected 2000000")
 control(budget-headroom docs/policy-boot.md "loop; four times" "loop; eight times" "budget figure 'headroom multiple'")
+# The header and the page agree on a new cap, so only the multiple is wrong.
+control(budget-headroom-value include/jaggywar/jaggywar.h "JW_MAX_WORK_STEPS UINT32_C(1000000)" "JW_MAX_WORK_STEPS UINT32_C(2000000)" "budget figure 'headroom multiple'"
+  docs/policy-boot.md "is 1,000,000" "is 2,000,000 (was 1,000,000)")
+control(budget-header-missing include/jaggywar/jaggywar.h "JW_MAX_WORK_STEPS UINT32_C(" "JW_OTHER_STEPS UINT32_C(" "has no JW_MAX_WORK_STEPS definition")
+control(budget-bounded docs/policy-boot.md "bounded at 4,000,000" "bounded at 3,000,000" "budget figure 'total steps' is 3000000, expected 4000000")
+control(budget-reaching docs/policy-boot.md "reaching 4,000,000" "reaching 5,000,000" "budget figure 'total steps' is 5000000, expected 4000000")
+control(budget-grouped docs/policy-boot.md "## Rights position and enforcement" "## Rights position and enforcement\n\nThe cap is 3,500,000." "budget figure 'other grouped integer' is 3500000")
 
 message(STATUS "JW_DOCS: ${control_count} controls ran")
